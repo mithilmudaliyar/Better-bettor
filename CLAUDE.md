@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**748 tests passing, lint clean** (2026-08-28). Delivery item 10 (Telegram) is
+**761 tests passing, 80% coverage, lint clean** (2026-08-28). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -3040,6 +3040,63 @@ hammered, and no figure is recorded here in place of one.
 
 **Not started, deliberately.** A connector whose output cannot be walk-forward
 validated is exactly what Section 23 item 0 exists to catch before it is written.
+
+### The two paths that have never run, and the audit trail that misattributed the rest
+
+**Coverage was measured for the first time and the gaps named exactly where
+this project's defects have always survived: `main()` bodies and paths that
+have not fired yet.** Three of them are now covered, and covering them found
+two defects and confirmed one path correct.
+
+**1. `ingest` had no test file at all** — 23%, and the uncovered 77% was
+`ingest()` itself, the function every tick runs. It is where the Section 4
+outlier gate turned out never to have been invoked, and where a `%` in a SQL
+comment once broke the whole step after fetching and before storing.
+
+Writing the tests found the defect immediately: **`held back N record(s)`
+counted issues, which is neither held back nor flagged.** Not every issue
+rejects its record — the price-shift gate "flags and never filters" by design,
+and an untranslatable fixture status leaves the event accepted because the
+prices are fine and only whether the match is on is unknown. Both were reported
+as refused, sending a reader to look for rows that are all present.
+
+**2. `status.advance` — the function that turns on staking — had no test.** It
+is the A → B transition, and Phase A stakes zero by construction while Phase B
+is active paper betting, so it is where the first money-shaped decision in the
+system's life gets made. Projected to fire around the start of October 2026,
+and unattended until now. **All seven tests pass unchanged: the function was
+right, nothing was guarding it.** What they pin: it records the assessment's
+OWN reason rather than a restatement (the phase log is the only place anyone
+can later ask what the bars were), it commits, it refuses to promote past B
+because B → C is Section 19's gate on different evidence, and an unmeasurable
+calibration holds the market rather than passing it.
+
+**3. Every automatic backfill claimed a person had run it.**
+`trigger_reason` was hardcoded to `"manual"` at all three `record_run` sites
+inside `backfill`, and `cycle` calls it on every tick — it is the step that
+made Phase A able to exit at all.
+
+```
+('manual',    'football_data_couk', 'success', 257)   <- almost all automatic
+('scheduled', 'the_odds_api',       'success', 123)
+('scheduled', 'cloudbet',           'success', 118)
+```
+
+**263 rows say `manual`, and they are the only manual rows in the log.**
+Section 22 asks for an immutable audit trail, and one that misattributes the
+work is worse than one saying it does not know: a reader asking what the loop
+did unattended finds nothing and concludes it did nothing. The schema comment
+has listed `scheduled` as a value since it was written.
+
+**Coverage: 78% → 80%**, with `ingest` 23% → 75% and `settle` 42% → 69%. The
+number is not the point — every one of these was a path that had never been
+looked at, and two of the three were wrong.
+
+**And the panels were re-checked against each other afterwards**, because this
+file has already recorded one day when two of them disagreed about one metric
+on one screen. `status`, the hit-rate panel, the bucket calibration table and
+the reliability curve now all read the same 6 settled epl/h2h observations and
+the same 33.3%.
 
 ### Section 12's void state was built, tested, and structurally unreachable
 
