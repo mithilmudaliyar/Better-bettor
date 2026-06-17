@@ -32,10 +32,44 @@ from collections.abc import Callable, Iterable
 from datetime import datetime
 
 from better_bettor.features import MARKETS, MATCH_ODDS, TOTALS
+from better_bettor.models import EventStatus
 
 # Provider market key -> our market key. Cloudbet's period suffix is part of the
 # identity, not noise: ``period=ft`` and a first-half market are different
 # markets that would otherwise collide.
+# Provider fixture status -> ours. The same standing rule as the market
+# aliases below: **only values seen in a real payload are listed.**
+#
+# Observed 2026-08-28 by reading stored `raw_payloads` rather than by making a
+# request: cloudbet ships `events[].status`, and every one of the 18 events in
+# the newest competition document said `TRADING`. the-odds-api and
+# football-data ship no event status at all.
+#
+# This mattered because `Event` had no status field, so nothing carried it,
+# so every one of 312 stored events sat at the schema default `scheduled` -
+# and `settle.VOID_STATUSES` could therefore never match. Section 12's void
+# state was built, tested and structurally unreachable.
+#
+# **An unrecognised status returns None and is never mapped to a void.** A void
+# returns the stake, so voiding on a guess pays money out on one; the fixture
+# keeps the safe default and `ingest` reports the failure to translate, exactly
+# as it does for an unrecognised market.
+EVENT_STATUSES = {
+    "TRADING": EventStatus.SCHEDULED,
+}
+
+
+def canonical_status(provider_status: str | None) -> EventStatus | None:
+    """Our vocabulary for a provider's fixture status, or None if unrecognised.
+
+    None is a failure to translate, never a fixture state. It is counted and
+    reported; it never becomes `postponed`, and it never becomes a void.
+    """
+    if provider_status is None:
+        return None
+    return EVENT_STATUSES.get(provider_status.strip().upper())
+
+
 MARKET_ALIASES = {
     "h2h": MATCH_ODDS,                     # The Odds API
     "soccer.match_odds/period=ft": MATCH_ODDS,  # Cloudbet

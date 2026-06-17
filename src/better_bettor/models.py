@@ -22,6 +22,18 @@ from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 MIN_DECIMAL_ODDS = 1.0
 
 
+class EventStatus(StrEnum):
+    """Exactly the values `events.status` accepts, so the CHECK constraint and
+    the model cannot disagree about what a fixture may be."""
+
+    SCHEDULED = "scheduled"
+    LIVE = "live"
+    FINISHED = "finished"
+    POSTPONED = "postponed"
+    ABANDONED = "abandoned"
+    CANCELLED = "cancelled"
+
+
 class SourceKind(StrEnum):
     """Section 3 keeps these strictly separate.
 
@@ -76,6 +88,17 @@ class Event(BaseModel):
     home_team: str
     away_team: str
     commence_time: datetime
+    #: Our vocabulary, and the enum `events.status` enforces. Defaults to
+    #: scheduled, which is what it has always been in practice: nothing wrote
+    #: this column until 2026-08-28, so every one of 312 stored events read
+    #: `scheduled` and `settle.VOID_STATUSES` could never match. Section 12's
+    #: void state was built, tested and unreachable.
+    status: EventStatus = EventStatus.SCHEDULED
+    #: What the provider actually called it, recorded verbatim per Section 3.
+    #: A status we cannot translate leaves `status` at its safe default and is
+    #: reported - never mapped to a void, because voiding a bet on a guess pays
+    #: money out on one.
+    provider_status: str | None = None
     provider_event_id: str | None = None
     provenance: Provenance
 

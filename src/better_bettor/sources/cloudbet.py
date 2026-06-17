@@ -27,7 +27,15 @@ from typing import Any
 
 import httpx
 
-from better_bettor.models import Event, OddsQuote, Provenance, SourceKind, build_event_key
+from better_bettor.canonical import canonical_status
+from better_bettor.models import (
+    Event,
+    EventStatus,
+    OddsQuote,
+    Provenance,
+    SourceKind,
+    build_event_key,
+)
 from better_bettor.sources.base import OddsSource, SourceUnavailable
 
 BASE_URL = "https://sports-api.cloudbet.com/pub/v2/odds"
@@ -142,6 +150,13 @@ def parse_competition_payload(
                 home_team=home,
                 away_team=away,
                 commence_time=commence,
+                # Verbatim, per Section 3 - the connector records what the
+                # provider said. Translating it is `canonical`'s job and
+                # reporting an untranslatable one is `ingest`'s, so a status
+                # nobody has mapped yet is loud rather than lost.
+                provider_status=raw_event.get("status"),
+                status=canonical_status(raw_event.get("status"))
+                or EventStatus.SCHEDULED,
                 provider_event_id=str(raw_event.get("id")) if raw_event.get("id") else None,
                 provenance=provenance,
             )

@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any
 
+from better_bettor.canonical import canonical_status
 from better_bettor.models import Event, OddsQuote
 
 
@@ -149,6 +150,34 @@ def validate_events(events: list[Event], *, now: datetime | None = None) -> Vali
                 )
             )
             continue
+        # A provider status we cannot translate. Flagged and NOT rejected: the
+        # fixture and its prices are fine, and what is unknown is only whether
+        # the match is still on. `canonical.EVENT_STATUSES` lists just the
+        # values seen in a real payload, so the first postponement cloudbet
+        # ships arrives here - and it must arrive loudly, because the
+        # alternative is the state this whole path was already in.
+        #
+        # Nothing wrote `events.status` until 2026-08-28, so all 312 stored
+        # events read `scheduled` and `settle.VOID_STATUSES` could never match:
+        # Section 12's void state was built, tested and unreachable. An
+        # untranslated status that went unreported would put it straight back
+        # there, one provider vocabulary change later.
+        if event.provider_status is not None and canonical_status(
+            event.provider_status
+        ) is None:
+            issues.append(
+                ValidationIssue(
+                    reason=Reason.STRUCTURAL_CHECK_FAILED,
+                    provider=event.provenance.provider,
+                    event_key=event.event_key,
+                    detail=(
+                        f"fixture status {event.provider_status!r} does not "
+                        "translate; treated as scheduled, which is a guess a "
+                        "human should replace with a mapping"
+                    ),
+                    observed={"provider_status": event.provider_status},
+                )
+            )
         accepted.append(event)
 
     return ValidationResult(accepted=accepted, issues=issues)

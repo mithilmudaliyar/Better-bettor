@@ -78,15 +78,26 @@ def upsert_events(conn: psycopg.Connection, events: Iterable[Event]) -> int:
         cur.executemany(
             """
             INSERT INTO events (event_key, sport_key, league_key, home_team,
-                                away_team, commence_time)
-            VALUES (%s, %s, %s, %s, %s, %s)
+                                away_team, commence_time, status)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (event_key) DO UPDATE
                 SET commence_time = EXCLUDED.commence_time,
+                    -- A postponement is a correction to a fact about the
+                    -- world, which the table comment says it is built for.
+                    -- Never downgraded back to 'scheduled', though: one
+                    -- provider still listing a fixture as tradeable must not
+                    -- undo another's postponement, and the loop ingests from
+                    -- several providers per tick in an order nobody controls.
+                    status        = CASE
+                                      WHEN EXCLUDED.status = 'scheduled'
+                                        THEN events.status
+                                      ELSE EXCLUDED.status
+                                    END,
                     updated_at    = now()
             """,
             [
                 (e.event_key, e.sport_key, e.league_key, e.home_team, e.away_team,
-                 e.commence_time)
+                 e.commence_time, e.status.value)
                 for e in rows
             ],
         )
