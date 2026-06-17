@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -29,6 +30,21 @@ from better_bettor.storage import db
 # Section 12: a fixture in one of these states is not going to produce a score,
 # so a bet on it returns the stake. Anything else is still pending.
 VOID_STATUSES = frozenset({"postponed", "abandoned", "cancelled"})
+
+# How long past kickoff a prediction may sit unresulted before it is worth a
+# human's attention.
+#
+# NOT a void threshold, and deliberately not one. A void is a positive
+# statement that the match will not settle and must come from the fixture's
+# status; inferring it from an absence is what this module's docstring
+# forbids. This only separates "the publisher is behind" from "something is
+# wrong", which the tally could not do at all - both were `pending`.
+#
+# Seven days, against a publication lag measured at 2-3 days on football-data
+# (fixtures played 2026-08-25 and 08-26 were unpublished on 08-27, and the
+# pattern suggests batch updates rather than a fixed delay). Far enough past
+# the observed lag that a row reaching it is not simply slow.
+OVERDUE_DAYS = 7
 
 
 def outcome_won(
@@ -93,7 +109,9 @@ def settle_prediction(prediction: dict, *, definition: MarketDefinition):
     )
 
 
-def run(conn, league_key: str, *, market: str = MATCH_ODDS) -> dict[str, int | float]:
+def run(
+    conn, league_key: str, *, market: str = MATCH_ODDS, now: datetime | None = None
+) -> dict[str, int | float]:
     """Settle everything settleable for one market. Returns a tally.
 
     The tally counts `pending` explicitly. A run that settles nothing because
@@ -102,13 +120,23 @@ def run(conn, league_key: str, *, market: str = MATCH_ODDS) -> dict[str, int | f
     them is fine.
     """
     definition = MARKETS[market]
-    tally = {"won": 0, "lost": 0, "void": 0, "pending": 0, "profit": 0.0, "resets": 0}
+    tally = {
+        "won": 0, "lost": 0, "void": 0, "pending": 0, "overdue": 0,
+        "profit": 0.0, "resets": 0,
+    }
+    cutoff = (now or datetime.now(UTC)) - timedelta(days=OVERDUE_DAYS)
 
     balance = db.current_bankroll(conn, league_key, definition.key)
     for prediction in db.open_predictions(conn, league_key, market_key=definition.key):
         settlement = settle_prediction(prediction, definition=definition)
         if settlement is None:
             tally["pending"] += 1
+            kickoff = prediction.get("commence_time")
+            # An unknown kickoff is not counted as overdue. It is not evidence
+            # the match is late; it is no evidence at all, and this count
+            # exists to be believed.
+            if kickoff is not None and kickoff < cutoff:
+                tally["overdue"] += 1
             continue
 
         stake = float(prediction["stake"])
@@ -175,6 +203,25 @@ def render(league_key: str, market: str, tally: dict[str, int | float]) -> str:
         f"  pending  {tally['pending']}  (no published result yet)",
         f"  profit   {tally['profit']:+.2f} units of simulated bankroll",
     ]
+    if tally.get("overdue"):
+        lines += [
+            (
+                f"  overdue  {tally['overdue']}  of those kicked off over "
+                f"{OVERDUE_DAYS} days ago and still have no result"
+            ),
+            (
+                "           Not a void - a void is a positive statement that "
+                "the match will not"
+            ),
+            (
+                "           settle and has to come from the fixture's status. "
+                "This is the case"
+            ),
+            (
+                "           that state exists for, and it is the only place "
+                "that says so."
+            ),
+        ]
     if tally["resets"]:
         lines.append(
             "  bankroll topped up: paper mode keeps learning through a drawdown "

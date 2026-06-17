@@ -5,6 +5,8 @@ or an unplayed match settled as one — both of which produce a plausible number
 that is wrong, and neither of which raises.
 """
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
 from better_bettor.features import ASIAN_HANDICAP, MARKETS, MATCH_ODDS, TOTALS
@@ -136,3 +138,89 @@ def test_a_half_line_handicap_settles_both_sides_consistently():
     assert outcome_won(AH, "Away", 2, 1, -1.5) is True
     assert outcome_won(AH, "Home", 2, 1, -0.5) is True
     assert outcome_won(AH, "Away", 2, 1, -0.5) is False
+
+
+# --------------------------------------------------------------------------
+# `run`, which had no test at all - and the tally that could not tell a slow
+# publisher from a fixture nothing will ever settle
+# --------------------------------------------------------------------------
+
+
+def _unplayed(**over):
+    row = prediction(**over)
+    row["home_goals"] = None
+    row["away_goals"] = None
+    row["status"] = "scheduled"
+    return row
+
+
+def _tally(rows, *, now, monkeypatch):
+    from better_bettor import settle as settle_module
+
+    monkeypatch.setattr(settle_module.db, "current_bankroll", lambda *a, **k: 1000.0)
+    monkeypatch.setattr(settle_module.db, "open_predictions", lambda *a, **k: rows)
+    monkeypatch.setattr(settle_module.db, "insert_settlement", lambda *a, **k: None)
+    monkeypatch.setattr(settle_module.db, "record_bankroll_event", lambda *a, **k: None)
+
+    class _Conn:
+        def commit(self):
+            pass
+
+    return settle_module.run(_Conn(), "epl", now=now)
+
+
+def test_a_long_overdue_prediction_is_counted_apart_from_a_merely_pending_one(
+    monkeypatch,
+):
+    """The tally could not tell "the publisher is behind" from "something is
+    wrong". Both were `pending`, and the second is what the void state is for.
+
+    Deliberately NOT a void threshold. A void returns the stake and has to be a
+    positive statement that the match will not settle, which this module's own
+    docstring says must come from the fixture's status - inferring it from an
+    absence is the thing being refused. Counting the absence is not.
+
+    It matters because the void path was unreachable until 2026-08-28 (nothing
+    wrote `events.status`, so all 312 stored events read `scheduled`), and a
+    fixture that vanishes from the board entirely still gets no status update
+    even now.
+    """
+    from better_bettor import settle as settle_module
+
+    now = datetime(2026, 8, 28, 12, 0, tzinfo=UTC)
+    rows = [
+        _unplayed(id=1, commence_time=now - timedelta(days=2)),
+        _unplayed(id=2, commence_time=now - timedelta(days=30)),
+    ]
+
+    tally = _tally(rows, now=now, monkeypatch=monkeypatch)
+
+    assert tally["pending"] == 2
+    assert tally["overdue"] == 1, "only the 30-day-old one"
+
+    text = settle_module.render("epl", "h2h", tally)
+    assert "overdue  1" in text
+    assert "Not a void" in text
+
+
+def test_an_unknown_kickoff_is_never_counted_as_overdue(monkeypatch):
+    """Absent is not late, and this count exists to be believed."""
+    now = datetime(2026, 8, 28, 12, 0, tzinfo=UTC)
+    tally = _tally(
+        [_unplayed(id=1, commence_time=None)], now=now, monkeypatch=monkeypatch
+    )
+    assert tally["pending"] == 1
+    assert tally["overdue"] == 0
+
+
+def test_a_quiet_tally_does_not_grow_an_overdue_line(monkeypatch):
+    """The line appears only when there is something to say."""
+    from better_bettor import settle as settle_module
+
+    now = datetime(2026, 8, 28, 12, 0, tzinfo=UTC)
+    tally = _tally(
+        [_unplayed(id=1, commence_time=now - timedelta(hours=6))],
+        now=now,
+        monkeypatch=monkeypatch,
+    )
+    assert "overdue" not in settle_module.render("epl", "h2h", tally)
