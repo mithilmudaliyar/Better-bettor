@@ -38,8 +38,8 @@ def stubbed(monkeypatch):
 
     monkeypatch.setattr(cycle.db, "connect", fake_connect)
 
-    def backfill(_league, seasons):
-        calls.append("backfill")
+    def backfill(_league, seasons, *, trigger_reason="manual"):
+        calls.append(f"backfill:{trigger_reason}")
         return BackfillOutcome(stored=tuple(seasons))
 
     def ingest(_league, _providers):
@@ -78,7 +78,9 @@ def test_the_three_steps_run_in_order(stubbed):
     # Ingest first so predict sees the freshest board; settle last so a fixture
     # that finished during the turn resolves in it.
     results = run("epl")
-    assert stubbed == ["backfill", "ingest", "predict", "settle"]
+    assert stubbed == ["backfill:scheduled", "ingest", "predict", "settle"]
+    # Step NAMES, which are unchanged - the suffix above is the call log
+    # recording what the stub was told triggered it.
     assert [r.name for r in results] == ["backfill", "ingest", "predict", "settle"]
     assert all(r.ok for r in results)
 
@@ -91,7 +93,7 @@ def test_a_failed_ingest_does_not_stop_settlement(stubbed, monkeypatch):
     )
 
     results = run("epl")
-    assert stubbed == ["backfill", "predict", "settle"]
+    assert stubbed == ["backfill:scheduled", "predict", "settle"]
     assert results[1].name == "ingest" and not results[1].ok
     assert all(r.ok for r in results[2:])
 
@@ -106,7 +108,7 @@ def test_a_non_zero_ingest_exit_code_is_a_failure_not_a_summary(stubbed, monkeyp
 def test_a_failed_predict_does_not_stop_settlement(stubbed, monkeypatch):
     monkeypatch.setattr("better_bettor.predict.run", throwing(ValueError("no model")))
     results = run("epl")
-    assert stubbed == ["backfill", "ingest", "settle"]
+    assert stubbed == ["backfill:scheduled", "ingest", "settle"]
     assert not results[2].ok
     assert results[3].ok
 
@@ -257,3 +259,17 @@ def test_a_settlement_line_with_nothing_to_report_says_so_briefly():
         {"won": 0, "lost": 0, "void": 0, "pending": 0, "overdue": 0,
          "profit": 0.0, "resets": 0}
     ) == "0 settled"
+
+
+def test_an_automatic_backfill_is_not_logged_as_a_manual_one(stubbed):
+    """Section 22 asks for an audit trail, not a plausible one.
+
+    `trigger_reason` was hardcoded to "manual" inside `backfill`, and `cycle`
+    calls it on every tick - the step that made Phase A able to exit at all.
+    So essentially every backfill in `ingestion_runs` claimed a person had run
+    it, and a reader looking for what the loop did unattended would find
+    nothing and conclude it had done nothing.
+    """
+    run("epl")
+    assert "backfill:scheduled" in stubbed
+    assert "backfill:manual" not in stubbed

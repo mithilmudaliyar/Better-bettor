@@ -113,7 +113,9 @@ def run(
     results = [
         _step(
             "backfill",
-            lambda: backfill_module.backfill(league, [season]).describe(),
+            lambda: backfill_module.backfill(
+                league, [season], trigger_reason="scheduled"
+            ).describe(),
         ),
         _step("ingest", lambda: _describe_ingest(ingest_module.ingest(league, None))),
     ]

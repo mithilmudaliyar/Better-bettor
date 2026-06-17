@@ -80,7 +80,19 @@ class BackfillOutcome:
         return "; ".join(parts) or "nothing requested"
 
 
-def backfill(league_key: str, seasons: list[str]) -> BackfillOutcome:
+def backfill(
+    league_key: str, seasons: list[str], *, trigger_reason: str = "manual"
+) -> BackfillOutcome:
+    """Load published archive seasons into `match_results` and `historical_odds`.
+
+    `trigger_reason` is written to the run log and was hardcoded to "manual".
+    `cycle` calls this on every tick - it is the step that made Phase A able to
+    exit at all - so essentially every backfill in the log was automatic and
+    every one of them claimed a person had run it. Section 22 asks for an
+    immutable audit trail, and a trail that misattributes the work is worse
+    than one that says it does not know: a reader looking for what the loop did
+    on its own would find nothing and conclude it did nothing.
+    """
     registry = load_registry()
     league = registry.league(league_key)
     division = league.provider_key(PROVIDER)
@@ -103,7 +115,7 @@ def backfill(league_key: str, seasons: list[str]) -> BackfillOutcome:
             not_published.append(season)
             with db.connect() as conn:
                 db.record_run(
-                    conn, provider=PROVIDER, outcome="skipped", trigger_reason="manual",
+                    conn, provider=PROVIDER, outcome="skipped", trigger_reason=trigger_reason,
                     league_key=league_key, detail=str(exc), started_at=started,
                 )
                 conn.commit()
@@ -113,7 +125,7 @@ def backfill(league_key: str, seasons: list[str]) -> BackfillOutcome:
             failed.append(season)
             with db.connect() as conn:
                 db.record_run(
-                    conn, provider=PROVIDER, outcome="failed", trigger_reason="manual",
+                    conn, provider=PROVIDER, outcome="failed", trigger_reason=trigger_reason,
                     league_key=league_key, detail=str(exc), started_at=started,
                 )
                 conn.commit()
@@ -132,7 +144,7 @@ def backfill(league_key: str, seasons: list[str]) -> BackfillOutcome:
             db.upsert_match_results(conn, archive.results, source_file=url)
             db.upsert_historical_odds(conn, archive.odds, source_file=url)
             db.record_run(
-                conn, provider=PROVIDER, outcome="success", trigger_reason="manual",
+                conn, provider=PROVIDER, outcome="success", trigger_reason=trigger_reason,
                 league_key=league_key, quotes_written=len(archive.odds), started_at=started,
                 detail=f"season {season}, {len(archive.skipped)} row(s) skipped",
             )
