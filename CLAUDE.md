@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**734 tests passing, 78% coverage, lint clean** (2026-08-28). Delivery item 10 (Telegram) is
+**748 tests passing, lint clean** (2026-08-28). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -3040,6 +3040,92 @@ hammered, and no figure is recorded here in place of one.
 
 **Not started, deliberately.** A connector whose output cannot be walk-forward
 validated is exactly what Section 23 item 0 exists to catch before it is written.
+
+### Section 12's void state was built, tested, and structurally unreachable
+
+**The most consequential find of the day, and it was reached by reading
+`settle.py` after noticing its coverage was 42%.** `VOID_STATUSES` matches a
+fixture status of postponed, abandoned or cancelled. `Event` had **no status
+field at all**, so no connector could carry one, so the `events` INSERT never
+named the column and every row took the schema default:
+
+```
+events.status: [('scheduled', 312)]
+```
+
+A prediction on a postponed match therefore never settled and never voided. It
+stayed `pending` forever — and **from Phase B its stake leaves the bankroll
+when the bet is struck and never comes back**, so the bankroll is permanently
+debited for a match that will never be played. Phase B starts in October.
+
+**The field exists; nothing carried it.** Found by reading stored
+`raw_payloads` rather than by spending a request: cloudbet ships
+`events[].status`, and all 18 events in the newest competition document said
+`TRADING`. the-odds-api and football-data ship no event status at all.
+
+Wired the way this codebase already handles a provider vocabulary:
+
+- the connector records `provider_status` **verbatim** (Section 3);
+- `canonical.EVENT_STATUSES` translates only values **seen in a real payload** —
+  the same standing rule as the market aliases, so `POSTPONED` returns None
+  today because nobody has observed one yet;
+- an untranslatable status is **reported by `validate_events` and never
+  guessed**. A void returns the stake, so voiding on a guess pays money out on
+  one; the fixture keeps `scheduled` and a human adds the mapping having
+  actually seen the value;
+- `EventStatus` is an enum **pinned by a test against the schema's own CHECK**,
+  because two vocabularies agreeing by comment would fail at the INSERT on a
+  postponement — the one moment the path finally matters.
+
+The upsert never downgrades a status back to `scheduled`: several providers
+write the same event per tick in an order nobody controls, and one still
+calling a fixture tradeable must not undo another's postponement.
+
+**Verified live, at zero metered quota** — cloudbet has no measured cap, so
+`ingest epl --provider cloudbet` alone: 20 events touched, status written, no
+untranslated-status issues, and the Section 4 outlier gate caught one real
+price move on the same run.
+
+**And the case cloudbet's status cannot catch: a fixture that vanishes from
+the board entirely.** `settle`'s tally called that `pending`, the same word it
+uses for "the publisher is two days behind" — one of which is fine and the
+other is exactly what the void state exists for. `overdue` counts open
+predictions more than **7 days** past kickoff with no result, against a
+publication lag measured at 2–3 days. **Deliberately not a void threshold**:
+this module's own docstring refuses to infer a void from an absence, and
+counting the absence is not inferring from it. An unknown kickoff is never
+counted — absent is not late.
+
+`settle.run` had **no test at all** before this.
+
+### Three render sites for one quantity, all saying per cent and meaning points
+
+`confidence._pp` was introduced when two different quantities were both called
+"edge" with a `%`, and CLAUDE.md recorded the fix as *"the unit is now stated
+by one `_pp` helper so it cannot be kept at one site and lost at another."*
+**It was one helper in one module, and the same quantity was rendered in two
+others.**
+
+| site | rendered | is |
+|---|---|---|
+| `buckets` gap column | `-4.42%` | −4.42 **points** |
+| `dashboard` calibration panel | `-40.0%` | −40.0 **points** |
+| `confidence`'s own bucket message | `+2.9%` | +2.9 **points** — in the module that owns the helper |
+
+All three are a difference between two probabilities. `-4.42%` invites a reader
+to take it for a relative error of four per cent, on the table Section 14 uses
+to decide whether a price band behaves as the model claims. The helper moved to
+`odds`, which everything can reach without closing a cycle, and a sweep
+confirms the only remaining `%` on this shape are genuine ratios — ROI, and
+`predict`'s expected return, which this file already distinguishes by name.
+
+**And a fixture that was a different TYPE from the thing it stood in for.**
+`cycle`'s settlement summary was `str(tally)` — a raw Python dict in the log a
+human reads — and because `str()` accepts anything, the test stub was free to
+return the *string* `"1 won, 1 lost"` where `settle.run` returns a tally dict.
+The step's entire summary went untested. Same family as the
+`[settled(...)] * 100` fixtures: **a fixture that is not shaped like production
+cannot exercise production.**
 
 ### Section 14 said "model too optimistic" on every band of every league, and had to
 
