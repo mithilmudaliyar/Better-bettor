@@ -50,9 +50,17 @@ def stubbed(monkeypatch):
         calls.append("predict")
         return [object(), object()], []
 
-    def settle(_conn, _league, *, market):
+    def settle(_conn, _league, *, market, now=None):
         calls.append("settle")
-        return "1 won, 1 lost"
+        # The shape `settle.run` really returns. It used to be the string
+        # "1 won, 1 lost", which `_describe_settle` accepted because it was
+        # `str(tally)` and would accept anything - so the stub was free to be
+        # a different type from the thing it stood in for, and the step's whole
+        # summary went untested.
+        return {
+            "won": 1, "lost": 1, "void": 0, "pending": 0, "overdue": 0,
+            "profit": 1.0, "resets": 0,
+        }
 
     monkeypatch.setattr("better_bettor.backfill.backfill", backfill)
     monkeypatch.setattr("better_bettor.ingest.ingest", ingest)
@@ -164,7 +172,11 @@ def test_a_turn_that_finds_nothing_to_do_still_exits_zero(stubbed, monkeypatch):
         lambda _c, _league, *, market, dry_run=False: ([], []),
     )
     monkeypatch.setattr(
-        "better_bettor.settle.run", lambda _c, _league, *, market: "nothing to settle"
+        "better_bettor.settle.run",
+        lambda _c, _league, *, market, now=None: {
+            "won": 0, "lost": 0, "void": 0, "pending": 0, "overdue": 0,
+            "profit": 0.0, "resets": 0,
+        },
     )
     assert cycle.main(["epl"]) == 0
 
@@ -210,3 +222,38 @@ def test_a_dry_run_does_not_claim_to_have_logged_anything():
     assert "none logged" in cycle._describe_predict([1, 2], [], written=False)
     assert "logged" in cycle._describe_predict([1, 2], [])
     assert "none logged" not in cycle._describe_predict([1, 2], [])
+
+
+def test_the_settlement_line_leads_with_what_needs_a_person():
+    """It was `str(tally)` - a raw dict repr, in the log a human reads.
+
+    Every count carried equal weight there, so `pending: 35` and `overdue: 12`
+    looked the same, and only the second needs anyone. The same fix
+    `_describe_predict` already got when it printed `N note(s)`: a count is not
+    a summary.
+    """
+    from better_bettor.cycle import _describe_settle
+
+    quiet = _describe_settle(
+        {"won": 8, "lost": 12, "void": 0, "pending": 9, "overdue": 0,
+         "profit": -4.0, "resets": 0}
+    )
+    assert quiet == "20 settled (won 8, lost 12, void 0), 9 pending, -4.00 units"
+    assert "{" not in quiet, "a dict repr is not a summary"
+
+    loud = _describe_settle(
+        {"won": 0, "lost": 0, "void": 0, "pending": 35, "overdue": 12,
+         "profit": 0.0, "resets": 0}
+    )
+    assert "12 OVERDUE" in loud
+    assert loud.endswith("12 OVERDUE (>7d, no result)"), "last, so the eye lands on it"
+
+
+def test_a_settlement_line_with_nothing_to_report_says_so_briefly():
+    """A quiet tick must stay quiet, or the loud one stops standing out."""
+    from better_bettor.cycle import _describe_settle
+
+    assert _describe_settle(
+        {"won": 0, "lost": 0, "void": 0, "pending": 0, "overdue": 0,
+         "profit": 0.0, "resets": 0}
+    ) == "0 settled"

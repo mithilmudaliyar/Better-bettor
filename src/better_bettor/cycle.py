@@ -212,7 +212,32 @@ def _describe_predict(picks, notes, *, written: bool = True) -> str:
 
 
 def _describe_settle(tally) -> str:
-    return str(tally)
+    """The settlement step's line in the service log.
+
+    It was `str(tally)` - a raw dict repr, in the log a human reads to find out
+    what the loop did. Every count carried equal weight there, so `pending: 35`
+    and `overdue: 12` looked the same, and the second is the one that needs a
+    person. Same fix as `_describe_predict` directly above, which stopped
+    printing `N note(s)` for the same reason: a count is not a summary.
+    """
+    settled = int(tally["won"]) + int(tally["lost"]) + int(tally["void"])
+    head = f"{settled} settled"
+    if settled:
+        head += f" (won {tally['won']}, lost {tally['lost']}, void {tally['void']})"
+    parts = [head]
+    if tally.get("pending"):
+        parts.append(f"{tally['pending']} pending")
+    # Named separately and last, so it is the thing the eye lands on. A void is
+    # never inferred from this - see `settle.OVERDUE_DAYS` - but a prediction
+    # this old is the case the void state exists for, and until 2026-08-28
+    # nothing in this system could reach that state at all.
+    if tally.get("overdue"):
+        parts.append(f"{tally['overdue']} OVERDUE (>7d, no result)")
+    if tally.get("resets"):
+        parts.append("bankroll topped up")
+    if settled:
+        parts.append(f"{tally['profit']:+.2f} units")
+    return ", ".join(parts)
 
 
 def render(
