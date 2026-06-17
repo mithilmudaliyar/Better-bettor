@@ -101,8 +101,20 @@ def ingest(league_key: str, providers: list[str] | None = None) -> int:
         ev = validate_events(events)
         qt = validate_quotes(quotes, max_staleness=None)
         print(f"   parsed {len(events)} events / {len(quotes)} quotes")
-        if ev.has_issues or qt.has_issues:
-            print(f"   held back {len(ev.issues) + len(qt.issues)} record(s) for review")
+        # Held back and flagged are different outcomes and this line counted
+        # issues, which is neither. Not every issue rejects its record: the
+        # Section 4 price-shift gate "flags and never filters" by design, and
+        # an untranslatable fixture status leaves the event accepted because
+        # the prices are fine and only the question of whether the match is
+        # still on is unknown. Reporting those as held back overstates what
+        # was refused, and a reader who trusts the number is looking for
+        # missing rows that are all present.
+        rejected = (len(events) - len(ev.accepted)) + (len(quotes) - len(qt.accepted))
+        flagged = len(ev.issues) + len(qt.issues) - rejected
+        if rejected:
+            print(f"   held back {rejected} record(s) for review")
+        if flagged:
+            print(f"   flagged {flagged} accepted record(s) for review")
 
         with db.connect() as conn:
             # Raw first: if normalization is later found to be wrong, the
