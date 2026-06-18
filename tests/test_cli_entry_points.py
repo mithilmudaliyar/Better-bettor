@@ -13,6 +13,7 @@ needs none of those, and the defect was a shape.
 from __future__ import annotations
 
 import ast
+import importlib
 import pathlib
 
 import pytest
@@ -63,3 +64,23 @@ def test_every_cli_returns_its_exit_code_to_the_shell(path):
     assert any(
         form in source for form in ("sys.exit(main(", "SystemExit(main(")
     ), f"{path.stem} computes an exit code the shell never sees"
+
+
+@pytest.mark.parametrize("path", CLI_MODULES, ids=lambda p: p.stem)
+def test_every_cli_can_at_least_start(path, capsys):
+    """`--help` in-process, which is enough to catch what actually breaks here.
+
+    Not a test of what the command does - a test that it can be reached at all.
+    It exercises module import and argparse construction, and `dashboard`'s
+    missing `load_dotenv` was exactly that class of defect one step further on:
+    the command raised before rendering anything, and no test ran `main`.
+
+    In-process rather than sixteen subprocesses, because the failure mode is an
+    exception at import or parser-build time and a subprocess buys nothing but
+    seconds.
+    """
+    module = importlib.import_module(f"better_bettor.{path.stem}")
+    with pytest.raises(SystemExit) as exit_info:
+        module.main(["--help"])
+    assert exit_info.value.code == 0
+    assert "usage:" in capsys.readouterr().out
