@@ -456,3 +456,55 @@ def test_a_fixture_whose_league_cannot_be_rebuilt_is_kept_not_swallowed():
     assert reconcile.drop_superseded_duplicates([orphan], "nowhere", registry) == [
         orphan
     ]
+
+
+def test_the_quarantine_advisory_names_the_predictions_it_will_strand():
+    """The one operation in this codebase that deletes rows, and it had no test.
+
+    `quarantine` removes `odds_quotes`, `event_provider_ids` and `events`. It
+    does NOT remove `predictions`, correctly - a row saying what was believed
+    and at what price stays true whatever happens to the event under it, and
+    Section 22 wants that record intact.
+
+    The consequence is what needed saying, because it is invisible afterwards.
+    Once the event row is gone those predictions join to nothing: `settle`
+    counts them pending forever, and the overdue counter added the same day
+    CANNOT see them, because it reads `commence_time` off the event and
+    deliberately refuses to call an unknown kickoff a late one. So the warning
+    belongs at the decision, not only in the log written after it.
+    """
+    stale = Superseded(
+        event_key="la_liga:2026-08-30:celtavigo:valencia",
+        rebuilt_key="la_liga:2026-08-30:celta:valencia",
+        home_team="Celta Vigo",
+        away_team="Valencia",
+        commence_time=datetime(2026, 8, 30, 19, 0, tzinfo=UTC),
+        quotes=1007,
+        last_quote=datetime(2026, 8, 26, 3, 0, tzinfo=UTC),
+        reason="team alias resolves to a different canonical name",
+        predictions=57,
+    )
+
+    text = render("la_liga", [stale], [])
+
+    assert "--quarantine archives all of the above" in text
+    assert "57 prediction(s) above are KEPT, not deleted" in text
+    assert "invisible to the overdue" in text
+
+
+def test_a_report_with_nothing_stranded_does_not_warn_about_it():
+    """A warning that always fires is one nobody reads."""
+    clean = Superseded(
+        event_key="la_liga:2026-08-30:celtavigo:valencia",
+        rebuilt_key="la_liga:2026-08-30:celta:valencia",
+        home_team="Celta Vigo",
+        away_team="Valencia",
+        commence_time=datetime(2026, 8, 30, 19, 0, tzinfo=UTC),
+        quotes=10,
+        last_quote=None,
+        reason="team alias resolves to a different canonical name",
+        predictions=0,
+    )
+    text = render("la_liga", [clean], [])
+    assert "--quarantine archives" in text
+    assert "KEPT, not deleted" not in text

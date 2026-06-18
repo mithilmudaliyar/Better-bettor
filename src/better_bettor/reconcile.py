@@ -713,6 +713,20 @@ def quarantine(conn, rows: list[Superseded], *, directory: Path = QUARANTINE_DIR
     duration. That is exactly the operation Section 22 wants to be impossible by
     accident, so it is done explicitly, in one transaction, only for the listed
     keys, and recorded in the validation log afterwards.
+
+    **Predictions are archived and NOT deleted.** A prediction row says what was
+    believed and at what price, which Section 22 requires to stay true; the
+    events under it being wrong does not make the belief untrue. But the
+    consequence has to be stated, because it is invisible afterwards: once the
+    event row is gone those predictions join to nothing, so they are
+    permanently unsettleable AND permanently silent - `settle` counts them as
+    pending, and `settle`'s overdue counter cannot see them at all, because
+    that reads `commence_time` off the event and deliberately refuses to treat
+    an unknown kickoff as a late one.
+
+    So they go into the archive file with everything else. Recoverable is the
+    property that makes this operation safe to take, and it has to cover the
+    rows the operation strands as well as the rows it removes.
     """
     directory.mkdir(exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
@@ -722,7 +736,15 @@ def quarantine(conn, rows: list[Superseded], *, directory: Path = QUARANTINE_DIR
     drop_bench = any(row.event_key == "<provider=bench>" for row in rows)
 
     with conn.cursor() as cur:
-        payload = {"quarantined_at": stamp, "events": [], "quotes": []}
+        payload = {
+            "quarantined_at": stamp,
+            "events": [],
+            "quotes": [],
+            # Stranded, not deleted - see the docstring. Archived so the file is
+            # a complete record of what this operation did to the database,
+            # including the part it left behind.
+            "stranded_predictions": [],
+        }
         if keys:
             cur.execute("SELECT to_jsonb(e) FROM events e WHERE event_key = ANY(%s)", (keys,))
             payload["events"] = [r[0] for r in cur.fetchall()]
@@ -730,6 +752,11 @@ def quarantine(conn, rows: list[Superseded], *, directory: Path = QUARANTINE_DIR
                 "SELECT to_jsonb(q) FROM odds_quotes q WHERE event_key = ANY(%s)", (keys,)
             )
             payload["quotes"] = [r[0] for r in cur.fetchall()]
+            cur.execute(
+                "SELECT to_jsonb(p) FROM predictions p WHERE event_key = ANY(%s)",
+                (keys,),
+            )
+            payload["stranded_predictions"] = [r[0] for r in cur.fetchall()]
         if drop_bench:
             cur.execute("SELECT to_jsonb(q) FROM odds_quotes q WHERE provider = 'bench'")
             payload["quotes"].extend(r[0] for r in cur.fetchall())
@@ -760,7 +787,10 @@ def quarantine(conn, rows: list[Superseded], *, directory: Path = QUARANTINE_DIR
                 json.dumps([r.event_key for r in rows]),
                 (
                     f"quarantined {len(payload['events'])} event(s) and "
-                    f"{len(payload['quotes'])} quote(s) to {path}"
+                    f"{len(payload['quotes'])} quote(s) to {path}; "
+                    f"{len(payload['stranded_predictions'])} prediction(s) "
+                    "left in place and archived - they can never settle and "
+                    "no longer have an event to be reported against"
                 ),
             ),
         )
@@ -1145,6 +1175,30 @@ def render(
         lines.append("  every stored event rebuilds to its own key. Nothing to reconcile.")
     else:
         lines.append("  --quarantine archives all of the above to JSON, then deletes it.")
+        stranded = sum(row.predictions for row in superseded)
+        if stranded:
+            # Said HERE, at the decision, and not only in the log afterwards.
+            # Predictions are kept - a row saying what was believed and at what
+            # price stays true whatever happens to the event under it - but
+            # once the event is gone they join to nothing: permanently
+            # unsettleable, and permanently silent, because `settle`'s overdue
+            # counter reads `commence_time` off the event and refuses to call
+            # an unknown kickoff a late one.
+            lines += [
+                (
+                    f"  The {stranded} prediction(s) above are KEPT, not deleted "
+                    "- a record of what was"
+                ),
+                (
+                    "  believed stays true whatever happens to the event under "
+                    "it. But with the event"
+                ),
+                (
+                    "  gone they join to nothing: unsettleable forever, and "
+                    "invisible to the overdue"
+                ),
+                "  count, which reads a kickoff off the event row. Archived too.",
+            ]
     return "\n".join(lines)
 
 
