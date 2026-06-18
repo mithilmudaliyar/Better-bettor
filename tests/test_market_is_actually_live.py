@@ -92,3 +92,32 @@ def test_a_modelled_market_is_actually_requested_from_the_wide_provider(market):
         f"{MIN_BOOKS_FOR_CONSENSUS}-book minimum, so every fixture would be "
         "declined - correctly, silently, and for as long as nobody looked."
     )
+
+
+def test_one_spelling_of_each_market_key_across_the_whole_pipeline():
+    """It was three, agreeing by coincidence.
+
+    `features` defines the model factory's key, the football-data connector
+    wrote `historical_odds.market_key` from its own constant, and
+    `db.load_training_matches` defaulted to a bare "h2h" literal. Rename the
+    market in one and the archive still holds the old string, so a backtest
+    looks up a key no row carries, finds nothing priced, and reports "market
+    not measurable - no priced rows in any fold".
+
+    That reads as a data problem, not as a rename, which is the whole reason
+    this is worth a test rather than a comment.
+    """
+    import inspect
+
+    from better_bettor.features import ASIAN_HANDICAP, MATCH_ODDS, TOTALS
+    from better_bettor.sources import football_data
+    from better_bettor.storage import db
+
+    assert football_data.MARKET_1X2 is MATCH_ODDS
+    assert football_data.MARKET_TOTALS is TOTALS
+    assert football_data.MARKET_AH is ASIAN_HANDICAP
+
+    default = inspect.signature(db.load_training_matches).parameters["market_key"]
+    assert default.default is MATCH_ODDS, (
+        "a literal default agrees with the archive only until someone renames"
+    )

@@ -32,6 +32,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from better_bettor.features import ASIAN_HANDICAP, MATCH_ODDS, TOTALS
 from better_bettor.models import (
     MIN_DECIMAL_ODDS,
     HistoricalOdds,
@@ -91,9 +92,19 @@ BOOKS_1X2 = {
 BOOKS_OU = {"B365": "bet365", "P": "pinnacle", "Max": "market_max", "Avg": "market_avg"}
 BOOKS_AH = {"B365": "bet365", "P": "pinnacle", "Max": "market_max", "Avg": "market_avg"}
 
-MARKET_1X2 = "h2h"
-MARKET_TOTALS = "totals"
-MARKET_AH = "asian_handicap"
+# OUR market keys, not the publisher's - this connector writes straight into
+# `historical_odds.market_key`, so these have to be the same strings the model
+# factory and `load_training_matches` use.
+#
+# Imported rather than restated. They were three independent spellings of one
+# identifier agreeing by coincidence: here, `features`, and a bare "h2h"
+# default in `db.load_training_matches`. Rename the market and the archive
+# still holds the old string, so the backtest looks up a key no row carries and
+# reports "market not measurable - no priced rows in any fold" - which reads as
+# a data problem rather than as a rename.
+MARKET_1X2 = MATCH_ODDS
+MARKET_TOTALS = TOTALS
+MARKET_AH = ASIAN_HANDICAP
 
 # Match-level context the publisher ships alongside the score. Kept as a flat
 # mapping rather than promoted to columns because the set varies by league and

@@ -27,7 +27,7 @@ from typing import Any
 
 import psycopg
 
-from better_bettor.features import MARKETS
+from better_bettor.features import MARKETS, MATCH_ODDS
 from better_bettor.models import (
     Event,
     HistoricalOdds,
@@ -408,7 +408,10 @@ def load_training_matches(
     conn: psycopg.Connection,
     league_key: str,
     *,
-    market_key: str = "h2h",
+    # Not a bare "h2h": the same identifier is defined in `features` and used
+    # by the archive connector, and a literal here agrees with them only by
+    # coincidence.
+    market_key: str = MATCH_ODDS,
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, dict[str, dict[str, float | None]]]]]:
     """Read the historical archive into the shape the feature store expects.
 
