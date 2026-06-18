@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**761 tests passing, 80% coverage, lint clean** (2026-08-28). Delivery item 10 (Telegram) is
+**777 tests passing, 80% coverage, lint clean** (2026-08-28). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -3311,6 +3311,54 @@ comprehension matching nothing passes every parametrised test beneath it — the
 `main()` bodies — `ingest` 23%, `predict` 39%, `backfill` 41%, `settle` 42%.
 That is where this project's defects have historically survived, and it is now
 partly guarded statically rather than left as a number to feel bad about.
+
+### The sweep that came back clean, and what 2026-08-28 leaves behind
+
+**Every public property and dataclass field in `src/` was checked for one that
+nothing reads**, because `market_brier` turned out to be exactly that at the
+start of the day — computed per fold since the module's first version,
+aggregated nowhere, rendered nowhere. **There is no second hole of that shape.**
+The candidates the sweep raised are all wired: `value_direction` is read by the
+template selector (its regression test asserts the behaviour rather than naming
+the property, which is why the sweep missed it), `market_label` by the tick
+renderer, `bankroll_resets` by the safeguard panel, `exit_code` by
+`backfill.main`. Recorded as a negative result so it is not re-run on a hunch.
+
+**All sixteen CLIs are now smoke-tested in-process** (`--help`, which exercises
+module import and argparse construction). That is the class `dashboard`'s
+missing `load_dotenv` belonged to one step further on — it raised before
+rendering anything, and the one-line explanation of why it survived was "no
+test covers `main`".
+
+**And the panels were re-checked against each other after everything above**,
+because this file already records a day when two of them disagreed about one
+metric on one screen. `status`, the hit-rate panel, the pooled bucket
+calibration table and the reliability curve all read the same **6** settled
+epl/h2h observations and the same **33.3%**.
+
+**Where the day leaves the project.** Fifteen defects fixed, every one found by
+running a reader and comparing its output to a fact the codebase already held.
+The three that would have cost real money, in order:
+
+1. **Section 12's void state was unreachable** — from Phase B, a postponed
+   fixture permanently debits the bankroll.
+2. **Section 10's retirement could never fire** — a dead challenger would be
+   retried forever, each run looking like its first.
+3. **Section 14 called the model miscalibrated on every band of every league**,
+   and routed all of it to the overfit review, on a statistic that could not
+   have said anything else.
+
+**The rule the day produced, in three escalating forms:** a guard described but
+not invoked is indistinguishable from one that found nothing → a comment is not
+a guard → **a fact written in one file is not enforced in another**, which
+happened five separate times today (`blend`→`buckets`, `unresolved_team_names`→
+`alias_suggestions`, `buckets`→`confidence`, `confidence._pp`→two other render
+sites, and `review_suspects`'s own docstring→its own key).
+
+**And a second, about tests:** *a fixture that is not shaped like production
+cannot exercise production.* Three instances — `[settled(...)] * 100`, a
+settlement stub returning a string where `settle.run` returns a dict, and a
+`cycle` stub whose backfill signature hid an audit-trail defect.
 
 ### Three standing decisions, taken by the user 2026-08-28
 
