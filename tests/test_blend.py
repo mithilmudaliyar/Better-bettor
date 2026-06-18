@@ -210,3 +210,42 @@ def test_the_summary_admits_the_weight_was_fitted_on_the_test_rows():
 
 def test_nothing_measured_says_so():
     assert "nothing measured" in render_summary([])
+
+
+def test_the_two_log_losses_in_this_codebase_agree_where_both_apply():
+    """`backtest` and `champion` grade models with different implementations.
+
+    `backtest._log_loss` wraps sklearn; `blend.log_loss` is hand-rolled, and
+    `champion`'s paired bootstrap uses that one. So the number that says a
+    market is 0.6841 and the number that refuses a challenger at 0.6783 come
+    from two functions, and CLAUDE.md prints them in the same tables.
+
+    They agree exactly on normalised rows, which is every input either one
+    actually receives - both are fed `predict_proba` output. Pinned rather than
+    assumed, because "a dashboard computing ROI its own way would eventually
+    disagree with the gate that promotes on it" is this project's own objection
+    to exactly this shape, and there is no reason it stops at ROI.
+
+    `blend`'s version is NOT redundant: it renormalises, because a blend of two
+    normalised rows stays normalised and a CLIPPED one does not, and an
+    unnormalised "probability" scores better than it should by being larger.
+    That is the case it exists for and the case sklearn's would not handle.
+    """
+    import numpy as np
+
+    from better_bettor.backtest import _log_loss
+
+    rng = np.random.default_rng(0)
+    for classes in (2, 3):
+        raw = rng.random((500, classes)) + 0.05
+        probabilities = raw / raw.sum(axis=1, keepdims=True)
+        actual = rng.integers(0, classes, 500)
+
+        assert _log_loss(
+            actual, probabilities, list(range(classes))
+        ) == pytest.approx(log_loss(probabilities, actual), abs=1e-12)
+
+    # The case blend exists for: a row that does not sum to one is normalised
+    # rather than rewarded for being large. Three equal values -> -ln(1/3).
+    unnormalised = np.array([[0.9, 0.9, 0.9]])
+    assert log_loss(unnormalised, np.array([0])) == pytest.approx(np.log(3.0))
