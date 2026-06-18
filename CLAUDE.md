@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**777 tests passing, 80% coverage, lint clean** (2026-08-28). Delivery item 10 (Telegram) is
+**780 tests passing, 82% coverage, lint clean** (2026-08-28). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -3311,6 +3311,54 @@ comprehension matching nothing passes every parametrised test beneath it — the
 `main()` bodies — `ingest` 23%, `predict` 39%, `backfill` 41%, `settle` 42%.
 That is where this project's defects have historically survived, and it is now
 partly guarded statically rather than left as a number to feel bad about.
+
+### What quarantine would strand, and three spellings of one market key
+
+**`quarantine` is the only function in this codebase that deletes rows, and it
+had no test.** It removes `odds_quotes`, `event_provider_ids` and `events` —
+and **not** `predictions`, which is right: a row saying what was believed and
+at what price stays true whatever happens to the event under it, and Section 22
+wants that record intact.
+
+**The consequence is what nothing stated, and it is invisible afterwards.**
+Once the event row is gone those 284 predictions join to nothing. `settle`
+counts them pending forever, and the **overdue counter added the same day
+cannot see them at all**, because it reads `commence_time` off the event row
+and deliberately refuses to call an unknown kickoff a late one. Quarantining
+would take rows that are permanently unsettleable and make them permanently
+silent as well.
+
+Two changes, no behaviour lost: the archive file now carries
+`stranded_predictions` alongside what it deletes — recoverable is the property
+that makes this operation safe to take, and it has to cover the rows it strands
+as well as the rows it removes — and the report says so **at the decision**
+rather than only in the log written after it.
+
+Both readers were checked and are safe either way: `picks_from_open` drops a
+NULL kickoff *before* it resolves a key, and `_current_key` guards missing team
+names. **The standing decision to leave the residue is unaffected** — this only
+makes the cost of reversing it visible before it is paid.
+
+**And three independent spellings of one market key, agreeing by coincidence.**
+Found by listing every module-level constant in `src/` and grouping by value:
+
+| where | what |
+|---|---|
+| `features.MATCH_ODDS` | the model factory's key |
+| `football_data.MARKET_1X2` | what the connector writes into `historical_odds.market_key` |
+| `db.load_training_matches(market_key="h2h")` | a bare literal default |
+
+They must match — the connector writes the archive and the model factory reads
+it — and nothing made them. **Rename the market in one place and the archive
+still holds the old string:** the backtest looks up a key no row carries, finds
+nothing priced, and reports *"market not measurable — no priced rows in any
+fold."* That reads as a data problem rather than as a rename, which is exactly
+what makes it worth a test instead of a comment.
+
+The same sweep had already produced `confidence.CALIBRATED_TOLERANCE` restating
+`buckets.CALIBRATION_TOLERANCE` under a comment claiming they matched. The
+remaining collisions it raised are unrelated concepts sharing a number — 0.05
+is both `STRONG_EDGE` and `FAMILY_ALPHA` — and are left alone.
 
 ### The sweep that came back clean, and what 2026-08-28 leaves behind
 
