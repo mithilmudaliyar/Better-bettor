@@ -33,7 +33,7 @@ from dotenv import load_dotenv
 
 from better_bettor import buckets, confidence, gate, reconcile, risk, service, status
 from better_bettor.odds import probability_points
-from better_bettor.paper import Result
+from better_bettor.paper import Result, calibration_bins
 from better_bettor.registry import Registry, load_registry
 
 # Section 18's worked example, verbatim in the help text so the unit panel can
@@ -234,40 +234,35 @@ def behavioural_panel() -> str:
 
 
 def calibration_panel(rows: list[dict], *, bins: int = 10) -> str:
-    """Predicted probability against observed rate, per bin.
+    """Predicted probability against observed rate, per band.
 
-    Voids are dropped rather than counted as losses - the same rule
-    `paper.calibration_error` follows, and for the same reason: a postponement
-    is not a failed prediction.
+    The per-band breakdown of the expected calibration error `status` prints,
+    and it is `paper.calibration_bins` rather than a second copy of the same
+    loop - which is what it was, identical line for line. This panel exists to
+    EXPLAIN that number, so a binning that drifted from it would show a table
+    that does not add up to the statistic beside it.
+
+    Voids are dropped rather than counted as losses, by the same rule and for
+    the same reason: a postponement is not a failed prediction.
     """
-    decided = [
-        (float(r["predicted_probability"]), r["result"] == Result.WON.value)
+    observations = [
+        (float(r["predicted_probability"]), Result(r["result"]))
         for r in rows
-        if r["result"] != Result.VOID.value
     ]
+    banded = calibration_bins(observations, bins=bins)
     lines = ["CALIBRATION / RELIABILITY", ""]
-    if not decided:
+    if not banded:
         return "\n".join(
             lines + ["  Nothing decided yet - which is not 'perfectly calibrated'."]
         )
 
     lines.append(f"  {'band':<16}{'n':>5}{'predicted':>12}{'observed':>11}{'gap':>9}")
-    width = 1.0 / bins
-    for index in range(bins):
-        low, high = index * width, (index + 1) * width
-        band = [(p, won) for p, won in decided if (p > low or index == 0) and p <= high]
-        if not band:
-            continue
-        predicted = sum(p for p, _ in band) / len(band)
-        observed = sum(1 for _, won in band if won) / len(band)
+    for band in banded:
         lines.append(
+            f"  {f'{band.low:.0%}-{band.high:.0%}':<16}{band.count:>5}"
+            f"{band.predicted:>12.1%}{band.observed:>11.1%}"
             # The two rates are percentages; their DIFFERENCE is points.
-            # Third render site of one quantity in this codebase to say "%"
-            # where it means "pp" - `confidence._pp` already carries the reason
-            # and the buckets table already carried the same mistake.
-            f"  {f'{low:.0%}-{high:.0%}':<16}{len(band):>5}{predicted:>12.1%}"
-            f"{observed:>11.1%}"
-            f"{probability_points(observed - predicted):>9}"
+            f"{probability_points(band.gap):>9}"
         )
     return "\n".join(lines)
 

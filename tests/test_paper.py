@@ -325,3 +325,55 @@ def test_the_ligue_1_interval_that_looked_significant_stops_looking_significant(
     corrected = paper.corrected_z(18) * sd / math.sqrt(n)
     assert mean + uncorrected < 0, "uncorrected, the interval excludes zero"
     assert mean + corrected > 0, "corrected for the search, it no longer does"
+
+
+def test_the_reliability_table_adds_up_to_the_calibration_error_beside_it():
+    """One binning, two readers - it was the same loop written twice.
+
+    Section 18's reliability panel exists to EXPLAIN the expected calibration
+    error `status` prints. It had its own copy of the binning, identical line
+    for line, so a change to either would have shown a table that does not add
+    up to the statistic beside it - and `dashboard`'s own docstring already
+    forbids exactly this: it "composes rather than recomputes... because a
+    dashboard computing ROI its own way would eventually disagree with the gate
+    that promotes on it, and then the interesting question is which one is
+    lying." `_standing` was caught breaking the same rule the day before.
+
+    The ECE is the count-weighted mean of the bands' absolute gaps, so the
+    table has to reproduce it exactly, not approximately.
+    """
+    from better_bettor.paper import calibration_bins, calibration_error
+
+    observations = [
+        (0.9, Result.WON), (0.9, Result.WON), (0.9, Result.LOST),
+        (0.25, Result.LOST), (0.25, Result.LOST), (0.25, Result.WON),
+        (0.55, Result.WON), (0.55, Result.LOST),
+        # A void must not enter either side.
+        (0.5, Result.VOID),
+    ]
+
+    banded = calibration_bins(observations)
+    total = sum(band.count for band in banded)
+
+    assert total == 8, "the void is dropped, and only the void"
+    assert calibration_error(observations) == pytest.approx(
+        sum(band.count / total * abs(band.gap) for band in banded)
+    )
+
+
+def test_a_band_nobody_predicted_in_is_absent_rather_than_zero():
+    """Zeros are the values of perfect calibration on no evidence."""
+    from better_bettor.paper import calibration_bins
+
+    banded = calibration_bins([(0.25, Result.WON)])
+    assert [b.count for b in banded] == [1]
+    assert banded[0].low == pytest.approx(0.2)
+
+
+def test_calibration_over_nothing_is_unmeasurable_not_perfect():
+    from better_bettor.paper import calibration_bins, calibration_error
+
+    assert calibration_bins([]) == []
+    assert calibration_error([]) is None
+    # Voids only is still nothing measured, not zero error.
+    assert calibration_error([(0.5, Result.VOID)]) is None

@@ -315,6 +315,75 @@ def phase_a_progress(
     return max(0.0, min(1.0, min(elapsed, data)))
 
 
+@dataclass(frozen=True)
+class CalibrationBin:
+    """One confidence band: what was promised, what happened, how many."""
+
+    low: float
+    high: float
+    count: int
+    predicted: float
+    observed: float
+
+    @property
+    def gap(self) -> float:
+        """Observed minus predicted - probability POINTS, not per cent."""
+        return self.observed - self.predicted
+
+
+def calibration_bins(
+    observations: list[tuple[float, Result]], *, bins: int = 10
+) -> list[CalibrationBin]:
+    """The per-band breakdown the expected calibration error is the mean of.
+
+    One binning with two readers. `calibration_error` folds these into a
+    weighted mean of |gap|, and Section 18's reliability panel prints them -
+    and the panel had its own copy of this loop, identical line for line. The
+    panel exists to EXPLAIN the number, so a binning that drifted from it would
+    show a table that does not add up to the statistic beside it.
+
+    `dashboard`'s own docstring already forbids this: it "composes rather than
+    recomputes... because a dashboard computing ROI its own way would
+    eventually disagree with the gate that promotes on it, and then the
+    interesting question is which one is lying." `_standing` was caught
+    breaking the same rule on 2026-08-27. This is the second occurrence, in
+    the same module.
+
+    Voids are dropped, not counted as losses - a void is the absence of an
+    outcome, and scoring it as a failed prediction would penalise a model for a
+    postponement. Empty bands are omitted rather than emitted as zeros, which
+    are the values of perfect calibration on no evidence.
+    """
+    resolved = [
+        (probability, outcome is Result.WON)
+        for probability, outcome in observations
+        if outcome is not Result.VOID
+    ]
+    out: list[CalibrationBin] = []
+    width = 1.0 / bins
+    for index in range(bins):
+        low, high = index * width, (index + 1) * width
+        band = [
+            (probability, won)
+            for probability, won in resolved
+            # The first band is closed at the bottom so a prediction of exactly
+            # 0.0 lands somewhere; every other band is (low, high].
+            if (probability > low or index == 0) and probability <= high
+        ]
+        if not band:
+            continue
+        out.append(
+            CalibrationBin(
+                low=low,
+                high=high,
+                count=len(band),
+                predicted=sum(p for p, _ in band) / len(band),
+                observed=sum(1 for _, won in band if won) / len(band),
+            )
+        )
+    return out
+
+
 def calibration_error(
     observations: list[tuple[float, Result]], *, bins: int = 10
 ) -> float | None:
@@ -333,29 +402,11 @@ def calibration_error(
     as much as to data: a calibration error that could not be computed must not
     come back as 0.0, which is the value of perfect calibration.
     """
-    resolved = [
-        (probability, outcome is Result.WON)
-        for probability, outcome in observations
-        if outcome is not Result.VOID
-    ]
-    if not resolved:
+    banded = calibration_bins(observations, bins=bins)
+    total = sum(band.count for band in banded)
+    if not total:
         return None
-
-    error = 0.0
-    width = 1.0 / bins
-    for index in range(bins):
-        low, high = index * width, (index + 1) * width
-        bucket = [
-            (probability, won)
-            for probability, won in resolved
-            if (probability > low or index == 0) and probability <= high
-        ]
-        if not bucket:
-            continue
-        predicted = sum(probability for probability, _ in bucket) / len(bucket)
-        observed = sum(1 for _, won in bucket if won) / len(bucket)
-        error += (len(bucket) / len(resolved)) * abs(predicted - observed)
-    return error
+    return sum(band.count / total * abs(band.gap) for band in banded)
 
 
 # --------------------------------------------------------------------------
