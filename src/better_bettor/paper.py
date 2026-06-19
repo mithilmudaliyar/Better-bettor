@@ -315,6 +315,31 @@ def phase_a_progress(
     return max(0.0, min(1.0, min(elapsed, data)))
 
 
+def staked_wagers(rows: list[dict]) -> list[dict]:
+    """The settled rows that are real money: a stake was placed, and it resolved.
+
+    One definition, because there were three and they disagreed. `gate` had it
+    right and said why - "a returned stake is not a resolved wager, and Section
+    12 keeps it as a distinct settlement state precisely so it does not get
+    averaged into one" - while `status` and `dashboard._standing` filtered on
+    stake alone, so a void added itself to the denominator and nothing to the
+    numerator.
+
+    Ten bets returning +2 units alongside ten voids read **+20.0% at the gate
+    and +10.0% in the other two**, for one market, on one screen, with the gate
+    the side that promotes. Invisible while Phase A stakes nothing; it fires on
+    the first void of Phase B.
+
+    Voids are still COUNTED elsewhere - a count is not money - and that count
+    comes from the observation side, which does not use this.
+    """
+    return [
+        row
+        for row in rows
+        if float(row["stake"]) > 0 and row["result"] != Result.VOID.value
+    ]
+
+
 @dataclass(frozen=True)
 class CalibrationBin:
     """One confidence band: what was promised, what happened, how many."""

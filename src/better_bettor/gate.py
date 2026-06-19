@@ -39,7 +39,12 @@ from dotenv import load_dotenv
 
 from better_bettor import clv
 from better_bettor.features import MARKETS, build_features
-from better_bettor.paper import FAMILY_ALPHA, Phase, Result, corrected_z
+from better_bettor.paper import (
+    FAMILY_ALPHA,
+    Phase,
+    corrected_z,
+    staked_wagers,
+)
 from better_bettor.registry import Registry, load_registry
 from better_bettor.storage import db
 
@@ -186,11 +191,7 @@ def ledger_from(rows: list[dict]) -> BetLedger:
     resolved wager, and Section 12 keeps it as a distinct settlement state
     precisely so it does not get averaged into one.
     """
-    staked = [
-        row
-        for row in rows
-        if float(row["stake"]) > 0 and row["result"] != Result.VOID.value
-    ]
+    staked = staked_wagers(rows)
     total_staked = sum(float(row["stake"]) for row in staked)
     profits = [float(row["returned"]) - float(row["stake"]) for row in staked]
 

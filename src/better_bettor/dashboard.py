@@ -33,7 +33,7 @@ from dotenv import load_dotenv
 
 from better_bettor import buckets, confidence, gate, reconcile, risk, service, status
 from better_bettor.odds import probability_points
-from better_bettor.paper import Result, calibration_bins
+from better_bettor.paper import Result, calibration_bins, staked_wagers
 from better_bettor.registry import Registry, load_registry
 
 # Section 18's worked example, verbatim in the help text so the unit panel can
@@ -119,11 +119,7 @@ def _standing(key: str, rows: list[dict]) -> Standing:
     from the observation side above.
     """
     observed = status.first_observation_per_outcome(rows)
-    staked = [
-        r
-        for r in rows
-        if float(r["stake"]) > 0 and r["result"] != Result.VOID.value
-    ]
+    staked = staked_wagers(rows)
     units_staked = sum(float(r["stake"]) for r in staked)
     return Standing(
         key=key,

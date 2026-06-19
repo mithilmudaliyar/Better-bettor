@@ -377,3 +377,37 @@ def test_calibration_over_nothing_is_unmeasurable_not_perfect():
     assert calibration_error([]) is None
     # Voids only is still nothing measured, not zero error.
     assert calibration_error([(0.5, Result.VOID)]) is None
+
+
+def test_one_definition_of_a_real_wager_across_every_reader_of_money():
+    """There were three filters and they disagreed about voids.
+
+    `gate.ledger_from` had it right and said why: "a returned stake is not a
+    resolved wager, and Section 12 keeps it as a distinct settlement state
+    precisely so it does not get averaged into one". `status` and
+    `dashboard._standing` filtered on stake alone, so a void put its stake in
+    the denominator and nothing in the numerator.
+
+    Ten bets returning +2 units alongside ten voids read +20.0% at the gate and
+    +10.0% in the other two - one market, one screen, and the gate is the side
+    that promotes.
+    """
+    import inspect
+
+    from better_bettor import dashboard, gate, status
+    from better_bettor.paper import staked_wagers
+
+    rows = (
+        [{"stake": 1.0, "result": Result.WON.value}] * 3
+        + [{"stake": 1.0, "result": Result.VOID.value}] * 2
+        + [{"stake": 0.0, "result": Result.LOST.value}] * 4
+    )
+    kept = staked_wagers(rows)
+    assert len(kept) == 3, "a void is not a wager, and a shadow row is not a bet"
+
+    # Every reader of money goes through it, so they cannot drift apart again.
+    for module in (gate, status, dashboard):
+        source = inspect.getsource(module)
+        assert "staked_wagers(" in source, module.__name__
+        assert 'float(row["stake"]) > 0 and' not in source, module.__name__
+        assert 'float(r["stake"]) > 0 and' not in source, module.__name__

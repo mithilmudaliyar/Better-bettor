@@ -34,6 +34,7 @@ from better_bettor.paper import (
     assess_phase_a,
     calibration_error,
     phase_a_progress,
+    staked_wagers,
 )
 from better_bettor.storage import db
 
@@ -150,7 +151,10 @@ def summarize(
     now = now or datetime.now(UTC)
     observed = first_observation_per_outcome(rows)
     decided = [row for row in observed if row["result"] != Result.VOID.value]
-    staked = [row for row in rows if float(row["stake"]) > 0]
+    # `paper.staked_wagers`, not a fourth copy of the filter. A void returns
+    # the stake, so counting it here put a different ROI on this screen from
+    # the one the Section 19 gate promotes on.
+    staked = staked_wagers(rows)
 
     hit_rate = (
         sum(1 for row in decided if row["result"] == Result.WON.value) / len(decided)
