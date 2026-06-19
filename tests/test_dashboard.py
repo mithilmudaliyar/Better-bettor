@@ -453,3 +453,38 @@ def test_the_pooled_bucket_panel_counts_what_it_pooled_rather_than_claiming_it()
     )
     assert "pooled across 1 league(s) and 2 market(s)" in text
     assert "all reported, all reported" not in text
+
+
+def test_the_dashboard_roi_and_the_gate_roi_are_the_same_number():
+    """The disagreement this module's docstring exists to prevent, on money.
+
+    `gate.ledger_from` excludes voids from ROI - "a returned stake is not a
+    resolved wager, and Section 12 keeps it as a distinct settlement state
+    precisely so it does not get averaged into one". `_standing` filtered on
+    stake alone, so a void added to the denominator and nothing to the
+    numerator and dragged ROI toward zero.
+
+    Ten bets returning +2 units alongside ten voids read +20.0% at the gate and
+    +10.0% here - one market, one screen, and the gate is the side that
+    promotes. Invisible while Phase A stakes nothing; it fires on the first
+    void of Phase B.
+    """
+    from better_bettor.gate import ledger_from
+
+    rows = [
+        _row(probability=0.5, price=1.2, result=Result.WON, stake=1.0)
+        for _ in range(10)
+    ] + [
+        _row(probability=0.5, price=2.0, result=Result.VOID, stake=1.0)
+        for _ in range(10)
+    ]
+
+    standing = dashboard._standing("epl/h2h", rows)
+    ledger = ledger_from(rows)
+
+    assert standing.roi == pytest.approx(ledger.profit / ledger.staked)
+    assert standing.roi == pytest.approx(0.20)
+    assert standing.staked_bets == ledger.bets == 10
+
+    # ...and the voids are still COUNTED, because a count is not money.
+    assert standing.voids == 10

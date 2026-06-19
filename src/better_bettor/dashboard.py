@@ -102,9 +102,28 @@ def _standing(key: str, rows: list[dict]) -> Standing:
 
     Money is different and stays on rows: two stakes on one outcome at two
     prices are two bets with two real outcomes for the bankroll.
+
+    **And a void is not money.** `gate.ledger_from` excludes voids from ROI -
+    "a returned stake is not a resolved wager, and Section 12 keeps it as a
+    distinct settlement state precisely so it does not get averaged into one" -
+    and this filtered on stake alone. A void returns the stake, so it added to
+    the denominator and nothing to the numerator, dragging ROI toward zero.
+    Ten bets returning +2 units alongside ten voids read **+20.0% at the gate
+    and +10.0% here**, for one market, on one screen, with the gate the side
+    that promotes.
+
+    Invisible while Phase A stakes nothing. It fires on the first void of
+    Phase B.
+
+    Voids stay in the `voids` COUNT, which is a count and not money, and comes
+    from the observation side above.
     """
     observed = status.first_observation_per_outcome(rows)
-    staked = [r for r in rows if float(r["stake"]) > 0]
+    staked = [
+        r
+        for r in rows
+        if float(r["stake"]) > 0 and r["result"] != Result.VOID.value
+    ]
     units_staked = sum(float(r["stake"]) for r in staked)
     return Standing(
         key=key,
