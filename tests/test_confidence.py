@@ -401,6 +401,56 @@ def test_a_candidate_carries_how_old_the_price_it_quotes_is():
     assert "seen 20.0h ago" in render(picks)
 
 
+def test_a_price_that_did_not_move_is_not_a_price_nobody_confirmed():
+    """The age is the market's, not the outcome's, and the difference is real.
+
+    `Pick.idempotency_key` includes the price, so an unchanged price writes no
+    new row and its `predicted_at` ages with every tick that CONFIRMS it. Read
+    per outcome, the number measured how long since the price last moved -
+    anti-correlated with the freshness the panel claims. Here Home has stood
+    since tick 1 while Away moved at tick 12: the board carried this market 12
+    hours in, so Home is 9 h old, not 20 h.
+    """
+    now = PREDICTED_BASE + timedelta(hours=21)
+
+    picks = picks_from_open(
+        [
+            open_row("Home", at=1),
+            open_row("Away", at=1, model=0.30),
+            open_row("Away", at=12, model=0.31),
+        ],
+        [],
+        now=now,
+    )
+    home = next(p for p in picks if p.label.endswith("Home (h2h)"))
+
+    assert home.seen_hours_ago == pytest.approx(9.0)
+    assert "seen 20.0h ago" not in render(picks)
+
+
+def test_a_second_market_on_one_fixture_keeps_its_own_board_age():
+    """h2h and totals are read off the board together but logged apart.
+
+    Sharing one age across the fixture would let a market that moved vouch for
+    one that did not - the same over-claim the per-outcome stamp made, a level
+    up.
+    """
+    now = PREDICTED_BASE + timedelta(hours=21)
+
+    picks = picks_from_open(
+        [
+            open_row("Home", at=1),
+            open_row("Over", at=15, market_key="totals"),
+        ],
+        [],
+        now=now,
+    )
+    ages = {p.label: p.seen_hours_ago for p in picks}
+
+    assert ages["epl:2026-08-24:fulham:chelsea Home (h2h)"] == pytest.approx(20.0)
+    assert ages["epl:2026-08-24:fulham:chelsea Over (totals)"] == pytest.approx(6.0)
+
+
 def test_an_unmeasured_age_reads_as_unknown_rather_than_as_fresh():
     """A pick built without an age is not a pick that was just observed."""
     line = render([picked("x", Tier.MODERATE, 0.05)])

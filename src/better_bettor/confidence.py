@@ -201,8 +201,9 @@ class RankedPick:
     label: str
     assessment: Assessment
     price: float
-    #: Hours between the observation this pick quotes and now. None means it
-    #: was not measured, which is not the same as fresh - see `_seen`.
+    #: Hours since the board last carried this fixture's market, NOT since
+    #: this price was first logged - the two diverge, see `_seen`. None means
+    #: it was not measured, which is not the same as fresh.
     seen_hours_ago: float | None = None
     #: Section 16's account of why this number is not the number shown last
     #: time, or None when there was no previous observation or it did not move.
@@ -230,7 +231,7 @@ def best_bets(
 
 
 def _seen(hours: float | None) -> str:
-    """How old the quoted price is, stated rather than implied.
+    """How long since the board last carried this market, stated not implied.
 
     The panel's title is "right now" and its rows are ledger entries, which are
     a record of what was seen at a tick. This module's own dedupe argues three
@@ -244,6 +245,23 @@ def _seen(hours: float | None) -> str:
     can exist is most of a day old, so an age bound tight enough to mean
     anything empties the panel, and one loose enough to keep it says nothing.
     The honest fix is to put the number next to the price.
+
+    **And the first version of that number was the wrong one, in the direction
+    that flatters exactly the wrong pick.** It read `predicted_at` off the
+    surviving row - but `Pick.idempotency_key` includes the price, so an
+    unchanged price writes NO row and its age grows with every tick that
+    confirms it. The number measured how long since the price last MOVED,
+    which is anti-correlated with the freshness the panel claims: a price
+    standing untouched for three ticks - the one most likely still on offer -
+    rendered as the stalest thing on the board. Measured 2026-08-28,
+    `crystalpalace:manchestercity` h2h read **37.5 h** against a quote the
+    board carried **25.4 h** ago.
+
+    So the age is taken per (fixture, market): the newest observation of ANY
+    outcome in it is when `predict` last read that market off the board. It
+    needs no second query, and it can only UNDER-state freshness - a market on
+    the board where nothing at all moved writes no row and keeps its older
+    stamp - which is the safe direction for a staleness warning.
 
     An unmeasured age reads as unknown, never as fresh.
     """
@@ -353,11 +371,19 @@ def picks_from_open(
     # `explain.describe_shift` - written and tested for exactly this - had no
     # caller. The dedupe above threw away the only evidence a move had happened.
     previous: dict[tuple[str, str, str], dict] = {}
+    # When the BOARD last carried this fixture's market, which is a different
+    # question from when this price was first seen - see `_seen`.
+    board: dict[tuple[str, str], datetime] = {}
     for row in rows:
         kickoff = row.get("commence_time")
         if kickoff is None or kickoff <= now:
             continue
-        key = (resolve(row), row["market_key"], row["outcome_name"])
+        event_key = resolve(row)
+        market = (event_key, row["market_key"])
+        latest = board.get(market)
+        if latest is None or row["predicted_at"] > latest:
+            board[market] = row["predicted_at"]
+        key = (event_key, row["market_key"], row["outcome_name"])
         seen = newest.get(key)
         if seen is None or row["predicted_at"] > seen["predicted_at"]:
             if seen is not None:
@@ -378,7 +404,10 @@ def picks_from_open(
         was = None if before is None else float(before["predicted_probability"])
         picks.append(
             RankedPick(
-                seen_hours_ago=(now - row["predicted_at"]).total_seconds() / 3600,
+                seen_hours_ago=(
+                    now - board[(event_key, market_key)]
+                ).total_seconds()
+                / 3600,
                 label=f"{event_key} {outcome_name} ({market_key})",
                 shift=(
                     explain.describe_shift(outcome_name, was, probability)
