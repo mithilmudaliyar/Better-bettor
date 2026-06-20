@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**788 tests passing, 82% coverage, lint clean** (2026-08-28). Delivery item 10 (Telegram) is
+**791 tests passing, 82% coverage, lint clean** (2026-08-28). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -3319,6 +3319,58 @@ comprehension matching nothing passes every parametrised test beneath it — the
 `main()` bodies — `ingest` 23%, `predict` 39%, `backfill` 41%, `settle` 42%.
 That is where this project's defects have historically survived, and it is now
 partly guarded statically rather than left as a number to feel bad about.
+
+### Five guarantees checked against the running database, and one claim corrected
+
+**The audit trail's immutability was asserted and never checked.** A trigger
+declared in `schema.sql` and absent from the database is an audit trail that
+can be rewritten, and it fails in the safest-looking way possible: everything
+keeps working. Verified — **nine declared, nine installed**, and propagating to
+hypertable chunks, which is the subtlety that matters because a trigger on the
+parent has to reach every chunk or a DELETE lands on a chunk directly and
+succeeds.
+
+**And one claim in this file was wrong.** It said `data_validation_log` "is
+append-only by trigger". It is not, and **must not be**: `reviewed_at` is meant
+to be set later, and the schema says so in a comment directly above the partial
+index that reads it. Every sibling log has the trigger, so the absence reads as
+an oversight unless something records that it is one — both halves are pinned
+by a test now, because **an absence that is correct reads exactly like one that
+is not.**
+
+**Schema drift: none.** 15 tables, every column in `schema.sql` present in the
+database and vice versa. This project has already reasoned about the hazard —
+`market_probability` was added to `predictions` after the table existed, and
+the note reads *"a column written inline in CREATE TABLE would apply only to
+fresh databases, leaving schema.sql describing two schemas that differ in what
+they refuse."* Nothing compared the two until now. A drifted schema is the
+worst kind of quiet: everything works on the machine that has been running, and
+a fresh deployment silently accepts a row this one refuses.
+
+**The watchdog's `DEAD` state, verified against the real loop's rows** rather
+than against a fixture — CLAUDE.md recorded it as needing "time travel" and
+covered only by unit tests. Reading `health_from_db` with the clock moved
+forward: `RUNNING` at now, **`DEAD` at +4h** (past the 3h silence bound), and
+`is_healthy` False with it. **`FAILING` cannot be reached this way and that is
+correct**: it means alive-and-ticking-but-nothing-landing, and moving the clock
+forward makes the heartbeats stale too, so silence wins. It stays reachable in
+production — a loop whose ticks keep failing writes heartbeats while its
+successes age out — and stays unit-tested.
+
+**The archive figures all verify**, and they grow: `match_results` 77,274 →
+**77,404**, `historical_odds` **1,857,472**, totals opening 198,162 →
+**198,942**, epl asian_handicap 28,944 → **29,010**. The daily current-season
+backfill is why. Nothing here is wrong; a future reader should expect these to
+drift upward rather than "correct" them.
+
+**And one thing that looked like a regression and was not.** `predict epl
+--dry-run` appeared to report a single note — "no fixture had a usable live
+board" — with no per-fixture reason, minutes after a successful ingest. It was
+reporting all nine, correctly: an em-dash written as a cp1252 byte made `grep`
+treat the stream as binary and stop. The fixtures were declined because that
+ingest was **cloudbet only**, so one book priced each, below the three-book
+minimum. The system was right and the reading was wrong, which is worth
+recording precisely because this file is otherwise a list of the reverse.
 
 ### One statistic, computed four ways, disagreeing about voids
 
