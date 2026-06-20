@@ -8,6 +8,7 @@ than a mock that would happily agree with a broken schema.
 """
 
 import json
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -562,3 +563,80 @@ def test_a_market_with_no_line_still_compares(conn, run_id):
     conn.commit()
 
     assert _changes_for(conn, run_id) == [(3.5, 6.0)]
+
+
+# --------------------------------------------------------------------------
+# The working database against the file that is supposed to describe it
+# --------------------------------------------------------------------------
+
+TABLE_BLOCK = re.compile(
+    r"CREATE TABLE IF NOT EXISTS (\w+)\s*\((.*?)\n\);", re.DOTALL
+)
+
+
+def _columns_declared_in(sql: str) -> dict[str, set[str]]:
+    """Column names per CREATE TABLE block, ignoring table-level constraints."""
+    declared: dict[str, set[str]] = {}
+    for match in TABLE_BLOCK.finditer(sql):
+        table, body = match.group(1), match.group(2)
+        columns: set[str] = set()
+        depth = 0
+        for raw in body.splitlines():
+            line = raw.strip()
+            # A CHECK or a FOREIGN KEY can wrap over several lines, and its
+            # continuation lines start with ordinary words. Bracket depth keeps
+            # those out - the first draft of this reported a column called
+            # "AND", which is what a wrapped CHECK looks like to a line reader.
+            starts_column = depth == 0 and bool(line) and not line.startswith("--")
+            depth += raw.count("(") - raw.count(")")
+            if not starts_column:
+                continue
+            if line.upper().startswith(
+                ("PRIMARY KEY", "UNIQUE", "CHECK", "FOREIGN KEY", "CONSTRAINT")
+            ):
+                continue
+            name = line.split()[0]
+            if name.isidentifier():
+                columns.add(name)
+        declared[table] = columns
+    return declared
+
+
+def test_the_working_database_still_matches_the_file_that_describes_it(conn):
+    """Schema drift, which this project has already reasoned about once.
+
+    `market_probability` was added to `predictions` after the table existed,
+    and CLAUDE.md records the hazard in as many words: a column written inline
+    in CREATE TABLE "would apply only to fresh databases, leaving schema.sql
+    describing two schemas that differ in what they refuse."
+
+    A drifted schema is the worst kind of quiet - everything works on the
+    machine that has been running, and a fresh deployment silently behaves
+    differently: accepting a row this one refuses, or refusing one it accepts.
+
+    Measured 2026-08-28 against the working database: 15 tables, no drift.
+    """
+    declared = _columns_declared_in(SCHEMA_PATH.read_text(encoding="utf-8"))
+    assert len(declared) >= 12, "the CREATE TABLE parse found almost nothing"
+
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT table_name, column_name FROM information_schema.columns "
+            "WHERE table_schema = 'public'"
+        )
+        live: dict[str, set[str]] = {}
+        for table, column in cur.fetchall():
+            live.setdefault(table, set()).add(column)
+
+    for table, columns in sorted(declared.items()):
+        assert table in live, f"{table} is declared and does not exist"
+        assert columns == live[table], (
+            f"{table}: schema.sql and the database disagree - "
+            f"only in the file {sorted(columns - live[table])}, "
+            f"only in the database {sorted(live[table] - columns)}"
+        )
+
+    assert not set(live) - set(declared), (
+        "tables exist that schema.sql does not describe: "
+        f"{sorted(set(live) - set(declared))}"
+    )
