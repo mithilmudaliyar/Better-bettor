@@ -34,7 +34,8 @@ from dotenv import load_dotenv
 
 from better_bettor.backtest import MIN_TRAIN_ROWS, _feature_names, _fit, _value
 from better_bettor.features import MARKETS, MATCH_ODDS, FeatureRow, build_features
-from better_bettor.paper import corrected_z
+from better_bettor.paper import corrected_z, family_size_for
+from better_bettor.registry import load_registry
 from better_bettor.storage import db
 
 # A model edge below this is inside its own error bars, so the "picks" subset
@@ -305,6 +306,14 @@ def render(report: ClvReport, *, family_size: int = 1) -> str:
         lines.append(f"  95% CI              [{low:+.5f}, {high:+.5f}]  — {verdict}")
         if family_size > 1:
             lines.append(f"                      (corrected for {family_size} searched)")
+        else:
+            # Never silent. `backtest` printed this and `clv` did not, so an
+            # uncorrected CLV interval was indistinguishable from a corrected
+            # one - on the criterion Section 19 weighs above ROI.
+            lines += [
+                "                      UNCORRECTED: one test among however many",
+                "                      combinations were searched.",
+            ]
     # The bar, printed next to the number that has to clear it. An interval
     # excluding zero says the drift is real; it says nothing about whether the
     # drift is bigger than the margin paid to enter, and only the second of
@@ -336,7 +345,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("league")
     parser.add_argument("--market", default=MATCH_ODDS, choices=sorted(MARKETS))
     parser.add_argument("--folds", type=int, default=4)
-    parser.add_argument("--family-size", type=int, default=1)
+    parser.add_argument(
+        "--family-size",
+        type=int,
+        # The search space, not 1. CLV is Section 19's PRIMARY criterion and
+        # this defaulted to no correction - more quietly than `backtest`, which
+        # at least printed a note asking for a re-run. The three leagues whose
+        # CLV intervals exclude zero are the finding that table hangs on, and a
+        # bare `clv <league>` reported them uncorrected with nothing saying so.
+        #
+        # `gate` was always right here: it passes its own `family_size_for`.
+        default=family_size_for(load_registry()),
+        help=(
+            "how many league/market combinations were searched. Defaults to "
+            "the whole search space; the gate uses the same number"
+        ),
+    )
     args = parser.parse_args(argv)
 
     with db.connect() as conn:

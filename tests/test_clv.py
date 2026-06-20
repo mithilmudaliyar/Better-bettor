@@ -375,3 +375,39 @@ def test_render_names_the_family_size_it_corrected_for():
     text = render(report, family_size=18)
     assert "corrected for 18" in text
     assert "epl" in text
+
+
+def test_the_clv_interval_is_corrected_by_default_and_says_so_when_it_is_not():
+    """CLV is Section 19's PRIMARY criterion and this defaulted to no correction.
+
+    More quietly than `backtest`, which at least printed a note asking for a
+    re-run: `clv`'s renderer added the "corrected for N searched" line only
+    when N > 1, so an uncorrected interval was indistinguishable from a
+    corrected one. The three leagues whose CLV intervals exclude zero are the
+    finding that whole table hangs on.
+
+    `gate` was always right here - it passes its own `family_size_for` - so the
+    defect was confined to the standalone command a human runs.
+    """
+    import argparse
+    from unittest.mock import patch
+
+    import pytest
+
+    from better_bettor import clv as clv_module
+    from better_bettor.paper import family_size_for
+    from better_bettor.registry import load_registry
+
+    captured = {}
+    real_parse = argparse.ArgumentParser.parse_args
+
+    def spy(self, args=None, namespace=None):
+        captured.update(vars(real_parse(self, args, namespace)))
+        raise SystemExit(0)
+
+    with patch.object(argparse.ArgumentParser, "parse_args", spy), pytest.raises(
+        SystemExit
+    ):
+        clv_module.main(["epl"])
+
+    assert captured["family_size"] == family_size_for(load_registry()) > 1
