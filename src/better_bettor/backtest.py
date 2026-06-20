@@ -45,7 +45,8 @@ from better_bettor.features import (
     FeatureRow,
     build_features,
 )
-from better_bettor.paper import corrected_z
+from better_bettor.paper import corrected_z, family_size_for
+from better_bettor.registry import load_registry
 from better_bettor.storage import db
 
 # Features whose value is only known at kickoff. Excluded by default: including
@@ -673,11 +674,24 @@ def main(argv: list[str] | None = None) -> int:
         help="wrap the model in isotonic calibration (measurably worse here; see _fit)",
     )
     parser.add_argument(
-        "--family-size", type=int, default=1,
+        "--family-size",
+        type=int,
+        # Counted from the search SPACE, not defaulted to 1 and left to a human
+        # to remember. `paper.family_size_for`'s own docstring names the flag as
+        # the flaw - "a number a human has to remember, and the single run where
+        # it is forgotten is the run that promotes noise" - and the gate was
+        # taught to count it while this, the command that produced every
+        # published interval in CLAUDE.md, went on defaulting to no correction
+        # at all. It printed a warning, which is a request that someone re-run
+        # it rather than a correction.
+        #
+        # The flag still overrides, for a deliberately narrower search.
+        default=family_size_for(load_registry()),
         help=(
             "how many league/market combinations were searched. The ROI "
-            "interval is Bonferroni-corrected by this. Leaving it at 1 while "
-            "sweeping nine leagues is how a search launders noise into an edge"
+            "interval is Bonferroni-corrected by this. Defaults to the whole "
+            "search space (registered leagues x modelled markets), because a "
+            "search that was made counts whether or not this run made it"
         ),
     )
     parser.add_argument(

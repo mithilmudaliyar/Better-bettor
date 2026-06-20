@@ -27,6 +27,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
 
+from better_bettor.features import MARKETS
+
 # Section 13: fractional Kelly, capped as a share of the current bankroll.
 # Quarter Kelly is the usual compromise — full Kelly is optimal only if the
 # probability estimate is exactly right, and it never is.
@@ -313,6 +315,24 @@ def phase_a_progress(
     elapsed = (now - started_at) / timedelta(days=criteria.min_days)
     data = resolved / criteria.min_resolved if criteria.min_resolved else 1.0
     return max(0.0, min(1.0, min(elapsed, data)))
+
+
+def family_size_for(registry) -> int:
+    """How many league/market combinations this system could promote.
+
+    Counted from the SEARCH SPACE - every registered league times every market
+    the pipeline models - rather than from a flag or from a log of what happened
+    to have been run. That distinction is the point. `backtest --family-size N`
+    is a number a human has to remember, and the single run where it is
+    forgotten is the run that promotes noise; a count taken from a log of
+    completed runs has the same flaw more quietly, because a search that was
+    tried and abandoned is still a search that made the survivor less
+    surprising.
+
+    It also means adding a tenth league widens every existing interval, which is
+    correct: one more league is one more chance for noise to clear the bar.
+    """
+    return max(len(registry.leagues) * len(MARKETS), 1)
 
 
 def staked_wagers(rows: list[dict]) -> list[dict]:

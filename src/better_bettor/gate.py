@@ -45,7 +45,8 @@ from better_bettor.paper import (
     corrected_z,
     staked_wagers,
 )
-from better_bettor.registry import Registry, load_registry
+from better_bettor.paper import family_size_for as _family_size_for
+from better_bettor.registry import load_registry
 from better_bettor.storage import db
 
 # --------------------------------------------------------------------------
@@ -438,22 +439,10 @@ def clv_inputs_for(
     )
 
 
-def family_size_for(registry: Registry) -> int:
-    """How many league/market combinations this system could promote.
-
-    Counted from the SEARCH SPACE - every registered league times every market
-    the pipeline models - rather than from a flag or from a log of what happened
-    to have been run. That distinction is the point. `backtest --family-size N`
-    is a number a human has to remember, and the single run where it is
-    forgotten is the run that promotes noise; a count taken from a log of
-    completed runs has the same flaw more quietly, because a search that was
-    tried and abandoned is still a search that made the survivor less
-    surprising.
-
-    It also means adding a tenth league widens every existing interval, which is
-    correct: one more league is one more chance for noise to clear the bar.
-    """
-    return max(len(registry.leagues) * len(MARKETS), 1)
+# Lives in `paper` now, beside `corrected_z` and `FAMILY_ALPHA` - the rest
+# of the same machinery - because `backtest` needs it too and cannot import
+# this module: `clv` imports `backtest`, and this imports `clv`.
+family_size_for = _family_size_for
 
 
 # --------------------------------------------------------------------------

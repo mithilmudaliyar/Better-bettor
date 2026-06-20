@@ -306,3 +306,53 @@ def test_a_column_missing_from_the_first_row_is_still_a_column():
 
     assert "elo_diff" in names
     assert "form_points_home" in names, "present only in the later rows"
+
+
+def test_the_multiple_comparisons_correction_is_not_left_to_a_human_to_remember():
+    """`--family-size` defaulted to 1, and this command produced every
+    published interval in CLAUDE.md.
+
+    `paper.family_size_for`'s own docstring names the flag as the flaw - "a
+    number a human has to remember, and the single run where it is forgotten is
+    the run that promotes noise" - and the gate was taught to count it from the
+    search space while the backtest went on defaulting to no correction. It
+    printed a warning, which is a request that someone re-run it rather than a
+    correction.
+
+    The failure it exists for already happened once: on the first nine-league
+    run, Ligue 1 came back [-9.29%, -0.02%], an interval excluding zero on the
+    LOSING side. That is what an accident looks like when it lands on the wrong
+    tail; had it landed on the right one it would have looked like an edge.
+    """
+    import argparse
+    from unittest.mock import patch
+
+    from better_bettor import backtest as backtest_module
+    from better_bettor.paper import family_size_for
+    from better_bettor.registry import load_registry
+
+    expected = family_size_for(load_registry())
+    assert expected > 1, "a one-combination search needs no correction"
+
+    captured = {}
+    real_parse = argparse.ArgumentParser.parse_args
+
+    def spy(self, args=None, namespace=None):
+        parsed = real_parse(self, args, namespace)
+        captured.update(vars(parsed))
+        raise SystemExit(0)
+
+    with patch.object(argparse.ArgumentParser, "parse_args", spy), pytest.raises(
+        SystemExit
+    ):
+        backtest_module.main(["epl"])
+
+    assert captured["family_size"] == expected
+
+    # The flag still overrides, for a deliberately narrower search.
+    captured.clear()
+    with patch.object(argparse.ArgumentParser, "parse_args", spy), pytest.raises(
+        SystemExit
+    ):
+        backtest_module.main(["epl", "--family-size", "3"])
+    assert captured["family_size"] == 3
