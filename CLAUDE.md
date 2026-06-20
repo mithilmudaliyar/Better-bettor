@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**780 tests passing, 82% coverage, lint clean** (2026-08-28). Delivery item 10 (Telegram) is
+**788 tests passing, 82% coverage, lint clean** (2026-08-28). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -3311,6 +3311,86 @@ comprehension matching nothing passes every parametrised test beneath it — the
 `main()` bodies — `ingest` 23%, `predict` 39%, `backfill` 41%, `settle` 42%.
 That is where this project's defects have historically survived, and it is now
 partly guarded statically rather than left as a number to feel bad about.
+
+### One statistic, computed four ways, disagreeing about voids
+
+**The most consequential of the day's later finds, and it is about money.**
+`gate.ledger_from` excludes voids from ROI and says why: *"a returned stake is
+not a resolved wager, and Section 12 keeps it as a distinct settlement state
+precisely so it does not get averaged into one."* `status` and
+`dashboard._standing` filtered on **stake alone**. A void returns the stake, so
+it landed in the denominator and contributed nothing to the numerator.
+
+Measured on ten bets returning +2 units alongside ten voids:
+
+```
+gate      bets= 10  staked= 10.0  ROI=+20.0%
+dashboard bets= 20  staked= 20.0  ROI=+10.0%
+```
+
+**One market, one screen, a factor of two, and the gate is the side that
+promotes.** `dashboard`'s own docstring names this outcome exactly — *"a
+dashboard computing ROI its own way would eventually disagree with the gate
+that promotes on it, and then the interesting question is which one is
+lying"* — making it the **third** time that module has broken its own stated
+rule, after `_standing`'s row count and the calibration binning below. First
+one about money.
+
+Invisible while Phase A stakes nothing. **It fires on the first void of Phase
+B**, which starts in October. `paper.staked_wagers` is the one definition now,
+with a test that greps the modules for a re-inlined filter so a fourth copy
+fails rather than drifts.
+
+### The reliability table did not have to add up to the number beside it
+
+Section 18's calibration panel exists to **explain** the expected calibration
+error `status` prints — and it carried its own copy of the binning, identical
+line for line, down to the `(p > low or index == 0)` rule that closes the first
+band at the bottom. Change either and the table stops reconciling with the
+statistic next to it. `paper.calibration_bins` is the one binning; the ECE is
+its count-weighted mean of |gap|, and the test asserts that fold **exactly**
+rather than approximately. Output is byte-identical on the live board.
+
+`backtest._calibration_error` is deliberately left alone — it works on a
+flattened one-hot numpy array across every class of the archive walk-forward,
+a different shape from a list of settled paper observations, and collapsing
+them would be a worse coupling than the one removed.
+
+### The multiple-comparisons correction was off by default, in both graders
+
+`paper.family_size_for`'s own docstring names the flaw: *"`backtest
+--family-size N` is a number a human has to remember, and the single run where
+it is forgotten is the run that promotes noise."* The gate was taught to count
+it from the search space. **The two commands that produce every published
+interval in this file were not.**
+
+| command | default | when uncorrected |
+|---|---|---|
+| `backtest` | **1** | printed a note asking for a re-run |
+| `clv` | **1** | **printed nothing at all** |
+
+`clv` is the worse one: CLV is Section 19's *primary* criterion, its renderer
+added the "corrected for N searched" line only when N > 1, and **the three
+leagues whose CLV intervals exclude zero are the finding that whole table hangs
+on.** A bare `clv <league>` reported them uncorrected with nothing saying so.
+
+Both default to the search space now — 27, the same number the gate uses — and
+the flag still overrides for a deliberately narrower search:
+
+```
+ROI -0.17%  95% CI [-7.92%, +7.57%]
+(Bonferroni-corrected for 27 searched combinations, z=3.113)
+```
+
+`family_size_for` moved to `paper`, beside `corrected_z` and `FAMILY_ALPHA` —
+the rest of the same machinery — because `backtest` cannot import `gate`:
+`clv` imports `backtest` and `gate` imports `clv`. `gate.family_size_for`
+still resolves, so its callers and tests are untouched.
+
+**The failure this exists for has already happened once:** on the first
+nine-league run Ligue 1 came back [−9.29%, −0.02%], an interval excluding zero
+on the losing side. Had it landed on the other tail it would have looked like
+an edge.
 
 ### What quarantine would strand, and three spellings of one market key
 
