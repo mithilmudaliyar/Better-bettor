@@ -1717,9 +1717,17 @@ otherwise be silently wrong: **`point` is NULL for h2h, and NULL never equals
 NULL in SQL**, so a naive equality join would have excluded every headline
 market from the gate while looking correct.
 
-**The 42 phantom rows remain in `data_validation_log`.** It is append-only by
-trigger and deleting from the audit trail is the user's call, as the duplicate
-Phase A rows are. They are identifiable by `reason='outlier_shift' AND
+**The 42 phantom rows remain in `data_validation_log`.** Deleting from the
+suspect log is the user's call, as the duplicate Phase A rows are.
+
+*(Corrected 2026-08-28: this used to say the table "is append-only by trigger".
+It is not, and must not be — every sibling log has that trigger and this one
+deliberately does not, because `reviewed_at` is meant to be set later. The
+schema says so in a comment directly above the index that reads it. Verified
+against the running database: nine declared triggers, nine installed,
+propagating to hypertable chunks, and none on this table. Both halves are now
+pinned by a test, because an absence that is correct reads exactly like one
+that is not.)* They are identifiable by `reason='outlier_shift' AND
 logged_at < '2026-08-26 17:04'`.
 
 **And one self-inflicted defect worth recording, because it nearly shipped.**

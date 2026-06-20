@@ -640,3 +640,63 @@ def test_the_working_database_still_matches_the_file_that_describes_it(conn):
         "tables exist that schema.sql does not describe: "
         f"{sorted(set(live) - set(declared))}"
     )
+
+
+TRIGGER_BLOCK = re.compile(
+    r"CREATE OR REPLACE TRIGGER (\w+)_append_only\s*\n\s*BEFORE[^\n]*ON (\w+)"
+)
+
+
+def test_every_append_only_trigger_the_schema_declares_is_actually_installed(conn):
+    """Section 22's immutable audit trail, checked rather than assumed.
+
+    A trigger declared in schema.sql and absent from the database is an audit
+    trail that can be rewritten - and it fails in the safest-looking way
+    possible, because everything keeps working. Nothing compared the two.
+
+    The chunk propagation matters too and is why this runs against a real
+    database: `odds_quotes` and several others are hypertables, so a trigger on
+    the parent has to reach every chunk or a DELETE lands on a chunk directly
+    and succeeds.
+    """
+    schema = SCHEMA_PATH.read_text(encoding="utf-8")
+    declared = {table for _, table in TRIGGER_BLOCK.findall(schema)}
+    assert len(declared) >= 8, "the trigger parse found almost nothing"
+
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
+            "WHERE NOT t.tgisinternal AND t.tgname LIKE %s",
+            ("%append_only%",),
+        )
+        installed = {row[0] for row in cur.fetchall()}
+
+    assert declared <= installed, (
+        f"declared append-only and not installed: {sorted(declared - installed)}"
+    )
+
+
+def test_the_one_table_that_is_deliberately_mutable_stays_that_way(conn):
+    """`data_validation_log` has no append-only trigger, on purpose.
+
+    Its schema says why: "`reviewed_at` is meant to be set later. The
+    observation columns are what must not change." Every sibling log has the
+    trigger, so the absence reads as an oversight unless something records that
+    it is not - and CLAUDE.md had already written down the opposite, that the
+    table "is append-only by trigger", which it is not and must not be.
+
+    Pinned in both directions: adding the trigger would break a review workflow
+    the column exists for, and removing another table's would go unnoticed.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
+            "WHERE NOT t.tgisinternal AND c.relname = %s AND t.tgname LIKE %s",
+            ("data_validation_log", "%append_only%"),
+        )
+        assert cur.fetchone()[0] == 0
+
+    schema = SCHEMA_PATH.read_text(encoding="utf-8")
+    assert "Deliberately NOT append-only-triggered" in schema, (
+        "the exception has to say it is one"
+    )
