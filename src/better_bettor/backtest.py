@@ -248,7 +248,7 @@ def walk_forward(
     if len(ordered) - min_train_rows < n_folds:
         raise ValueError(
             f"{len(ordered)} rows cannot support {n_folds} folds after reserving "
-            f"{min_train_rows} for the first training window — reported rather than "
+            f"{min_train_rows} for the first training window - reported rather than "
             "silently shrinking the window"
         )
     edges = np.linspace(min_train_rows, len(ordered), n_folds + 1).astype(int)
@@ -525,7 +525,7 @@ def _render_absences(report: BacktestReport) -> list[str]:
 def render(report: BacktestReport, family_size: int = 1) -> str:
     """Log loss, both sides scored on the same priced rows."""
     lines = [
-        f"Walk-forward backtest — {report.league_key}, {report.market_key}",
+        f"Walk-forward backtest - {report.league_key}, {report.market_key}",
         f"{len(report.feature_names)} features"
         + ("  (including kickoff-only)" if report.used_kickoff_only_features else ""),
         "",
@@ -546,7 +546,7 @@ def render(report: BacktestReport, family_size: int = 1) -> str:
 
     if report.market_log_loss is None:
         # Section 4: no measurement is reported as no measurement.
-        lines += ["", "market  not measurable — no priced rows in any fold"]
+        lines += ["", "market  not measurable - no priced rows in any fold"]
         return "\n".join(lines)
 
     gap = report.model_log_loss - report.market_log_loss
@@ -577,7 +577,7 @@ def render(report: BacktestReport, family_size: int = 1) -> str:
         ),
         (
             f"all-rows log loss   {report.model_log_loss_all_rows:.4f}"
-            "   (including matches with no market price — what production faces)"
+            "   (including matches with no market price - what production faces)"
         ),
     ]
     lines += ["", _render_roi(report, family_size)]
@@ -595,7 +595,7 @@ def _render_roi(report: BacktestReport, family_size: int = 1) -> str:
         # Section 4: no bets placed is a finding, not a 0% return.
         return (
             "simulated betting  no selection cleared the edge threshold in any fold "
-            "— no bets, which is a result rather than a zero return"
+            "- no bets, which is a result rather than a zero return"
         )
     low, high = _roi_interval(report, family_size)
     excludes_zero = low > 0 or high < 0
@@ -608,7 +608,7 @@ def _render_roi(report: BacktestReport, family_size: int = 1) -> str:
         f"simulated betting  {report.bets} flat unit bets at the best price on offer",
         (
             f"                   ROI {report.roi:+.2%}  95% CI "
-            f"[{low:+.2%}, {high:+.2%}]  — {verdict}"
+            f"[{low:+.2%}, {high:+.2%}]  - {verdict}"
         ),
     ]
     if family_size > 1:

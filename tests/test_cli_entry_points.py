@@ -84,3 +84,65 @@ def test_every_cli_can_at_least_start(path, capsys):
         module.main(["--help"])
     assert exit_info.value.code == 0
     assert "usage:" in capsys.readouterr().out
+
+
+def _printed_literals(path: pathlib.Path):
+    """Every string constant in one module that is not a docstring.
+
+    Docstrings are excluded deliberately: they are read from the file, which is
+    UTF-8, and they carry 80 em-dashes that cost nothing. Only what can reach
+    stdout is in scope.
+    """
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    docstrings = {
+        ast.get_docstring(node, clean=False)
+        for node in ast.walk(tree)
+        if isinstance(
+            node, ast.Module | ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+        )
+    }
+    return [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and node.value not in docstrings
+    ]
+
+
+ALL_MODULES = sorted(PACKAGE.glob("**/*.py"))
+
+
+def test_the_literal_sweep_found_modules_to_read():
+    """A glob matching nothing passes every parametrised test beneath it."""
+    assert len(ALL_MODULES) > 20
+
+
+@pytest.mark.parametrize("path", ALL_MODULES, ids=lambda p: p.name)
+def test_no_printed_string_carries_a_character_the_console_cannot_encode(path):
+    """This project's method is running a reader and reading its output.
+
+    On a cp1252 console Python encodes U+2014 as the single byte 0x97, which is
+    not valid UTF-8 - so the stream stops being text. CLAUDE.md records the
+    consequence in the one place it hurt most: `predict --dry-run` appeared to
+    report a single note when it was reporting nine, because grep saw the byte,
+    called the stream binary and stopped. It was written up as "the system was
+    right and the reading was wrong", which lets the code off - a reader whose
+    output truncates under grep hides its own findings, and `predict` is the
+    reader with the most notes to hide.
+
+    The convention was already ASCII ` - ` almost everywhere. It had drifted in
+    27 places across 8 modules with nothing to catch it, which is this
+    codebase's most repeated shape: a rule written down and not enforced.
+    """
+    offenders = [
+        (node.lineno, node.value)
+        for node in _printed_literals(path)
+        if any(ord(char) > 127 for char in node.value)
+    ]
+
+    assert not offenders, (
+        f"{path.name} prints a character a cp1252 console cannot encode as "
+        f"UTF-8: {offenders}"
+    )

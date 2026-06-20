@@ -933,7 +933,7 @@ def render(
     forked: list[ForkedName] | None = None,
     registry=None,
 ) -> str:
-    lines = [f"Registry reconciliation — {league_key}", ""]
+    lines = [f"Registry reconciliation - {league_key}", ""]
     splits = splits or []
     suggestions = suggestions or []
     unresolved = unresolved or []
@@ -960,7 +960,7 @@ def render(
             f"  {len(splits)} fixture(s) are stored under more than one event key.",
             (
                 "  Each key is internally consistent, which is why the check above "
-                "passes on all of them — one club, two provider spellings, no alias."
+                "passes on all of them - one club, two provider spellings, no alias."
             ),
             "",
         ]
@@ -1058,7 +1058,7 @@ def render(
         lines += [
             f"  {len(live)} key(s) STILL RECEIVING QUOTES do not match the registry.",
             (
-                "  This is a live split, not residue — the ingestion path is "
+                "  This is a live split, not residue - the ingestion path is "
                 "writing a key the registry would not build:"
             ),
         ]
@@ -1239,7 +1239,7 @@ def main(argv: list[str] | None = None) -> int:
                 # remove the evidence and change nothing.
                 print(
                     f"\nREFUSED: {len(live)} key(s) are still receiving quotes. Fix the "
-                    "ingestion path first — quarantining a live split deletes the "
+                    "ingestion path first - quarantining a live split deletes the "
                     "evidence and the split comes straight back."
                 )
                 return 1

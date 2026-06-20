@@ -141,7 +141,7 @@ class OddsApiIoSource(OddsSource):
                 f"plan does not permit this request (403): {response.text[:160]}"
             )
         if response.status_code == 429:
-            raise SourceUnavailable("rate limited (429) — 100/hour exhausted")
+            raise SourceUnavailable("rate limited (429) - 100/hour exhausted")
         if response.status_code >= 400:
             raise SourceUnavailable(f"HTTP {response.status_code}: {response.text[:200]}")
         try:

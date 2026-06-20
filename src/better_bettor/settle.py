@@ -192,7 +192,7 @@ def run(
 def render(league_key: str, market: str, tally: dict[str, int | float]) -> str:
     settled = int(tally["won"]) + int(tally["lost"]) + int(tally["void"])
     lines = [
-        f"Settlement — {league_key}, {market}",
+        f"Settlement - {league_key}, {market}",
         "",
         (
             f"  settled  {settled}  (won {tally['won']}, "

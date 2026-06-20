@@ -269,7 +269,7 @@ def blind_note(report: ClvReport) -> list[str]:
 
 def render(report: ClvReport, *, family_size: int = 1) -> str:
     lines = [
-        f"Closing-line value — {report.league_key}, {report.market_key}",
+        f"Closing-line value - {report.league_key}, {report.market_key}",
         "",
         f"  outcomes measured   {report.observations}",
     ]
@@ -278,7 +278,7 @@ def render(report: ClvReport, *, family_size: int = 1) -> str:
         # explicit that "CLV unavailable" is never "CLV passed".
         lines += [
             "",
-            "  CLV not measurable — the benchmark book did not publish both an",
+            "  CLV not measurable - the benchmark book did not publish both an",
             "  opening and a closing price for enough outcomes. Section 19 then",
             "  requires a STRICTER substitute bar, never a waived criterion.",
         ]
@@ -289,7 +289,7 @@ def render(report: ClvReport, *, family_size: int = 1) -> str:
         f"  picks (edge > 2%)   {report.picks}",
     ]
     if report.mean_drift_on_picks is None:
-        lines.append("  no outcome cleared the edge threshold — nothing to grade")
+        lines.append("  no outcome cleared the edge threshold - nothing to grade")
         return "\n".join(lines + blind_note(report))
 
     lines += [
@@ -301,9 +301,9 @@ def render(report: ClvReport, *, family_size: int = 1) -> str:
         low, high = bounds
         verdict = (
             "excludes zero" if low > 0 or high < 0
-            else "includes zero — no closing-line value"
+            else "includes zero - no closing-line value"
         )
-        lines.append(f"  95% CI              [{low:+.5f}, {high:+.5f}]  — {verdict}")
+        lines.append(f"  95% CI              [{low:+.5f}, {high:+.5f}]  - {verdict}")
         if family_size > 1:
             lines.append(f"                      (corrected for {family_size} searched)")
         else:
@@ -321,14 +321,14 @@ def render(report: ClvReport, *, family_size: int = 1) -> str:
     covers = report.drift_covers_the_vig
     if covers is None:
         lines.append(
-            "  vig on those picks  not measured — the drift cannot be compared"
+            "  vig on those picks  not measured - the drift cannot be compared"
             " to its cost"
         )
     else:
         verdict = "clears it" if covers else "does NOT clear it"
         lines.append(
             f"  vig on those picks  {report.vig_per_outcome:.5f} per outcome"
-            f" — the drift {verdict}"
+            f" - the drift {verdict}"
         )
     lines += [
         "",

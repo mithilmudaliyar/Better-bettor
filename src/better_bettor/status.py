@@ -256,7 +256,7 @@ def _measured(value: float | None, template: str, absent: str) -> str:
 def render(status: MarketStatus | None, *, league_key: str, market_key: str) -> str:
     if status is None:
         return (
-            f"{league_key} / {market_key}: not started — no prediction has ever "
+            f"{league_key} / {market_key}: not started - no prediction has ever "
             "been logged for this market, which is not the same as Phase A"
         )
 
@@ -270,9 +270,9 @@ def render(status: MarketStatus | None, *, league_key: str, market_key: str) -> 
         f"  settled          {status.settled}  ({status.staked_bets} carried a stake)",
         "",
         _measured(status.hit_rate, "  hit rate         {:.1%}",
-                  "  hit rate         not measurable — nothing has settled"),
+                  "  hit rate         not measurable - nothing has settled"),
         _measured(status.calibration_error, "  calibration      {:.4f}",
-                  "  calibration      not measurable — too few resolved predictions"),
+                  "  calibration      not measurable - too few resolved predictions"),
         # Phase A grades the first observation of each outcome. Printing the
         # last one beside it is not a second opinion on the same number - it is
         # how much the model moved while the sample was being collected, which
@@ -288,12 +288,12 @@ def render(status: MarketStatus | None, *, league_key: str, market_key: str) -> 
                 (
                     f"  ...re-observed   {status.calibration_error_latest:.4f}"
                     "  (the last observation of each outcome, NOT what Phase A"
-                    " grades — the gap is how much the model moved mid-sample)"
+                    " grades - the gap is how much the model moved mid-sample)"
                 )
             ]
         ),
         _measured(status.roi, "  unit ROI         {:+.2%}",
-                  "  unit ROI         none — no prediction carried a stake"),
+                  "  unit ROI         none - no prediction carried a stake"),
         _measured(status.bankroll, "  bankroll         {:.2f}",
                   "  bankroll         not opened"),
         "",

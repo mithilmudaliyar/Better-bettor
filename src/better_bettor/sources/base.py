@@ -184,5 +184,5 @@ class OddsSourcePool:
             except SourceUnavailable as exc:
                 errors.append(f"{source.provider}: {exc}")
         raise SourceUnavailable(
-            f"no odds source could serve {league_key!r} — " + "; ".join(errors)
+            f"no odds source could serve {league_key!r} - " + "; ".join(errors)
         )

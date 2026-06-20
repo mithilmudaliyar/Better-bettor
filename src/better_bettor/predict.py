@@ -340,7 +340,7 @@ def run(
             notes.append(
                 f"{row.event_key}: only {books or 0:.0f} book(s) price the full "
                 f"market, below the {MIN_BOOKS_FOR_CONSENSUS} needed for a "
-                "consensus — not predicted"
+                "consensus - not predicted"
             )
             continue
         upcoming.append(row)
@@ -364,7 +364,7 @@ def run(
             )
         if row.insufficient_history:
             notes.append(
-                f"{row.event_key}: a team has no form history — predicted, but "
+                f"{row.event_key}: a team has no form history - predicted, but "
                 "outside the distribution the model was trained on"
             )
         picks.extend(
