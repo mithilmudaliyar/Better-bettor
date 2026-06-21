@@ -265,3 +265,36 @@ def test_an_age_that_cannot_be_measured_is_not_reported_as_zero():
 
     assert "42.0h" in note
     assert "0.0h old" not in note
+
+
+def test_a_board_older_than_the_cadence_is_read_but_never_logged():
+    """Reading a stale board is diagnosis; writing one is a false ledger row.
+
+    A prediction row asserts an outcome was available at this price at
+    `predicted_at`. Against the previous tick's board that is not true - and
+    it is a real price that WAS on offer, which is the most convincing kind of
+    wrong. Reachable on the ordinary failure path: `cycle` runs `predict` even
+    when `ingest` failed, so the board is then a full cadence old.
+    """
+    cadence_hours = service.CONFIGURED_INTERVAL_SECONDS / 3600
+    picks = [
+        Pick(make_row("fresh"), "Home", 0.5, 2.0, "cloudbet", stake=0.0),
+        Pick(make_row("last-tick"), "Home", 0.5, 2.0, "cloudbet", stake=0.0),
+    ]
+
+    kept, held = predict._fresh_enough_to_log(
+        picks, {"fresh": 1.0, "last-tick": cadence_hours + 0.1}
+    )
+
+    assert [p.row.event_key for p in kept] == ["fresh"]
+    assert held == 1
+
+
+def test_a_board_age_that_was_never_measured_holds_the_pick():
+    """An absent measurement is not a fresh one - the rule everywhere here."""
+    kept, held = predict._fresh_enough_to_log(
+        [Pick(make_row("unmeasured"), "Home", 0.5, 2.0, "cloudbet", stake=0.0)], {}
+    )
+
+    assert kept == []
+    assert held == 1

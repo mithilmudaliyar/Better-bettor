@@ -337,7 +337,7 @@ def run(
     league = registry.leagues.get(league_key)
     team_alias = league.canonical_team if league is not None else None
 
-    boards, board_notes = _live_boards(
+    boards, board_ages, board_notes = _live_boards(
         conn,
         fixtures,
         market=market,
@@ -413,9 +413,45 @@ def run(
     if dry_run:
         notes.append(f"dry run: {len(picks)} pick(s) computed, nothing written")
     else:
+        picks, held = _fresh_enough_to_log(picks, board_ages)
+        if held:
+            notes.append(
+                f"{held} pick(s) computed but NOT logged: the board they price "
+                f"is older than the {CONFIGURED_INTERVAL_SECONDS / 3600:.0f}h "
+                "cadence, so the price is not one that was available now"
+            )
         logged = _log(conn, picks, version=version, phase=phase, market_key=definition.key)
         notes.append(f"logged {logged} new prediction(s) of {len(picks)}")
     return picks, notes
+
+
+def _fresh_enough_to_log(picks, board_ages):
+    """Reading a stale board is diagnosis; WRITING one is a false ledger row.
+
+    The outer bound had to widen past one cadence so `predict` could be run
+    between ticks at all - and that same bound decides what gets logged. A
+    prediction row says an outcome was available at this price at
+    `predicted_at`, and against a board from the previous tick that is not
+    true: the price is a real one that WAS on offer, which is the most
+    convincing kind of wrong.
+
+    It is reachable on the ordinary failure path, not a hypothetical: `cycle`
+    runs `predict` even when `ingest` failed, deliberately - a provider outage
+    is no reason to skip the steps after it - and the board is then the last
+    tick's. The old 6-hour bound blocked this by accident, as a side effect of
+    being too tight to run by hand.
+
+    Phase A stakes zero so nothing financial turns on it today. Phase B, which
+    is projected to start in October, sizes a stake from this price.
+
+    One cadence, not the reading bound: a board younger than that came from
+    the most recent scheduled refresh, which is the strongest statement about
+    availability this system can make. An age it could not measure holds the
+    pick - an absent measurement is not a fresh one, as everywhere else here.
+    """
+    limit = CONFIGURED_INTERVAL_SECONDS / 3600
+    fresh = [p for p in picks if board_ages.get(p.row.event_key, limit + 1) <= limit]
+    return fresh, len(picks) - len(fresh)
 
 
 def _age_note(stored, max_age_minutes: int) -> str:
@@ -462,11 +498,15 @@ def _current_refresh(rows, *, grace_minutes: int = REFRESH_GRACE_MINUTES):
 
 def _live_boards(conn, fixtures, *, market: str, max_age_minutes: int, team_alias=None):
     boards: dict[str, dict[str, dict[str, dict[str, float | None]]]] = {}
+    ages: dict[str, float] = {}
     notes: list[str] = []
+    now = datetime.now(UTC)
     for fixture in fixtures:
         key = fixture["event_key"]
         stored = db.latest_quote_rows(conn, key, max_age_minutes=max_age_minutes)
         rows = _current_refresh(stored)
+        if rows:
+            ages[key] = (now - max(row[5] for row in rows)).total_seconds() / 3600
         board, unmapped = board_from_rows(
             rows,
             home_team=fixture["home_team"],
@@ -483,7 +523,7 @@ def _live_boards(conn, fixtures, *, market: str, max_age_minutes: int, team_alia
                 f"{key}: no live {market} price {_age_note(stored, max_age_minutes)}"
                 ", skipped"
             )
-    return boards, notes
+    return boards, ages, notes
 
 
 def _phase_of(conn, league_key: str, market_key: str, *, dry_run: bool) -> Phase:
