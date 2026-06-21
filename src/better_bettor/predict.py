@@ -26,7 +26,7 @@ from __future__ import annotations
 import argparse
 import sys
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -51,6 +51,7 @@ from better_bettor.paper import (
     stake_for,
 )
 from better_bettor.registry import load_registry
+from better_bettor.service import CONFIGURED_INTERVAL_SECONDS
 from better_bettor.storage import db
 
 # How far ahead to predict. The model learned an opening price days before
@@ -58,8 +59,38 @@ from better_bettor.storage import db
 # column name.
 DEFAULT_HORIZON_HOURS = 72
 
-# A quote older than this is not a live price (see db.latest_quote_rows).
-DEFAULT_MAX_QUOTE_AGE_MINUTES = 360
+# The outer bound: is the newest board recent enough to be a board at all?
+#
+# It used to be a flat 6 hours, which silently made this module undiagnosable.
+# The loop ticks every 28 hours, so between ticks the freshest stored quote is
+# up to a full cadence old and EVERY fixture on EVERY league reported "no live
+# price within the age bound". Measured 2026-08-28: the newest quote per league
+# ran 12.8 h to 25.6 h against a 6 h bound, so a bare `predict <league>` - the
+# zero-quota diagnostic CLAUDE.md reaches for after every regression, and the
+# command that recovered 147 observations after the alias defect - could only
+# work in the ~6 h after a tick, and returned the same sentence as a real
+# outage the other 79% of the time.
+#
+# The flag survives for one-offs. The number does not live in a human's memory:
+# that is the deferral `--interval` already was, and CLAUDE.md's rule is that
+# the run where the number is forgotten is the run that lies.
+#
+# 1.5 cadences is the midpoint between one tick (accept) and two (reject).
+DEFAULT_MAX_QUOTE_AGE_MINUTES = int(1.5 * CONFIGURED_INTERVAL_SECONDS / 60)
+
+# The inner bound: was this book in the most recent refresh of THIS event?
+#
+# The outer bound cannot answer that, and widening it alone would have let a
+# book absent from the latest tick sit on the board at a one-cadence-old price
+# - which is exactly what `db.latest_quote_rows` exists to prevent, arriving
+# through the fix for the other question. So the two are separated: the outer
+# one is measured against now, this one against the event's own newest
+# observation, which makes it independent of the cadence entirely.
+#
+# Measured rather than guessed: a whole nine-league two-provider tick lands
+# inside ONE minute (2026-08-27 03:34, 42,376 quotes). 30 minutes is generous
+# for a slow fetch and two orders of magnitude below any cadence.
+REFRESH_GRACE_MINUTES = 30
 
 # The model's dominant input is the de-vigged consensus across books, so a
 # fixture priced by one or two books is not a cheap version of a fixture priced
@@ -387,12 +418,55 @@ def run(
     return picks, notes
 
 
+def _age_note(stored, max_age_minutes: int) -> str:
+    """Say how old the board actually is, because "past the bound" hid a fact.
+
+    One sentence was covering two situations a reader must be able to tell
+    apart: the loop has not ticked yet (normal, and at a 28-hour cadence it is
+    the usual state) and this fixture is genuinely unpriced (a defect, and the
+    shape of every regression in CLAUDE.md). Both printed the same words on
+    every fixture of every league, so the sentence that reports the worst
+    failure this system has is the sentence it prints when nothing is wrong.
+
+    `stored` is what the OUTER bound returned, so an empty list means the whole
+    board is past it - and its age cannot be stated from rows that were not
+    returned. Unmeasured says unmeasured; it does not become zero.
+    """
+    if not stored:
+        return f"stored anywhere within {max_age_minutes / 60:.1f}h"
+    age = (datetime.now(UTC) - max(row[5] for row in stored)).total_seconds() / 3600
+    return f"in the newest refresh ({age:.1f}h old)"
+
+
+def _current_refresh(rows, *, grace_minutes: int = REFRESH_GRACE_MINUTES):
+    """Only the books that were present in this event's most recent refresh.
+
+    The outer age bound asks whether the board is recent; this asks whether a
+    given BOOK is on it. They are different questions and the flat 6-hour bound
+    was answering both by accident - which is why widening it for the first
+    would have broken the second, letting a book that stopped quoting a whole
+    cadence ago sit on the board at a real price that was true once.
+
+    Measured against the event's own newest observation rather than against
+    now, so it does not need to know the cadence and does not change when the
+    cadence does. Inside the loop the newest quote is seconds old and this is
+    exactly the guard the 6-hour bound used to be; run by hand a day later it
+    is still exactly that guard, which the 6-hour bound could not be.
+    """
+    if not rows:
+        return rows
+    newest = max(row[5] for row in rows)
+    cutoff = newest - timedelta(minutes=grace_minutes)
+    return [row for row in rows if row[5] >= cutoff]
+
+
 def _live_boards(conn, fixtures, *, market: str, max_age_minutes: int, team_alias=None):
     boards: dict[str, dict[str, dict[str, dict[str, float | None]]]] = {}
     notes: list[str] = []
     for fixture in fixtures:
         key = fixture["event_key"]
-        rows = db.latest_quote_rows(conn, key, max_age_minutes=max_age_minutes)
+        stored = db.latest_quote_rows(conn, key, max_age_minutes=max_age_minutes)
+        rows = _current_refresh(stored)
         board, unmapped = board_from_rows(
             rows,
             home_team=fixture["home_team"],
@@ -405,7 +479,10 @@ def _live_boards(conn, fixtures, *, market: str, max_age_minutes: int, team_alia
         if board:
             boards[key] = board
         else:
-            notes.append(f"{key}: no live {market} price within the age bound, skipped")
+            notes.append(
+                f"{key}: no live {market} price {_age_note(stored, max_age_minutes)}"
+                ", skipped"
+            )
     return boards, notes
 
 

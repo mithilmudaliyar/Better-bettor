@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from better_bettor import predict
+from better_bettor import predict, service
 from better_bettor.features import MARKETS, MATCH_ODDS, UpcomingRow
 from better_bettor.paper import FLAT_UNTIL_SETTLED, Phase
 from better_bettor.predict import Pick, best_offer, picks_for, render
@@ -189,3 +189,79 @@ def test_a_column_absent_from_the_whole_archive_refuses_to_predict(monkeypatch):
     assert picks == []
     assert any("predicting off a blank" in n for n in notes)
     assert any("consensus_prob_home" in n for n in notes)
+
+
+def _quote(book, *, minutes_ago, market="h2h", outcome="Home", price=2.0, now=None):
+    """One row in the shape `db.latest_quote_rows` returns."""
+    now = now or datetime.now(UTC)
+    return (book, market, outcome, None, price, now - timedelta(minutes=minutes_ago))
+
+
+def test_a_book_absent_from_the_newest_refresh_is_not_on_the_board():
+    """The guard the 6-hour bound used to be, expressed so it survives widening.
+
+    The outer bound had to widen past one cadence or `predict` could not run
+    between ticks at all. Widening it ALONE would have let a book that stopped
+    quoting a whole cadence ago sit on the board at a price that was true once
+    - the exact thing `db.latest_quote_rows` exists to prevent, arriving
+    through the fix for a different question.
+    """
+    rows = [
+        _quote("cloudbet", minutes_ago=1),
+        _quote("pinnacle", minutes_ago=3),
+        _quote("stopped_quoting", minutes_ago=28 * 60),
+    ]
+
+    kept = {row[0] for row in predict._current_refresh(rows)}
+
+    assert kept == {"cloudbet", "pinnacle"}
+
+
+def test_the_refresh_window_does_not_move_when_the_board_is_a_day_old():
+    """Measured against the event's own newest row, never against now.
+
+    Which is what makes it cadence-independent: inside the loop the newest
+    quote is seconds old and this is the old 6-hour guard exactly; run by hand
+    a day later it is still that guard, which a bound against now cannot be.
+    """
+    rows = [
+        _quote("cloudbet", minutes_ago=25 * 60),
+        _quote("pinnacle", minutes_ago=25 * 60 + 5),
+        _quote("stopped_quoting", minutes_ago=53 * 60),
+    ]
+
+    kept = {row[0] for row in predict._current_refresh(rows)}
+
+    assert kept == {"cloudbet", "pinnacle"}
+
+
+def test_the_outer_bound_outlives_one_tick_of_the_configured_cadence():
+    """Otherwise `predict <league>` is undiagnosable for most of every cycle.
+
+    A flat 6 hours against a 28-hour loop meant every fixture on every league
+    reported "no live price within the age bound" between ticks - the same
+    sentence a real outage prints. Pinned against the cadence rather than
+    restated, so raising the interval without raising this fails here instead
+    of on a board a human is trying to read.
+    """
+    cadence_hours = service.CONFIGURED_INTERVAL_SECONDS / 3600
+
+    assert predict.DEFAULT_MAX_QUOTE_AGE_MINUTES / 60 > cadence_hours
+    # ...and under two, or a book absent for a whole tick would still be "on
+    # the board" as far as the outer bound is concerned.
+    assert predict.DEFAULT_MAX_QUOTE_AGE_MINUTES / 60 < 2 * cadence_hours
+
+
+def test_a_skip_says_how_old_the_board_is_rather_than_only_that_it_is_old():
+    """One sentence was covering the cadence and a genuine outage alike."""
+    stored = [_quote("cloudbet", minutes_ago=25 * 60 + 36)]
+
+    assert "25.6h old" in predict._age_note(stored, 2520)
+
+
+def test_an_age_that_cannot_be_measured_is_not_reported_as_zero():
+    """Nothing came back past the outer bound, so there is no age to state."""
+    note = predict._age_note([], 2520)
+
+    assert "42.0h" in note
+    assert "0.0h old" not in note
