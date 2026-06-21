@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**791 tests passing, 82% coverage, lint clean** (2026-08-28). Delivery item 10 (Telegram) is
+**837 tests passing, lint clean** (2026-08-28, second pass). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -3547,6 +3547,120 @@ sites, and `review_suspects`'s own docstring→its own key).
 cannot exercise production.* Three instances — `[settled(...)] * 100`, a
 settlement stub returning a string where `settle.run` returns a dict, and a
 `cycle` stub whose backfill signature hid an audit-trail defect.
+
+### Four defects the readers hid from themselves (2026-08-28, later)
+
+All four found by running a reader and comparing its output to a fact the
+codebase already held. No provider quota was spent: every command reads stored
+rows and the loop stayed inside its cadence throughout.
+
+**1. A price that had not moved read as the stalest thing on the board.**
+`confidence._seen` says it reports "how old the quoted price is" and read
+`predicted_at` off the surviving prediction row. But `Pick.idempotency_key`
+includes the price, so an **unchanged price writes no row at all** and its
+stamp ages with every tick that confirms it. The number measured how long
+since the price last MOVED - anti-correlated with the freshness the panel
+claims, since a price standing untouched across three ticks is the one most
+likely still on offer.
+
+| fixture | panel said | board carried it |
+|---|---|---|
+| crystalpalace:manchestercity h2h | **37.5 h** | 25.4 h ago |
+| tottenhamhotspur:newcastleunited h2h | **36.2 h** | 25.4 h ago |
+
+The age is now taken per (fixture, market): the newest observation of ANY
+outcome in it is when `predict` last read that market off the board. No second
+query, and it can only UNDER-state freshness - a market where nothing moved
+writes nothing and keeps its older stamp - which is the safe direction for a
+staleness warning. Verified live: every fixture re-read at the last tick now
+reads 25.5 h, and **the one genuinely stale fixture is the panel's own
+top-ranked candidate**, previously indistinguishable from the rest.
+
+**2. 27 printed strings the console could not encode as text.** On a cp1252
+console Python writes U+2014 as the single byte 0x97, which is not valid
+UTF-8; `file` calls the result "Non-ISO extended-ASCII text". CLAUDE.md
+records what that cost - `predict --dry-run` appeared to report one note when
+it was reporting nine, because grep saw the byte, called the stream binary and
+stopped - and wrote it up as *"the system was right and the reading was
+wrong"*. That lets the code off. **A reader whose output truncates under grep
+hides its own findings**, and `predict` is the reader with the most notes to
+hide.
+
+The convention was already ASCII ` - ` almost everywhere; these 27 across 8
+modules were drift with nothing enforcing it. Docstrings keep their 80
+em-dashes - they are read from a UTF-8 file and never printed. A static sweep
+now asserts no non-docstring literal in `src/` carries a character the console
+cannot encode, and it reads f-strings, which is how most of these were
+written - **verified by reintroducing one into `settle`'s header and watching
+it fail**, not by reasoning about `ast.walk`.
+
+**3. The zero-quota diagnostic could only run 6 hours in 28.** `predict
+<league>` is the command this file reaches for after every regression - it
+reads STORED quotes, costs nothing, and is what recovered 147 observations
+after the alias defect. Run today it returned, on all nine leagues, for every
+fixture:
+
+```
+no live h2h price within the age bound, skipped
+```
+
+Nothing was wrong. `DEFAULT_MAX_QUOTE_AGE_MINUTES` was a flat **6 hours**
+against a **28-hour** cadence, so between ticks the freshest stored quote is
+up to a full cadence old - measured 12.8 h to 25.6 h per league. The
+diagnostic worked for ~21% of every cycle and printed **the same sentence as a
+real outage** the rest of the time. The words that report the worst failure
+this system has are the words it prints when nothing is wrong.
+
+One number was answering two questions, and they need opposite bounds:
+
+| question | measured against | value |
+|---|---|---|
+| is the board recent enough to BE a board? | now | 1.5 cadences |
+| was this BOOK in the latest refresh? | the event's own newest row | 30 min |
+
+Widening the first alone would have broken the second - letting a book that
+stopped quoting a whole cadence ago sit on the board at a real price that was
+true once, exactly what `latest_quote_rows` exists to prevent, arriving
+through the fix for the other question. The second is measured against the
+event rather than the clock, so it is **cadence-independent**: inside the loop
+the newest quote is seconds old and it is the old 6-hour guard exactly; run by
+hand a day later it is still that guard, which a bound against now cannot be.
+
+30 minutes is measured, not guessed: **a whole nine-league two-provider tick
+lands inside ONE minute** (2026-08-27 03:34, 42,376 quotes).
+
+Verified live at zero quota against a 25.5-hour board: **la_liga 0 -> 24
+picks**. And epl stayed declined, correctly - its newest refresh was a
+cloudbet-only manual ingest, so the 20 the-odds-api books from 12 h earlier
+are excluded and 1 book is below the minimum. **The inner guard doing its job
+on the case that proves it.**
+
+**4. And widening it removed a guard nobody had written down.** The same bound
+decides what gets LOGGED. A prediction row asserts an outcome was available at
+this price at `predicted_at`, and against the previous tick's board that is
+not true - the price is a real one that WAS on offer, which is the most
+convincing kind of wrong.
+
+Reachable on the ordinary failure path: **`cycle` runs `predict` even when
+`ingest` failed**, deliberately, so the board is then a full cadence old. The
+6-hour bound blocked that *by accident*, as a side effect of being too tight
+to run by hand. Phase A stakes zero so nothing financial turns on it today;
+Phase B starts in October and sizes a stake from this price.
+
+So: reading bound 1.5 cadences, **writing bound one**, and a pick past it is
+counted and named rather than dropped silently. An age that could not be
+measured holds the pick.
+
+**The day's rule, which is the previous one inverted.** CLAUDE.md's standing
+lesson is that a component is correct about a question slightly different from
+the one being asked. Defects 3 and 4 are the other half: **one number
+answering two questions is stable only while nothing forces them apart** -
+here the cadence going 14h -> 28h - and the fix for either breaks the other
+unless they are separated first. `Criterion.met`, `Breaker.tripped` and
+`BackfillOutcome` are the same lesson about *states*; this is it about
+*thresholds*.
+
+**837 tests, lint clean.**
 
 ### Three standing decisions, taken by the user 2026-08-28
 
