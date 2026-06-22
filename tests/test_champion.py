@@ -612,3 +612,68 @@ def test_one_proposal_retried_across_archive_growth_is_one_review_not_several():
     # The newest version is the one named: the older two differ only in how
     # much archive they were fitted on.
     assert reviews[0].challenger.endswith("n7827-through20260823")
+
+
+def test_a_window_change_reports_what_it_did_to_the_price_not_only_to_the_rows():
+    """Every window experiment here is secretly a priced-era experiment.
+
+    The archive's results start in 2005 and its prices in 2012 (h2h) or 2019
+    (totals), so shortening the window necessarily raises the share of rows
+    that carry a price. Measured on la_liga totals 2026-08-28 it is stronger
+    than "partly": expanding trains on 1098 priced rows of 6270 and the 2800
+    window on the SAME 1098 of 2800. The shorter window adds no price
+    information at all - it only removes rows that have none.
+
+    So `changed  window: None -> 2800` is true and names the wrong mechanism,
+    on the report where a human decides whether to keep pursuing the idea.
+    """
+    verdict = champion.Verdict(
+        champion_loss=0.68,
+        challenger_loss=0.68,
+        delta=-0.002,
+        ci_low=-0.005,
+        ci_high=0.001,
+        validation_rows=1568,
+        champion_priced=(6270, 1098),
+        challenger_priced=(2800, 1098),
+    )
+
+    note = "\n".join(champion.price_coverage_note(verdict))
+
+    assert "champion 1098/6270 (18%)" in note
+    assert "challenger 1098/2800 (39%)" in note
+    assert "SAME priced rows in both" in note
+
+
+def test_a_change_that_moved_no_window_says_nothing_about_price_coverage():
+    """Silent when the two specs saw the same rows, which is every other change.
+
+    A parenthesis on every seed or calibration change is the noise that makes
+    a report nobody reads, and this one has an actionable line to lose.
+    """
+    verdict = champion.Verdict(
+        champion_loss=0.68,
+        challenger_loss=0.68,
+        delta=0.0,
+        ci_low=-0.001,
+        ci_high=0.001,
+        validation_rows=1568,
+        champion_priced=(6270, 1098),
+        challenger_priced=(6270, 1098),
+    )
+
+    assert champion.price_coverage_note(verdict) == []
+
+
+def test_a_market_with_no_price_column_reports_unmeasured_rather_than_zero():
+    """Absent is not zero, the rule this codebase applies everywhere else."""
+    verdict = champion.Verdict(
+        champion_loss=0.68,
+        challenger_loss=0.68,
+        delta=0.0,
+        ci_low=-0.001,
+        ci_high=0.001,
+        validation_rows=10,
+    )
+
+    assert champion.price_coverage_note(verdict) == []

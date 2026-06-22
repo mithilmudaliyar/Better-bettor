@@ -150,6 +150,10 @@ class Verdict:
     ci_high: float
     validation_rows: int
     train_validation_divergence: float | None = None
+    #: Training rows per spec, and how many of them carry a market price.
+    #: None when it could not be measured - see `price_coverage_note`.
+    champion_priced: tuple[int, int] | None = None
+    challenger_priced: tuple[int, int] | None = None
 
     @property
     def promoted(self) -> bool:
@@ -219,6 +223,63 @@ def _fit_spec(x: np.ndarray, y: np.ndarray, cut: int, spec: ModelSpec):
     return _fit(x[lo:cut], y[lo:cut], seed=spec.seed, calibrate=spec.calibrate)
 
 
+def price_coverage_note(verdict: Verdict) -> list[str]:
+    """What a window change did to the PRICE, which is the thing that matters.
+
+    Silent when the two specs saw the same share, which is the case for every
+    change that is not a window change. Loud when the priced rows are
+    identical, because then the window is not adding price information at all
+    - it is only removing rows that have none, and `changed  window: None ->
+    2800` describes the wrong mechanism on the report where a human decides.
+    """
+    champ, chall = verdict.champion_priced, verdict.challenger_priced
+    if champ is None or chall is None or champ == chall:
+        return []
+    coverage = (
+        f"  price coverage  champion {champ[1]}/{champ[0]} ({champ[1] / champ[0]:.0%})"
+        f"  challenger {chall[1]}/{chall[0]} ({chall[1] / chall[0]:.0%})"
+    )
+    lines = [coverage]
+    if champ[1] == chall[1]:
+        lines.append(
+            "                  the SAME priced rows in both - this window "
+            "changes only how many unpriced rows dilute them"
+        )
+    return lines
+
+
+def _priced_rows(x: np.ndarray, names: list[str], cut: int, spec: ModelSpec):
+    """How many of a spec's training rows carry a market price at all.
+
+    CLAUDE.md records that "every window experiment in this file is partly a
+    priced-era experiment and does not look like one" - the archive's results
+    start in 2005 and its prices in 2012 (h2h) or 2019 (totals), so shortening
+    the window necessarily raises the share of rows that have a price.
+
+    Measured on la_liga totals 2026-08-28, it is stronger than "partly":
+
+        champion  expanding   6270 rows, 1098 priced (18%), from 2005-09-30
+        challenger     2800   2800 rows, 1098 priced (39%), from 2015-01-12
+        challenger     3800   3800 rows, 1098 priced (29%), from 2012-04-06
+
+    **The same 1,098 priced rows in all three.** The shorter window adds no
+    price information whatever; it only removes rows that have none. So
+    `changed  window: None -> 2800` is true and describes the wrong mechanism,
+    on the report where a human decides whether to keep pursuing the idea.
+
+    Reported, not corrected: which of the two a challenger is testing is
+    exactly the judgement Section 10 asks a human for, and this is the number
+    that judgement needs. Returns None when the market has no price column at
+    all, which is unmeasured rather than zero.
+    """
+    price = [j for j, n in enumerate(names) if n.startswith("consensus_prob_")]
+    if not price:
+        return None
+    lo = 0 if spec.window is None else max(0, cut - spec.window)
+    window = x[lo:cut][:, price]
+    return cut - lo, int((~np.isnan(window).all(axis=1)).sum())
+
+
 def compare(
     rows: list[FeatureRow],
     *,
@@ -268,6 +329,8 @@ def compare(
         ci_high=high,
         validation_rows=len(chall_losses),
         train_validation_divergence=validation_loss - train_loss,
+        champion_priced=_priced_rows(x, names, cut, champion),
+        challenger_priced=_priced_rows(x, names, cut, challenger),
     )
 
 
@@ -570,7 +633,9 @@ def render_retrain(outcome: RetrainOutcome) -> str:
         if v.train_validation_divergence is None
         else f"{v.train_validation_divergence:+.4f}"
     )
-    lines += [f"  {v.summary}", f"  train vs validation divergence  {divergence}", ""]
+    lines += [f"  {v.summary}", f"  train vs validation divergence  {divergence}"]
+    lines += price_coverage_note(v)
+    lines += [""]
     if outcome.promoted:
         lines += [
             "  PROMOTED - the whole interval sits below zero, so the improvement",
