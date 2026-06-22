@@ -220,3 +220,43 @@ def test_the_report_states_that_quoted_is_not_modellable():
     report = render("epl", classify({LIVE_H2H: 5}, {"h2h": 1}), [], hours=6)
 
     assert "walk-forward" in report
+
+
+def test_the_summary_counts_provider_keys_and_says_how_many_markets_they_reach():
+    """Both providers ship what we model; only cloudbet ships the long tail.
+
+    So counting provider keys doubles exactly the number a reader cares about
+    and leaves the untranslated tail almost untouched, making the ratio look
+    twice as good as it is. On the live board (2026-08-28) it read
+    "4 modelled" for the 2 markets this system models, and disagreed with
+    `service`'s coverage line for the same league ("epl 2/6 modelled") with no
+    way for a reader to reconcile the two.
+    """
+    supports = classify(
+        {LIVE_TOTALS: 100, "totals": 100, "soccer.correct_score/period=ft": 50},
+        {"totals": 198_162},
+        {LIVE_TOTALS: 3, "totals": 5, "soccer.correct_score/period=ft": 1},
+    )
+
+    out = render("epl", supports, [], hours=48, limit=50)
+
+    assert "3 distinct provider market key(s) quoted" in out
+    assert "2  modelled  (1 distinct market(s): totals)" in out
+
+
+def test_a_state_whose_keys_are_already_one_per_market_gains_no_parenthesis():
+    """Silent when the two numbers agree - the usual case, where it is noise.
+
+    And never on untranslated keys: they have no canonical name by definition,
+    so "0 distinct markets" would be true and would read as a fault.
+    """
+    supports = classify(
+        {"totals": 100, "soccer.correct_score/period=ft": 50},
+        {"totals": 198_162},
+        {"totals": 5, "soccer.correct_score/period=ft": 1},
+    )
+
+    out = render("epl", supports, [], hours=48, limit=50)
+
+    assert "1  modelled\n" in out
+    assert "distinct market(s)" not in out

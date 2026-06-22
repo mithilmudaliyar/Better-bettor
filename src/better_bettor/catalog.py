@@ -279,6 +279,21 @@ def archive_market_counts(conn, league_key: str) -> dict[str, int]:
         return dict(cur.fetchall())
 
 
+def _canonical_note(supports, state) -> str:
+    """How many MARKETS a state's provider keys actually reach, when fewer.
+
+    Silent when they are the same number, which is the usual case and the one
+    where a parenthesis would be noise. An untranslated key has no canonical
+    name by definition, so it is never annotated - "0 distinct markets" would
+    be true and read as a fault.
+    """
+    keys = {m.canonical_key for m in supports if m.support is state and m.canonical_key}
+    rows = sum(1 for m in supports if m.support is state)
+    if not keys or len(keys) == rows:
+        return ""
+    return f"  ({len(keys)} distinct market(s): {', '.join(sorted(keys))})"
+
+
 def render(
     league_key: str,
     supports: list[MarketSupport],
@@ -302,10 +317,22 @@ def render(
     lines = [
         f"MARKET CATALOG - {league_key}  (quoted in the last {hours}h)",
         "",
-        f"  {len(supports)} distinct market(s) quoted, of which:",
+        # "provider market key", not "market". The table has always been keyed
+        # that way - the column header says so - and the summary dropped the
+        # qualifier, which doubles exactly the number a reader cares about:
+        # both providers ship the markets we model and only cloudbet ships the
+        # long tail, so `h2h` + `soccer.match_odds/period=ft` and `totals` +
+        # `soccer.total_goals/period=ft` counted 4 modelled where 2 markets
+        # are modelled, while the 52 untranslated are barely inflated at all.
+        # It made the ratio look twice as good as it is, and it disagreed with
+        # `service`'s coverage line ("epl 2/6 modelled") on the same league
+        # with no way for a reader to reconcile the two.
+        f"  {len(supports)} distinct provider market key(s) quoted, of which:",
     ]
     lines += [
-        f"    {counts[state]:>3}  {state.value}" for state in Support if counts[state]
+        f"    {counts[state]:>3}  {state.value}{_canonical_note(supports, state)}"
+        for state in Support
+        if counts[state]
     ]
     dead = [m for m in supports if m.support is Support.NO_CONSENSUS]
     lines += [
