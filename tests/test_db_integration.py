@@ -700,3 +700,249 @@ def test_the_one_table_that_is_deliberately_mutable_stays_that_way(conn):
     assert "Deliberately NOT append-only-triggered" in schema, (
         "the exception has to say it is one"
     )
+
+
+# --------------------------------------------------------------------------
+# Phase B, rehearsed. Every code path below runs on the first market Phase A
+# promotes - projected early October 2026 - and none of them has ever run.
+# CLAUDE.md names the gap: "Phase B's staking path is unit-covered even though
+# it has never run... worth knowing before October, since Phase A is projected
+# to exit into it with no production rehearsal."
+#
+# The four bankroll-mutating sites (two in `predict._log`, two in `settle.run`)
+# were reached by no test at all, and `test_settle.py` monkeypatches
+# `record_bankroll_event` to a no-op - so the money was deliberately excluded
+# from the settlement tests. This runs it against the real schema, where the
+# CHECK constraints and the append-only triggers get a vote.
+# --------------------------------------------------------------------------
+
+
+def _phase_b_pick(run_id, *, outcome="Home", price=3.00, stake=10.0):
+    from better_bettor.features import UpcomingRow
+    from better_bettor.predict import Pick
+
+    row = UpcomingRow(
+        event_key=f"ek-{run_id}",
+        league_key=f"lg-{run_id}",
+        kickoff=NOW + timedelta(hours=3),
+        home_team="Hull City",
+        away_team="Manchester United",
+        features={},
+        insufficient_history=False,
+    )
+    return Pick(row, outcome, 0.40, price, "pinnacle", stake=stake)
+
+
+def test_a_phase_b_stake_leaves_the_bankroll_when_the_bet_is_struck(conn, run_id):
+    """Not when it settles. Booking it at settlement would show committed money
+    as still available, and every stake sized as a fraction of the bankroll
+    would then be sized off a number that is not true."""
+    from better_bettor.paper import Phase
+    from better_bettor.predict import _log
+
+    league = f"lg-{run_id}"
+    db.upsert_events(conn, [make_event(run_id, league_key=league)])
+    conn.commit()
+
+    written = _log(
+        conn, [_phase_b_pick(run_id)], version="v1", phase=Phase.PAPER, market_key="h2h"
+    )
+
+    assert written == 1
+    assert db.current_bankroll(conn, league, "h2h") == 990.0
+
+
+def test_the_bankroll_survives_a_full_phase_b_win_and_the_gate_agrees(conn, run_id):
+    """Stake out, settle in, and the two readers of that money must agree.
+
+    10 units at 3.00 that wins returns 30: the ledger goes 1000 -> 990 -> 1020,
+    which is +20 on 10 staked, +200% ROI. `gate.ledger_from` is the reader that
+    promotes on this number and it computes ROI from the prediction log rather
+    than from the bankroll, so the two are independent arithmetic over the same
+    event and are asserted against each other here.
+    """
+    from better_bettor.gate import ledger_from
+    from better_bettor.models import MatchResult
+    from better_bettor.paper import Phase
+    from better_bettor.predict import _log
+    from better_bettor.settle import run as settle_run
+
+    league = f"lg-{run_id}"
+    db.upsert_events(conn, [make_event(run_id, league_key=league)])
+    _log(conn, [_phase_b_pick(run_id)], version="v1", phase=Phase.PAPER, market_key="h2h")
+    db.upsert_match_results(
+        conn,
+        [
+            MatchResult(
+                event_key=f"ek-{run_id}",
+                league_key=league,
+                home_team="Hull City",
+                away_team="Manchester United",
+                kickoff=NOW - timedelta(hours=3),
+                home_goals=2,
+                away_goals=0,
+                provenance=Provenance(
+                    provider="football_data_couk", kind=SourceKind.ODDS, ingested_at=NOW
+                ),
+            )
+        ],
+    )
+    conn.commit()
+
+    tally = settle_run(conn, league)
+
+    assert (tally["won"], tally["lost"]) == (1, 0)
+    assert tally["profit"] == pytest.approx(20.0)
+    assert db.current_bankroll(conn, league, "h2h") == pytest.approx(1020.0)
+
+    ledger = ledger_from(db.settled_predictions(conn, league, market_key="h2h"))
+    assert ledger.bets == 1
+    assert ledger.roi == pytest.approx(2.0), (
+        "the bankroll and the gate must not disagree about one settled bet"
+    )
+
+
+def test_a_phase_b_loss_moves_the_bankroll_once_and_not_twice(conn, run_id):
+    """The stake already left at strike time, so a loser moves nothing further.
+
+    Booking the loss again at settlement would debit it twice - and the tally's
+    profit and the ledger balance are computed by different code, so the two
+    are asserted together rather than one being trusted.
+    """
+    from better_bettor.models import MatchResult
+    from better_bettor.paper import Phase
+    from better_bettor.predict import _log
+    from better_bettor.settle import run as settle_run
+
+    league = f"lg-{run_id}"
+    db.upsert_events(conn, [make_event(run_id, league_key=league)])
+    _log(conn, [_phase_b_pick(run_id)], version="v1", phase=Phase.PAPER, market_key="h2h")
+    db.upsert_match_results(
+        conn,
+        [
+            MatchResult(
+                event_key=f"ek-{run_id}",
+                league_key=league,
+                home_team="Hull City",
+                away_team="Manchester United",
+                kickoff=NOW - timedelta(hours=3),
+                home_goals=0,
+                away_goals=2,
+                provenance=Provenance(
+                    provider="football_data_couk", kind=SourceKind.ODDS, ingested_at=NOW
+                ),
+            )
+        ],
+    )
+    conn.commit()
+
+    tally = settle_run(conn, league)
+
+    assert (tally["won"], tally["lost"]) == (0, 1)
+    assert tally["profit"] == pytest.approx(-10.0)
+    assert db.current_bankroll(conn, league, "h2h") == pytest.approx(990.0)
+
+
+def test_a_phase_b_void_returns_the_stake_exactly_once_and_stays_out_of_roi(
+    conn, run_id
+):
+    """The state Section 12 keeps distinct, on the path that has never run.
+
+    Two things have to hold at once and they are computed by different code.
+    The bankroll must come back to where it started - a returned stake is
+    money, and a postponed fixture that permanently debited the bankroll is
+    the defect `events.status` was wired for. And the gate must NOT count it:
+    "a returned stake is not a resolved wager, and Section 12 keeps it as a
+    distinct settlement state precisely so it does not get averaged into one."
+
+    CLAUDE.md predicts this exact combination fires on the first void of Phase
+    B. Until 2026-08-28 the void state was structurally unreachable - no
+    connector carried a status - so nothing here has ever executed together.
+    """
+    from better_bettor.gate import ledger_from
+    from better_bettor.models import EventStatus
+    from better_bettor.paper import Phase
+    from better_bettor.predict import _log
+    from better_bettor.settle import run as settle_run
+
+    league = f"lg-{run_id}"
+    db.upsert_events(conn, [make_event(run_id, league_key=league)])
+    _log(conn, [_phase_b_pick(run_id)], version="v1", phase=Phase.PAPER, market_key="h2h")
+    assert db.current_bankroll(conn, league, "h2h") == 990.0
+
+    db.upsert_events(
+        conn,
+        [make_event(run_id, league_key=league, status=EventStatus.POSTPONED)],
+    )
+    conn.commit()
+
+    tally = settle_run(conn, league)
+
+    assert (tally["void"], tally["won"], tally["lost"]) == (1, 0, 0)
+    assert tally["profit"] == pytest.approx(0.0)
+    assert db.current_bankroll(conn, league, "h2h") == pytest.approx(1000.0), (
+        "a postponed fixture must not permanently debit the bankroll"
+    )
+
+    ledger = ledger_from(db.settled_predictions(conn, league, market_key="h2h"))
+    assert ledger.bets == 0, "a void is not a resolved wager"
+
+
+def test_a_depleted_paper_bankroll_is_topped_up_and_the_reset_is_on_the_ledger(
+    conn, run_id
+):
+    """Section 13's paper rule, on the last money branch nothing had reached.
+
+    Paper mode optimises for uninterrupted learning: a depleted bankroll is
+    topped up and LOGGED rather than halting, because pausing on a losing
+    streak discards the streak, which is the training signal. The statistics
+    are computed across resets, so the reset has to be a row - a silent top-up
+    would make the bankroll and the ROI tell different stories about the same
+    market.
+    """
+    from better_bettor.models import MatchResult
+    from better_bettor.paper import Phase
+    from better_bettor.predict import _log
+    from better_bettor.settle import run as settle_run
+
+    league = f"lg-{run_id}"
+    db.upsert_events(conn, [make_event(run_id, league_key=league)])
+    _log(
+        conn,
+        [_phase_b_pick(run_id, stake=950.0)],
+        version="v1",
+        phase=Phase.PAPER,
+        market_key="h2h",
+    )
+    assert db.current_bankroll(conn, league, "h2h") == 50.0
+
+    db.upsert_match_results(
+        conn,
+        [
+            MatchResult(
+                event_key=f"ek-{run_id}",
+                league_key=league,
+                home_team="Hull City",
+                away_team="Manchester United",
+                kickoff=NOW - timedelta(hours=3),
+                home_goals=0,
+                away_goals=2,
+                provenance=Provenance(
+                    provider="football_data_couk", kind=SourceKind.ODDS, ingested_at=NOW
+                ),
+            )
+        ],
+    )
+    conn.commit()
+
+    tally = settle_run(conn, league)
+
+    assert tally["resets"] == 1
+    assert db.current_bankroll(conn, league, "h2h") == pytest.approx(1000.0)
+    kinds = conn.execute(
+        "SELECT kind FROM bankroll_events WHERE league_key = %s ORDER BY id", (league,)
+    ).fetchall()
+    assert [k for (k,) in kinds] == ["open", "stake", "reset"], (
+        "the reset must be a row: statistics are computed across resets, and a "
+        "silent top-up makes the bankroll and the ROI disagree"
+    )
