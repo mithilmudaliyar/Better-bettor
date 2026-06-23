@@ -217,6 +217,24 @@ def contributions(
     from sklearn.linear_model import LogisticRegression
     from sklearn.preprocessing import StandardScaler
 
+    # `.steps` FIRST, and as a check rather than an access. The refusal below
+    # is the documented behaviour - raise rather than approximate - and it was
+    # unreachable for the one non-linear model this codebase actually builds:
+    # `_fit(calibrate=True)` returns a CalibratedClassifierCV, which has no
+    # `.steps` at all, so the line meant to detect a wrong pipeline raised
+    # AttributeError one statement before it. `predict._explanations` catches
+    # (TypeError, ValueError) - by design, so an absent explanation never stops
+    # a prediction being logged - and AttributeError went straight past it and
+    # out of `predict.run`, ending the tick.
+    #
+    # Not a hypothetical: `calibrate` is a first-class ModelSpec field and the
+    # isotonic variant is one CLAUDE.md records having been measured. One
+    # promoted calibrated champion and `predict --explain` stops the loop.
+    if not hasattr(pipeline, "steps"):
+        raise TypeError(
+            "contributions() is exact only for a scaled linear model; this is "
+            f"a {type(pipeline).__name__}, which is not a pipeline at all"
+        )
     steps = {type(step): step for _, step in pipeline.steps}
     model = steps.get(LogisticRegression)
     scaler = steps.get(StandardScaler)

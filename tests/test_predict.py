@@ -298,3 +298,41 @@ def test_a_board_age_that_was_never_measured_holds_the_pick():
 
     assert kept == []
     assert held == 1
+
+
+def test_a_market_probability_that_was_never_recorded_stays_absent():
+    """Phase 9 added a whole column for this number and its rule is Section 2.
+
+    A fixture too thinly priced for a consensus has NO market probability,
+    which is not the same as one of 0.5 - and the schema is nullable precisely
+    so the two stay apart. `assess` says "none was recorded" rather than "the
+    market did not price this outcome", because only one of the two ways NULL
+    arrives justifies the second.
+    """
+    row = make_row()
+    priced = Pick(row, "Home", 0.5, 2.0, "cloudbet", stake=0.0)
+
+    assert priced.market_probability is None
+
+    row.features["consensus_prob_home"] = 0.48
+
+    assert Pick(row, "Home", 0.5, 2.0, "cloudbet", stake=0.0).market_probability == 0.48
+
+
+def test_an_explanation_that_cannot_be_given_does_not_stop_the_prediction():
+    """Section 16 refuses a non-linear pipeline rather than approximating it.
+
+    A quietly approximate explanation is worse than none - it reads
+    identically. But an absent explanation must not stop a prediction being
+    logged, so the refusal becomes one note and the loop carries on.
+    """
+
+    class NotLinear:
+        pass
+
+    notes = predict._explanations(
+        NotLinear(), make_row(), ["elo_diff"], DEFINITION, [0.4, 0.3, 0.3]
+    )
+
+    assert len(notes) == 1
+    assert "no explanation available" in notes[0]

@@ -19,6 +19,8 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 from better_bettor import explain
+from better_bettor.backtest import _fit
+from better_bettor.explain import contributions
 
 NAMES = ["elo_diff", "form_points_home", "rest_days_away", "consensus_prob_home"]
 
@@ -284,3 +286,30 @@ def test_the_phrase_describes_the_feature_and_the_clause_describes_its_push():
     )
     assert "held back by" in mirror
     assert "leaning to a draw" in mirror
+
+
+def test_the_one_non_linear_model_this_codebase_builds_is_refused_not_crashed():
+    """The refusal was written and was unreachable for the real case.
+
+    `contributions` documents raising rather than approximating - and its
+    detection read `pipeline.steps` one statement before the check. The only
+    non-linear model this codebase builds is `_fit(calibrate=True)`, a
+    CalibratedClassifierCV, which has no `.steps` at all: it raised
+    AttributeError, which `predict._explanations` does not catch (by design -
+    it catches TypeError and ValueError so an absent explanation never stops a
+    prediction being logged) and which therefore left `predict.run` entirely.
+
+    `calibrate` is a first-class ModelSpec field, so one promoted calibrated
+    champion plus `--explain` ends the tick.
+
+    Built from the real `_fit` and not a stub, because a stub is what let this
+    survive: any object without `.steps` reproduces the crash, and only the
+    genuine one proves the path a promotion would take.
+    """
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(200, 3))
+    y = (rng.random(200) < 0.5).astype(int)
+    calibrated = _fit(x, y, seed=0, calibrate=True)
+
+    with pytest.raises(TypeError, match="not a pipeline at all"):
+        contributions(calibrated, {"a": 1.0}, ["a", "b", "c"], class_index=0)
