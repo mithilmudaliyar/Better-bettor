@@ -131,8 +131,7 @@ def find_superseded(conn, league_key: str, registry=None) -> list[Superseded]:
     """
     registry = registry or load_registry()
     with conn.cursor() as cur:
-        cur.execute("SELECT max(observed_at) FROM odds_quotes")
-        latest_tick = cur.fetchone()[0]
+        latest_tick = _latest_tick_for(cur, league_key)
         cur.execute(
             """
             SELECT e.event_key, e.league_key, e.home_team, e.away_team, e.commence_time,
@@ -348,8 +347,7 @@ def find_split_fixtures(conn, league_key: str) -> list[SplitFixture]:
     that shouts 209 when 2 are actionable buries the two.
     """
     with conn.cursor() as cur:
-        cur.execute("SELECT max(observed_at) FROM odds_quotes")
-        latest_tick = cur.fetchone()[0]
+        latest_tick = _latest_tick_for(cur, league_key)
         cur.execute(
             """
             SELECT e.event_key, e.home_team, e.away_team, e.commence_time,
@@ -656,9 +654,44 @@ def _split_block(splits: list[SplitFixture], *, limit: int | None = None) -> lis
     return lines
 
 
+def _latest_tick_for(cur, league_key: str | None = None):
+    """When this LEAGUE was last quoted - not when the store was last written.
+
+    Both callers filter their rows to one league and then measured the newest
+    quote across every league, so the scope of the answer did not match the
+    scope of the question. One `ingest epl --provider cloudbet` - the
+    zero-quota check this project runs constantly, because cloudbet has no
+    measured cap - moved the global mark 12.8 hours forward, and every other
+    league's genuinely current keys fell outside the hour window at once.
+
+    The direction it fails in is the bad one. Live splits were reclassified as
+    residue, under a report that says residue "cost nothing further" - so on
+    2026-08-28 `reconcile bundesliga` called all 16 splits residue while both
+    Elversberg keys were written 1.5 seconds apart in the same tick, still
+    losing cloudbet's price on every pass. That pair is the single open item
+    in CLAUDE.md's "Known issues", and the report said there was nothing.
+
+    A league with no quotes returns None, which `_in_latest_tick` reads as not
+    fresh - correct, since there is no pass to be part of.
+    """
+    if league_key is None:
+        cur.execute("SELECT max(observed_at) FROM odds_quotes")
+    else:
+        cur.execute(
+            """
+            SELECT max(q.observed_at)
+            FROM odds_quotes q
+            JOIN events e USING (event_key)
+            WHERE e.league_key = %s
+            """,
+            (league_key,),
+        )
+    return cur.fetchone()[0]
+
+
 def _in_latest_tick(last_quote, latest_tick, *, window_minutes: int = 60) -> bool:
     """Did this key get a quote in the same ingestion pass as the newest quote
-    in the whole store? An hour is wider than a pass and narrower than a day."""
+    for its LEAGUE? An hour is wider than a pass and narrower than a day."""
     if last_quote is None or latest_tick is None:
         return False
     return (latest_tick - last_quote).total_seconds() <= window_minutes * 60

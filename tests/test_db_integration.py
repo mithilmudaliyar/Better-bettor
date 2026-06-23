@@ -946,3 +946,68 @@ def test_a_depleted_paper_bankroll_is_topped_up_and_the_reset_is_on_the_ledger(
         "the reset must be a row: statistics are computed across resets, and a "
         "silent top-up makes the bankroll and the ROI disagree"
     )
+
+
+def test_a_live_split_is_not_reclassified_as_residue_by_another_leagues_ingest(
+    conn, run_id
+):
+    """The scope of the answer must match the scope of the question.
+
+    `find_splits` filters its rows to one league and then measured the newest
+    quote across EVERY league, so one `ingest <other league>` - the zero-quota
+    check this project runs constantly, cloudbet having no measured cap - moved
+    the mark forward and dropped this league's current keys outside the hour
+    window at once.
+
+    It fails in the bad direction: a live split becomes "residue", under a
+    report that says residue "cost nothing further". On 2026-08-28 `reconcile
+    bundesliga` called all 16 splits residue while both Elversberg keys were
+    written 1.5 seconds apart in the same tick - the single open item in
+    CLAUDE.md's "Known issues", reported as nothing.
+    """
+    from better_bettor.reconcile import find_split_fixtures
+
+    league = f"lg-{run_id}"
+    kickoff = NOW + timedelta(days=3)
+    pair = (
+        (f"{league}:2026-09-01:elversberg:leverkusen", "Elversberg"),
+        (f"{league}:2026-09-01:sv07elversberg:leverkusen", "SV 07 Elversberg"),
+    )
+    for key, home in pair:
+        db.upsert_events(
+            conn,
+            [
+                make_event(
+                    run_id,
+                    event_key=key,
+                    league_key=league,
+                    home_team=home,
+                    away_team="Leverkusen",
+                    commence_time=kickoff,
+                    provider_event_id=f"pid-{key}",
+                )
+            ],
+        )
+        db.insert_quotes(conn, [make_quote(run_id, event_key=key, observed_at=NOW)])
+    # Another league writes a quote AFTER this league's pass. It is the only
+    # thing that changed, and before the fix it was enough.
+    other = f"other-{run_id}"
+    db.upsert_events(
+        conn,
+        [make_event(run_id, event_key=f"{other}:2026-09-01:a:b", league_key=other,
+                    provider_event_id=f"pid-{other}")],
+    )
+    db.insert_quotes(
+        conn,
+        [make_quote(run_id, event_key=f"{other}:2026-09-01:a:b",
+                    observed_at=NOW + timedelta(hours=12))],
+    )
+    conn.commit()
+
+    splits = find_split_fixtures(conn, league)
+
+    assert len(splits) == 1
+    assert splits[0].is_live, (
+        "both keys were quoted in this league's own most recent pass; a later "
+        "write to a different league does not make them residue"
+    )
