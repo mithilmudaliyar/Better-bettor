@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from better_bettor import backtest
 from better_bettor.backtest import (
     KICKOFF_ONLY_PREFIXES,
     _feature_names,
@@ -356,3 +357,30 @@ def test_the_multiple_comparisons_correction_is_not_left_to_a_human_to_remember(
     ):
         backtest_module.main(["epl", "--family-size", "3"])
     assert captured["family_size"] == 3
+
+
+def test_only_the_warning_we_replaced_is_silenced():
+    """A blanket filter would swallow the NEXT warning, which nobody has read.
+
+    `backtest` and `clv` report the all-NaN-column condition themselves -
+    naming the columns, the fold count and the share of outcomes affected,
+    which the raw warning does none of - so the raw one is duplicate noise on
+    a channel this project has made a real finding by reading. Everything else
+    must still reach it.
+    """
+    import warnings as w
+
+    with w.catch_warnings(record=True) as seen:
+        w.simplefilter("always")
+        # The guard is innermost on purpose: `simplefilter` resets the filter
+        # list, so recording from inside it would wipe the suppression and the
+        # test would pass by never exercising it.
+        with backtest.reported_blind_columns():
+            w.warn(
+                "Skipping features without any observed values: [0 1]",
+                UserWarning,
+                stacklevel=1,
+            )
+            w.warn("something nobody has read yet", UserWarning, stacklevel=1)
+
+    assert [str(x.message) for x in seen] == ["something nobody has read yet"]

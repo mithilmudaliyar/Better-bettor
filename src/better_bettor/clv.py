@@ -32,7 +32,13 @@ from pathlib import Path
 import numpy as np
 from dotenv import load_dotenv
 
-from better_bettor.backtest import MIN_TRAIN_ROWS, _feature_names, _fit, _value
+from better_bettor.backtest import (
+    MIN_TRAIN_ROWS,
+    _feature_names,
+    _fit,
+    _value,
+    reported_blind_columns,
+)
 from better_bettor.features import MARKETS, MATCH_ODDS, FeatureRow, build_features
 from better_bettor.paper import corrected_z, family_size_for
 from better_bettor.registry import load_registry
@@ -188,8 +194,14 @@ def collect(
             if n.startswith("consensus_prob_") and bool(np.isnan(x[:start, j]).all())
         ]
         before = len(edges)
-        model = _fit(x[:start], y[:start], seed=seed)
-        predicted = model.predict_proba(x[start:end])
+        # The raw sklearn warning is silenced HERE and not globally: this is
+        # the line that produces it, and the `blind` list above is the report
+        # that replaces it. See `backtest.reported_blind_columns`.
+        with reported_blind_columns():
+            model = _fit(x[:start], y[:start], seed=seed)
+            # Inside the guard as well: SimpleImputer warns again from
+            # `transform`, so wrapping only the fit silences half of them.
+            predicted = model.predict_proba(x[start:end])
         for row, probs in zip(ordered[start:end], predicted, strict=True):
             for i, name in enumerate(definition.outcomes):
                 key = name.lower()

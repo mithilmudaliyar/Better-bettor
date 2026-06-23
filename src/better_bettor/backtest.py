@@ -26,6 +26,8 @@ import argparse
 import itertools
 import math
 import sys
+import warnings
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -259,8 +261,12 @@ def walk_forward(
     for start, end in itertools.pairwise(edges):
         if end <= start:
             continue
-        model = _fit(x[:start], y[:start], seed=seed, calibrate=calibrate)
-        probs = model.predict_proba(x[start:end])
+        with reported_blind_columns():
+            model = _fit(x[:start], y[:start], seed=seed, calibrate=calibrate)
+            # `predict_proba` is inside the same guard: SimpleImputer emits the
+            # warning again from `transform`, so wrapping only the fit silences
+            # half of them and looks fixed.
+            probs = model.predict_proba(x[start:end])
         actual = y[start:end]
         priced = ~np.isnan(prices[start:end]).any(axis=1)
         if not priced.any():
@@ -314,6 +320,39 @@ def walk_forward(
         dropped_folds=dropped_folds,
         absent_features=tuple(sorted(absent_features.items())),
     )
+
+
+@contextmanager
+def reported_blind_columns():
+    """Silence sklearn's own all-NaN-column warning, because we now say it.
+
+    `SimpleImputer` writes this to stderr once per fold:
+
+        UserWarning: Skipping features without any observed values: [0 1]
+
+    CLAUDE.md records it going unread for weeks and the fix being that
+    `backtest` and `clv` say it themselves - naming the columns, the fold
+    count, and the share of scored outcomes affected, which the raw warning
+    does none of. Both halves shipped and only one was finished: the raw
+    warning was never silenced, so `gate epl` prints five of them above a
+    report that already contains the fact, and their count corresponds to
+    nothing a reader can check.
+
+    That is worse than noise. This project made a real finding by reading the
+    gate's stderr, and a channel that always has something in it is a channel
+    nobody reads - the same argument that took `reconcile` from 209 lines to
+    the 2 that were actionable.
+
+    Scoped to the one message, deliberately. A blanket filter would swallow
+    the NEXT warning too, which is the one nobody has read yet.
+    """
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message="Skipping features without any observed values",
+            category=UserWarning,
+        )
+        yield
 
 
 def _fit(x: np.ndarray, y: np.ndarray, *, seed: int, calibrate: bool = False):
