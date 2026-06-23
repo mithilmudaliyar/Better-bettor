@@ -311,10 +311,18 @@ def _phase_panel(statuses: list[status.MarketStatus]) -> str:
     lines = ["PHASE STATUS (Section 11)", ""]
     if not statuses:
         return "\n".join(lines + ["  No market has been observed yet."])
+    # Padding the MARKET alone left the combined label varying from 18 to 29
+    # characters, so every column after it went ragged the moment a league with
+    # a long key had a market - which is all nine of them. Taken from the rows
+    # rather than from a literal: a literal is right until the next league key
+    # is longer than the one it was measured on, which is the shape this file
+    # records under "one statistic, computed four ways".
+    width = max(len(f"{s.league_key}/{s.market_key}") for s in statuses) + 2
     for s in statuses:
         bar = f"{s.progress:.0%}" if s.phase.value == "A" else "-"
+        label = f"{s.league_key}/{s.market_key}"
         lines.append(
-            f"  {s.league_key}/{s.market_key:<14}Phase {s.phase.value}"
+            f"  {label:<{width}}Phase {s.phase.value}"
             f"   {s.settled:>5} settled   Phase A progress {bar}"
         )
         lines.append(f"      {s.assessment.reason}")
