@@ -415,3 +415,39 @@ def test_the_paper_sample_separates_the_stake_from_the_observation():
     every = bets_from_paper(rows, include_unbacked=True)
     assert len(every) == 2
     assert [b.selected for b in every] == [True, False]
+
+
+def test_the_archive_table_says_which_population_it_counted():
+    """7,888 here against the backtest's 5,205, on one league and one market.
+
+    `backtest._simulate` is handed `probs[priced]` - only rows the BENCHMARK
+    book priced for every outcome - because it owes a like-for-like comparison
+    to that book, and it drops whole folds for the same reason. Section 14 owes
+    no baseline, so it keeps every row with a best available price.
+
+    Neither is wrong and `bets_from_archive` used to claim they were the same
+    number. Without the note they read as one metric with two values, which is
+    the disagreement the dashboard's own docstring says must never appear.
+    """
+    stats, uncovered = summarize(
+        [
+            Bet(price=2.0, predicted_probability=0.6, won=True),
+            Bet(price=5.0, predicted_probability=0.3, won=False),
+        ]
+    )
+
+    archive = render(
+        stats,
+        league_key="epl",
+        market_key="h2h",
+        source="the archive walk-forward (7990 matches)",
+        uncovered=uncovered,
+    )
+    ledger = render(
+        stats, league_key="epl", market_key="h2h", source="paper ledger", uncovered=uncovered
+    )
+
+    assert "BENCHMARK book priced" in archive
+    assert "BENCHMARK book priced" not in ledger, (
+        "the paper ledger has no benchmark restriction to differ from"
+    )

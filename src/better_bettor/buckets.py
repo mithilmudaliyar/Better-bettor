@@ -305,9 +305,28 @@ def bets_from_archive(
 ) -> list[Bet]:
     """Walk forward and collect every bet the simulator would have placed.
 
-    The same selection rule the backtest uses - back an outcome when the model
-    thinks its price is generous by more than the threshold - so this table
-    describes the strategy that was actually measured, not a different one.
+    The same selection RULE the backtest uses - back an outcome when the model
+    thinks its price is generous by more than the threshold - but deliberately
+    not the same row set, and the difference is large enough to state.
+
+    `backtest._simulate` is handed `probs[priced]`: only rows where the
+    BENCHMARK book published a price for every outcome, because its job is a
+    like-for-like comparison against that book and CLAUDE.md records what
+    happens otherwise ("the model was scored on every test row while the market
+    was scored only on the rows it priced"). It drops whole folds for the same
+    reason. This has no baseline to protect - Section 14 asks how the strategy
+    behaves per price band, not whether it beat a book - so it keeps every row
+    that carries a best available price.
+
+    Measured on epl h2h, 2026-08-28: **7,888 bets here against 5,205 in the
+    backtest**, the extra 2,683 on matches the benchmark book never priced.
+    Neither number is wrong and this docstring used to claim they were the same
+    one. The wider set is also the closer of the two to production: Pinnacle is
+    not on the live board at all, so `predict` bets on exactly the matches a
+    benchmark-priced restriction would throw away.
+
+    `render` states the basis so the two reconcile on sight rather than looking
+    like one metric with two values.
 
     `include_unbacked` also returns the outcomes the rule passed over, marked
     `selected=False`. They are not bets and never enter the ROI or win-rate
@@ -422,6 +441,18 @@ def render(
 
     total = sum(s.bets for s in stats)
     lines += ["", f"  {total} bet(s) bucketed"]
+    if source.startswith("the archive walk-forward"):
+        # The backtest's own bet count is smaller and always will be: it
+        # simulates on `probs[priced]` only, because it owes a like-for-like
+        # comparison to the benchmark book. This table owes none, so it keeps
+        # every row with a best available price - 7,888 against 5,205 on epl
+        # h2h. Two populations, one word, and without this line they read as
+        # one metric with two values.
+        lines += [
+            "  (every row with a best available price - the backtest's ROI",
+            "  counts only rows the BENCHMARK book priced, so its bet count is",
+            "  smaller. Same rule, different population, neither wrong.)",
+        ]
     if uncovered:
         # Never silently dropped: a table missing part of the strategy describes
         # a strategy nobody ran.
