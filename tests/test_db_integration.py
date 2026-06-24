@@ -1011,3 +1011,69 @@ def test_a_live_split_is_not_reclassified_as_residue_by_another_leagues_ingest(
         "both keys were quoted in this league's own most recent pass; a later "
         "write to a different league does not make them residue"
     )
+
+
+def test_an_event_with_two_opening_lines_is_dropped_rather_than_guessed_at(
+    conn, run_id
+):
+    """`min(point)` is the SMALLEST line, not the opening one.
+
+    It is correct today only because an event carries exactly one line with an
+    opening price - the archive stores a moved line as a separate row whose
+    `open_odds` is NULL. Verified across all nine leagues, 25,450 handicap
+    events, zero ambiguous. Nothing enforced it, so a second opening row would
+    have picked a line the bet was never struck at and mislabelled every
+    training row for that fixture, silently and plausibly.
+
+    Section 2: insufficient data is reported, never quietly proxied. An
+    ambiguous event now gets no line at all, so its rows are dropped.
+    """
+    from better_bettor.models import HistoricalOdds, MatchResult
+
+    league = f"lg-{run_id}"
+    event = f"{league}:2026-09-01:home:away"
+    db.upsert_match_results(
+        conn,
+        [
+            MatchResult(
+                event_key=event,
+                league_key=league,
+                home_team="Home",
+                away_team="Away",
+                kickoff=NOW - timedelta(days=1),
+                home_goals=1,
+                away_goals=0,
+                provenance=Provenance(
+                    provider="football_data_couk", kind=SourceKind.ODDS, ingested_at=NOW
+                ),
+            )
+        ],
+    )
+    db.upsert_historical_odds(
+        conn,
+        [
+            HistoricalOdds(
+                event_key=event,
+                market_key="asian_handicap",
+                outcome_name=outcome,
+                bookmaker_key="pinnacle",
+                point=point,
+                open_odds=1.95,
+                close_odds=1.95,
+                provenance=Provenance(
+                    provider="football_data_couk", kind=SourceKind.ODDS, ingested_at=NOW
+                ),
+            )
+            for outcome, point in (("Home", -0.5), ("Home", -1.5))
+        ],
+    )
+    conn.commit()
+
+    _matches, odds = db.load_training_matches(
+        conn, league, market_key="asian_handicap"
+    )
+
+    assert odds == {}, (
+        "two opening lines is an ambiguous fixture, and picking the smaller "
+        "one labels every row against a bet nobody could have struck"
+    )

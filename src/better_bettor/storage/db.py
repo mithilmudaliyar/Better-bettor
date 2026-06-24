@@ -463,6 +463,21 @@ def load_training_matches(
                 WHERE r.league_key = %s AND o.market_key = %s
                   AND o.open_odds IS NOT NULL AND o.point IS NOT NULL
                 GROUP BY o.event_key
+                HAVING count(DISTINCT o.point) = 1
+                -- `min` is safe only because an event has exactly ONE line
+                -- carrying an opening price: the archive stores a moved line
+                -- as a separate row whose open_odds is NULL, so the filter
+                -- above already leaves a set of size one. Verified across all
+                -- nine leagues, 25,450 handicap events, zero ambiguous.
+                --
+                -- Nothing enforced that, and `min` is the smallest line rather
+                -- than the opening one - so a second opening row would pick a
+                -- line the bet was never struck at and mislabel every training
+                -- row for that fixture, silently and plausibly. This makes the
+                -- ambiguous case a DROPPED event instead: no line, so the
+                -- filter below discards its rows, which is Section 2's rule
+                -- that insufficient data is never quietly proxied. It costs
+                -- nothing today because the count is zero.
                 """,
                 (league_key, market_key),
             )
