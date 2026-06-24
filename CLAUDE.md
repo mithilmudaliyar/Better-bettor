@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**837 tests passing, lint clean** (2026-08-28, second pass). Delivery item 10 (Telegram) is
+**852 tests passing, 83% coverage, lint clean** (2026-08-28, third pass). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -3661,6 +3661,119 @@ unless they are separated first. `Criterion.met`, `Breaker.tripped` and
 *thresholds*.
 
 **837 tests, lint clean.**
+
+### Seven more, and the one that hid the only open issue (2026-08-28, third pass)
+
+Same method: run a reader, compare its output to a fact the codebase already
+held. No provider quota spent - every command reads stored rows.
+
+**1. `reconcile` reported the single open issue as nothing.** `find_splits` and
+`find_superseded` each filter their rows to one league and then measured the
+newest quote across the **whole store**. The scope of the answer did not match
+the scope of the question.
+
+One `ingest epl --provider cloudbet` - the zero-quota check this project runs
+constantly, cloudbet having no measured cap - moved the global mark **12.8
+hours** forward, and every other league's current keys fell outside the
+one-hour window at once. It fails in the direction that hides the actionable
+case: a live split becomes "residue", under a report whose own words are that
+residue *"cost nothing further"*.
+
+```
+bundesliga:2026-08-29:elversberg:leverkusen        20 books  03:34:44
+bundesliga:2026-08-29:sv07elversberg:leverkusen     1 book   03:34:43
+```
+
+Written **1.5 seconds apart in the same tick**, and `reconcile bundesliga`
+called all 16 of its splits residue. That pair is the single entry in "Known
+issues - open". After the fix: **one league reports a live split, exactly the
+two Elversberg fixtures, at exactly the 2 book prices per tick Known Issues
+records**; the other eight report none. Third distinct fix to the
+live-vs-residue distinction in this module, same lesson each time.
+
+**2. Section 16's refusal was unreachable for the only non-linear model this
+codebase builds.** `explain.contributions` documents raising rather than
+approximating - and reads `pipeline.steps` one statement before the check that
+uses it. `_fit(calibrate=True)` returns a `CalibratedClassifierCV`, which has
+**no `.steps` at all**, so it raised `AttributeError`;
+`predict._explanations` catches `(TypeError, ValueError)` by design, so an
+absent explanation never stops a prediction being logged - and this went
+straight past it and out of `predict.run`, **ending the tick**.
+
+`calibrate` is a first-class `ModelSpec` field and the isotonic variant is one
+this file records having measured, so **one promoted calibrated champion plus
+`--explain` stops the loop.** Found by writing the first test for that refusal
+branch, which had none. Guarded at the source, not by widening the catch.
+
+**3. `catalog` counted provider spellings and called them markets.** "56
+distinct market(s) quoted, of which 4 modelled" - the table has always been
+keyed by *provider* market key and the summary dropped the qualifier. That
+doubles exactly the number a reader cares about and leaves the rest alone,
+since both providers ship what we model and only cloudbet ships the long tail:
+`h2h` + `soccer.match_odds/period=ft` and `totals` +
+`soccer.total_goals/period=ft` are **4 keys for 2 markets**. It also disagreed
+with `service`'s own coverage line for the same league on the same day (`epl
+2/6 modelled`) with nothing to reconcile them.
+
+**4. `champion` describes a window change and the window is not what changed.**
+This file already says *"every window experiment here is partly a priced-era
+experiment and does not look like one"*. Measured, it is stronger than partly:
+
+| spec | train rows | with a price | from |
+|---|---|---|---|
+| champion, expanding | 6270 | **1098 (18%)** | 2005-09-30 |
+| challenger, 2800 | 2800 | **1098 (39%)** | 2015-01-12 |
+| challenger, 3800 | 3800 | **1098 (29%)** | 2012-04-06 |
+
+**The same 1,098 priced rows in all three.** The shorter window adds no price
+information whatever - it only removes rows that have none. Both quarantined
+la_liga totals challengers are *dilution* experiments wearing a window label,
+on the report where a human decides whether to keep pursuing the idea.
+Reported, never corrected: which experiment it is remains Section 10's
+judgement call, and this is the number that judgement needs. `champion` was
+also the one caller of `_fit` with no blind-column check at all, which is how
+it stayed invisible.
+
+**5. The warning we replaced was still being printed.** This file records
+sklearn's all-NaN-column warning going unread for weeks and the fix being that
+`backtest` and `clv` say it themselves. Both halves shipped and only one was
+finished: `gate epl` printed **five raw warnings** above a report that already
+contained the fact, and their count corresponds to nothing a reader can check.
+A channel that always has something in it is a channel nobody reads - and this
+project made a real finding by reading the gate's stderr. Scoped to the one
+message; a blanket filter would swallow the next warning, which is the one
+nobody has read yet. It took two passes: `SimpleImputer` warns from
+`transform` as well as `fit`, so wrapping the fit alone removed half and
+looked done.
+
+**6. The phase panel padded the market and not the label**, so the combined
+`league/market` ran 18 to 29 characters and every column after it went ragged
+- in the one panel a human scans to see which market is furthest along. Width
+taken from the rows, not a literal.
+
+**7. And Phase B was rehearsed, which is the one that found nothing.** Phase A
+is projected to exit into it in early October with no production rehearsal.
+The four bankroll-mutating sites - two in `predict._log`, two in `settle.run` -
+were reached by **no test at all**, and `test_settle.py` monkeypatches
+`record_bankroll_event` to a no-op, so the money was deliberately excluded
+from the settlement tests. Five rehearsals now run the real code against the
+real schema:
+
+| | ledger | also asserted |
+|---|---|---|
+| stake | 1000 -> 990 | the stake leaves at STRIKE, not at settlement |
+| win | 990 -> 1020 | `gate.ledger_from` independently reads +200% ROI |
+| loss | 990 stays | the stake already left; a loser moves nothing further |
+| **void** | 990 -> **1000** | and `ledger.bets == 0` - not a resolved wager |
+| reset | 50 -> 1000 | logged as a row: `[open, stake, reset]` |
+
+The void case is the one this file predicts fires first, and until 2026-08-28
+it was structurally unreachable. **The money path is correct in all four
+settlement states** - a negative result, and the one worth having before real
+stakes rather than during.
+
+**Coverage 82% -> 83%**, `settle` 75% -> 90%, `predict` 46% -> 57%.
+**852 tests, lint clean.**
 
 ### Three standing decisions, taken by the user 2026-08-28
 
