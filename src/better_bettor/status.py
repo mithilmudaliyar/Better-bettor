@@ -91,9 +91,15 @@ def first_observation_per_outcome(rows: list[dict]) -> list[dict]:
     predictions on the same fixture wherever they share an outcome name, and
     the collapse would look exactly like correct deduplication.
     """
-    seen: dict[tuple[str, str | None, str], dict] = {}
+    seen: dict[tuple[str, str, str], dict] = {}
     for row in rows:  # settled_predictions returns oldest first
-        key = (row["event_key"], row.get("market_key"), row["outcome_name"])
+        # Subscript, not `.get`. A caller that omits the column would otherwise
+        # key every row on None and collapse the markets this paragraph exists
+        # to keep apart - silently, and looking exactly like correct
+        # deduplication, which is the one failure with no reader. Every source
+        # selects `p.market_key`; a future one that does not should raise here
+        # rather than return a plausible number.
+        key = (row["event_key"], row["market_key"], row["outcome_name"])
         seen.setdefault(key, row)
     return list(seen.values())
 
@@ -125,9 +131,10 @@ def last_observation_per_outcome(rows: list[dict]) -> list[dict]:
     cannot calibrate" from "this model moved a lot while the ledger was being
     filled", and only the second of those is fixed by waiting.
     """
-    seen: dict[tuple[str, str | None, str], dict] = {}
+    seen: dict[tuple[str, str, str], dict] = {}
     for row in rows:
-        seen[(row["event_key"], row.get("market_key"), row["outcome_name"])] = row
+        # Subscript for the reason `first_observation_per_outcome` gives.
+        seen[(row["event_key"], row["market_key"], row["outcome_name"])] = row
     return list(seen.values())
 
 

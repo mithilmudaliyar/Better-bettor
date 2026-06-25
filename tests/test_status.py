@@ -12,7 +12,11 @@ from itertools import count
 import pytest
 
 from better_bettor.paper import Phase, Result, calibration_error
-from better_bettor.status import render, summarize
+from better_bettor.status import (
+    first_observation_per_outcome,
+    render,
+    summarize,
+)
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -21,7 +25,15 @@ _events = count(1)
 
 
 def settled(
-    probability, result, *, stake=0.0, returned=0.0, price=2.0, event=None, outcome="Home"
+    probability,
+    result,
+    *,
+    stake=0.0,
+    returned=0.0,
+    price=2.0,
+    event=None,
+    outcome="Home",
+    market="h2h",
 ):
     """One settled prediction, on its own fixture unless told otherwise.
 
@@ -33,6 +45,10 @@ def settled(
     return {
         "predicted_at": START,
         "event_key": event or f"epl:2026-01-01:home{next(_events)}:away",
+        # Production rows always carry it - `settled_predictions` selects
+        # `p.market_key` - and omitting it here keyed every fixture on None, so
+        # the market half of the outcome identity was exercised by nothing.
+        "market_key": market,
         "outcome_name": outcome,
         "predicted_probability": probability,
         "odds_at_prediction": price,
@@ -221,3 +237,36 @@ def test_the_last_observation_of_each_outcome_is_reported_beside_the_first():
     assert status.calibration_error > status.calibration_error_latest, (
         "0.90 on a loss is worse calibrated than 0.10 on a loss"
     )
+
+
+def test_two_markets_sharing_an_outcome_name_on_one_fixture_stay_two_observations():
+    """The half of the outcome identity nothing was exercising.
+
+    `first_observation_per_outcome` keys on (event, market, outcome) and its
+    docstring says why: `dashboard`'s calibration curve pools every market, and
+    a fixture carrying the same outcome name in two of them would have one of
+    the two predictions dropped - a collapse that "would look exactly like
+    correct deduplication", which is the one failure with no reader.
+
+    It used `row.get("market_key")`, and no fixture in this file supplied the
+    column, so every row keyed on None and the market dimension was tested by
+    nothing. Subscript now, so a source that omits it raises instead.
+    """
+    fixture = "epl:2026-01-01:home:away"
+    rows = [
+        settled(0.5, Result.WON, event=fixture, outcome="Over", market="h2h"),
+        settled(0.5, Result.LOST, event=fixture, outcome="Over", market="totals"),
+    ]
+
+    observed = first_observation_per_outcome(rows)
+
+    assert len(observed) == 2
+    assert {row["market_key"] for row in observed} == {"h2h", "totals"}
+
+
+def test_a_row_without_a_market_key_raises_rather_than_collapsing_markets():
+    """A plausible number from a missing column is worse than an error."""
+    rows = [{"event_key": "e", "outcome_name": "Home", "predicted_at": START}]
+
+    with pytest.raises(KeyError, match="market_key"):
+        first_observation_per_outcome(rows)
