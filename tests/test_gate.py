@@ -578,3 +578,22 @@ def test_either_spelling_still_fails_the_criterion():
         )
         vig = next(c for c in criteria if c.name == "clv_covers_vig")
         assert vig.met is False
+
+
+def test_the_gate_reports_the_clv_interval_in_the_same_unit_clv_does():
+    """One number, two readers, and they must not print it two ways.
+
+    `clv` renders the drift interval in probability points; the gate had its
+    own `:+.5f` and printed the raw probability. Both are Section 19 on the
+    same measurement, side by side in `dashboard`, and this module's whole
+    reason for composing rather than recomputing is that a second arithmetic
+    eventually disagrees with the first.
+    """
+    criteria = gate._clv_criteria(
+        0.52, (-0.00059, 0.00139), False, gate.GateCriteria()
+    )
+    reason = next(c.detail for c in criteria if c.name == "clv_significant")
+
+    assert "-0.059pp" in reason
+    assert "+0.139pp" in reason
+    assert "0.00059" not in reason

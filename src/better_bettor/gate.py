@@ -39,6 +39,7 @@ from dotenv import load_dotenv
 
 from better_bettor import clv
 from better_bettor.features import MARKETS, build_features
+from better_bettor.odds import probability_points
 from better_bettor.paper import (
     FAMILY_ALPHA,
     Phase,
@@ -347,7 +348,12 @@ def _clv_criteria(
     significant = Criterion(
         "clv_significant",
         low > 0,
-        f"CLV drift CI [{low:+.5f}, {high:+.5f}]"
+        # The same units `clv` renders it in, because the two readers must not
+        # print one number two ways - the disagreement this file's own gate
+        # docstring exists to prevent. It is a difference between two
+        # probabilities, so it is points.
+        f"CLV drift CI [{probability_points(low, places=3)}, "
+        f"{probability_points(high, places=3)}]"
         + (
             " - excludes zero, positive"
             if low > 0

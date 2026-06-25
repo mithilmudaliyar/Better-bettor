@@ -411,3 +411,38 @@ def test_the_clv_interval_is_corrected_by_default_and_says_so_when_it_is_not():
         clv_module.main(["epl"])
 
     assert captured["family_size"] == family_size_for(load_registry()) > 1
+
+
+def test_the_drift_is_rendered_in_the_unit_it_claims():
+    """It said "probability points" and printed a probability - 100x out.
+
+    The drift is a difference between two probabilities, so +0.00040 is 0.040
+    POINTS. CLAUDE.md's prose has always had this right - "the line really does
+    move toward these picks, by 0.1 to 0.25 probability points" - while the
+    table beside it carries raw probabilities, which is what made the output
+    findable at all.
+
+    It is Section 19's PRIMARY criterion, weighed above ROI, and the panel's
+    closing sentence compares the drift to the vig - so all three of drift, CI
+    and vig move together or none of them can be read against each other.
+
+    Nothing pinned the format, which is exactly why it could be wrong. Same
+    lesson `confidence._pp` already produced, in the module that outranks it.
+    """
+    report = ClvReport(
+        league_key="epl",
+        market_key="h2h",
+        observations=15270,
+        correlation=0.0053,
+        picks=4181,
+        mean_drift_on_picks=0.00040,
+        beat_rate=0.522,
+        drift_sd=0.02,
+        vig_per_outcome=0.00809,
+    )
+
+    out = render(report, family_size=27)
+
+    assert "mean drift on picks +0.040pp" in out
+    assert "0.00040" not in out, "a raw probability under the word 'points'"
+    assert "+0.809pp per outcome" in out

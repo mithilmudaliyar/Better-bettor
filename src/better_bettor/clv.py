@@ -40,6 +40,7 @@ from better_bettor.backtest import (
     reported_blind_columns,
 )
 from better_bettor.features import MARKETS, MATCH_ODDS, FeatureRow, build_features
+from better_bettor.odds import probability_points
 from better_bettor.paper import corrected_z, family_size_for
 from better_bettor.registry import load_registry
 from better_bettor.storage import db
@@ -84,8 +85,13 @@ class ClvReport:
     # Correlation between (model probability - benchmark opening probability)
     # and the benchmark's own open->close drift.
     correlation: float | None
-    # Mean drift on the outcomes the model would have backed, in probability
-    # points. Positive means the line moved toward us.
+    # Mean drift on the outcomes the model would have backed, as a
+    # PROBABILITY - 0.00040 here is 0.040 probability points. This comment used
+    # to say "in probability points" and the renderer believed it, printing the
+    # raw number under that label and overstating the unit by 100x on Section
+    # 19's primary criterion. `odds.probability_points` does the conversion at
+    # every render site; the stored value stays a probability so it can be
+    # compared to the vig without either side being scaled first.
     mean_drift_on_picks: float | None
     # Share of picks the line moved toward at all. A mean can be carried by a
     # few large moves; this says whether it is broad.
@@ -305,7 +311,15 @@ def render(report: ClvReport, *, family_size: int = 1) -> str:
         return "\n".join(lines + blind_note(report))
 
     lines += [
-        f"  mean drift on picks {report.mean_drift_on_picks:+.5f} probability points",
+        # `probability_points`, not a raw float under the words "probability
+        # points". The drift is a difference between two probabilities, so
+        # +0.00040 is 0.040 POINTS and the line was stating its unit wrong by a
+        # factor of 100 - on Section 19's primary criterion. CLAUDE.md's prose
+        # has always had it right ("the line really does move toward these
+        # picks, by 0.1 to 0.25 probability points"), which is what made the
+        # output findable: the numbers in its tables are raw probabilities and
+        # the sentences around them are points.
+        f"  mean drift on picks {probability_points(report.mean_drift_on_picks, places=3)}",
         f"  line moved to us    {report.beat_rate:.1%} of picks",
     ]
     bounds = report.interval(family_size)
@@ -315,7 +329,13 @@ def render(report: ClvReport, *, family_size: int = 1) -> str:
             "excludes zero" if low > 0 or high < 0
             else "includes zero - no closing-line value"
         )
-        lines.append(f"  95% CI              [{low:+.5f}, {high:+.5f}]  - {verdict}")
+        # Same units as the drift it bounds, and as the vig it is weighed
+        # against. The panel's closing sentence compares all three, and two of
+        # them in probability beside one in points cannot be compared at all.
+        lines.append(
+            f"  95% CI              [{probability_points(low, places=3)}, "
+            f"{probability_points(high, places=3)}]  - {verdict}"
+        )
         if family_size > 1:
             lines.append(f"                      (corrected for {family_size} searched)")
         else:
@@ -339,7 +359,8 @@ def render(report: ClvReport, *, family_size: int = 1) -> str:
     else:
         verdict = "clears it" if covers else "does NOT clear it"
         lines.append(
-            f"  vig on those picks  {report.vig_per_outcome:.5f} per outcome"
+            f"  vig on those picks  "
+            f"{probability_points(report.vig_per_outcome, places=3)} per outcome"
             f" - the drift {verdict}"
         )
     lines += [
