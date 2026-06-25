@@ -2825,7 +2825,8 @@ sweep does not re-open them:
   and the per-event correlated cap. Worth knowing before October, since Phase A
   is projected to exit into it with no production rehearsal.
 
-**Residue re-measured 2026-08-28, and it is unchanged and entirely inert:**
+**Residue re-measured 2026-08-28 (twice, the second time with the per-league
+tick fix in place), and it is unchanged and entirely inert:**
 
 | | |
 |---|---|
@@ -2854,6 +2855,21 @@ too large**. What is actually outstanding:
 | clubs with no archive counterpart at all | **2** — `Elversberg` and `SV 07 Elversberg` |
 | fixtures still splitting on the most recent tick | **2**, both theirs |
 | book prices lost per tick | **2** |
+
+**Re-confirmed 2026-08-28 with a working instrument, and it had stopped being
+visible.** `reconcile` measured "the most recent tick" as the newest quote in
+the WHOLE store, so a single `ingest epl --provider cloudbet` 12.8 hours
+earlier pushed every other league's current keys outside the window and
+`reconcile bundesliga` reported **all 16 of its splits as residue** - i.e.
+that this entry had nothing left in it. Fixed (see "Seven more" above); the
+figures in this table are the ones it now reports, and the other eight
+leagues report zero.
+
+**The 2026/27 Bundesliga file is still unpublished** - probed directly the
+same day, HTTP 300, and `SeasonNotPublished` reports it as `not published
+yet` rather than as a failure. So the unblock has not arrived and nothing is
+guessed in the meantime, which is the intended behaviour rather than a
+workaround.
 
 **It is one club under two live spellings, and neither is in the archive**, so
 no canonical can be derived — choosing one decides event identity for every row
