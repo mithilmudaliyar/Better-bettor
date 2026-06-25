@@ -146,3 +146,53 @@ def test_no_printed_string_carries_a_character_the_console_cannot_encode(path):
         f"{path.name} prints a character a cp1252 console cannot encode as "
         f"UTF-8: {offenders}"
     )
+
+
+def test_no_function_in_the_package_is_referenced_nowhere_at_all():
+    """The sweep CLAUDE.md credits with finding four defects, as a test.
+
+    `explain` was built and had no caller. `unresolved_team_names` was a
+    sentence in a docstring. `db.current_champion` said "the version currently
+    driving picks" and nothing read it, so a promotion would have changed
+    nothing while looking like it had. Each was found by running this sweep by
+    hand, on a hunch, months apart.
+
+    Referenced NOWHERE - not by src, not by tests - is the strict form, and it
+    is the one with no false positives worth arguing about: a pydantic
+    `@field_validator` is called by the framework rather than by name, and is
+    excluded by the decorator check below.
+    """
+    import collections
+
+    defined: dict[str, str] = {}
+    references: collections.Counter[str] = collections.Counter()
+    roots = [PACKAGE, pathlib.Path(__file__).parent]
+    for path in [p for root in roots for p in root.glob("**/*.py")]:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                framework_called = any(
+                    "validator" in ast.unparse(d) or "contextmanager" in ast.unparse(d)
+                    for d in node.decorator_list
+                )
+                if (
+                    path.is_relative_to(PACKAGE)
+                    and not node.name.startswith("__")
+                    and not framework_called
+                ):
+                    defined.setdefault(node.name, f"{path.name}:{node.lineno}")
+            elif isinstance(node, ast.Name):
+                references[node.id] += 1
+            elif isinstance(node, ast.Attribute):
+                references[node.attr] += 1
+            elif isinstance(node, ast.alias):
+                references[(node.asname or node.name).split(".")[-1]] += 1
+
+    assert len(defined) > 200, "the sweep must actually have found the package"
+    orphans = {name: where for name, where in defined.items() if not references[name]}
+
+    assert not orphans, (
+        "defined and referenced nowhere - either wire it up or delete it; a "
+        f"guard nothing invokes is indistinguishable from one that found "
+        f"nothing: {orphans}"
+    )

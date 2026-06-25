@@ -163,9 +163,6 @@ class OddsSourcePool:
     def sources(self) -> list[OddsSource]:
         return list(self._sources)
 
-    def available(self) -> list[OddsSource]:
-        return [s for s in self._sources if s.is_available]
-
     def fetch_odds(self, league_key: str) -> tuple[list[Event], list[OddsQuote]]:
         """Try each available provider in priority order.
 
