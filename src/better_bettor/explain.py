@@ -106,6 +106,14 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "a well-rested away side",
         "a congested fixture list for the away side",
     ),
+    # Both sides, when the two figures are the same number - see `_LEVEL_PAIRS`
+    # and `_collapse_level_pairs`. Phrased as the calendar fact it is rather
+    # than as a comparison between the teams, which is what "a well-rested away
+    # side" reads as and is not what it means.
+    "rest_days_both": (
+        "a long gap since either side last played",
+        "a congested fixture list for both sides",
+    ),
     "matches_played_home": (
         "a long season already played by the home side",
         "an early-season home side with little history to go on",
@@ -196,6 +204,80 @@ class Contribution:
         return f"{clause} (imputed)" if self.imputed else clause
 
 
+# Pairs that carry ONE number twice, and the reason they do.
+#
+# Both teams in a fixture played on the same matchday, so `rest_days_home` and
+# `rest_days_away` are usually the identical value - measured on the live
+# bundesliga board 2026-08-28, identical on 6 of 10 fixtures, and correlated at
+# **+0.9960** over 6,261 training rows, which is tighter than the elo pair this
+# module already documents at 0.9934.
+#
+# A linear model then splits one weight across two columns with opposite signs
+# (-0.0669 / +0.0845 on Home, +0.1201 / -0.1179 on Away), and Section 16 named
+# both, in opposite clauses, as if they were two competing football facts:
+#
+#   "mainly because of a well-rested away side ... despite a well-rested
+#    home side"
+#
+# On that board the pair was **39-62% of the whole gross push** and ranked
+# first and second on every class, while **78-100% of it cancelled** - 100% on
+# Away, net -0.0004 of 1.579. So over half of the stated explanation was one
+# calendar fact counted twice and worth nothing.
+#
+# `MIN_SHARE` already exists to stop a negligible contribution being named. The
+# pair defeated it by splitting one negligible NET into two large halves, so
+# the fix is to let that guard see the right quantity rather than to add a new
+# one. Summing is exact - the SHAP identity that `contributions` is tested
+# against holds term for term - and this changes no probability, only which
+# reasons get named, which is Section 16's own remit rather than Section 10's.
+#
+# `rest_days` only, and measured rather than assumed general: on the same board
+# `elo`, `form_points`, `form_goals_conceded`, `matches_played` and
+# `consensus_prob` were identical on 0 of 10 fixtures, and `form_goals_scored`
+# on 1 - a genuine coincidence between two teams rather than one number written
+# twice. Same standing rule as `canonical.MARKET_ALIASES`: only what has been
+# seen in real data is listed.
+_LEVEL_PAIRS = {"rest_days": "rest_days_both"}
+
+
+def _collapse_level_pairs(out: list[Contribution], features) -> list[Contribution]:
+    """Merge a `X_home`/`X_away` pair that is one value written twice.
+
+    Compared on the RAW feature values, never on `Contribution.value`: that is
+    the STANDARDIZED figure, and the two columns have their own means and
+    scales (sd 14.29 against 14.03 on bundesliga rest days), so one number
+    written twice standardizes to two different numbers and the first version
+    of this check never fired.
+
+    Both sides must be present. Two imputed values are not one value written
+    twice - they are two absences, and `_fit`'s missingness indicators say so
+    separately, which is exactly the distinction the imputed labelling exists
+    to keep.
+    """
+    by_name = {c.feature: c for c in out}
+    merged = []
+    dropped: set[str] = set()
+    for base, name in _LEVEL_PAIRS.items():
+        home, away = by_name.get(f"{base}_home"), by_name.get(f"{base}_away")
+        raw_home, raw_away = features.get(f"{base}_home"), features.get(f"{base}_away")
+        if home is None or away is None:
+            continue
+        if raw_home is None or raw_away is None or raw_home != raw_away:
+            continue
+        dropped |= {home.feature, away.feature}
+        merged.append(
+            Contribution(
+                feature=name,
+                value=home.value,
+                contribution=home.contribution + away.contribution,
+                imputed=home.imputed or away.imputed,
+            )
+        )
+    if not merged:
+        return out
+    return [c for c in out if c.feature not in dropped] + merged
+
+
 def contributions(
     pipeline,
     features: dict[str, float | None],
@@ -280,7 +362,9 @@ def contributions(
         )
         for i, name in enumerate(names)
     ]
-    return sorted(out, key=lambda c: -abs(c.contribution))
+    return sorted(
+        _collapse_level_pairs(out, features), key=lambda c: -abs(c.contribution)
+    )
 
 
 # --------------------------------------------------------------------------

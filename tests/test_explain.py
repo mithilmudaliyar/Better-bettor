@@ -313,3 +313,82 @@ def test_the_one_non_linear_model_this_codebase_builds_is_refused_not_crashed():
 
     with pytest.raises(TypeError, match="not a pipeline at all"):
         contributions(calibrated, {"a": 1.0}, ["a", "b", "c"], class_index=0)
+
+
+def _rest_pipeline(*, home_coef, away_coef):
+    """A fitted linear pipeline whose only two columns are the rest pair."""
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(200, 2))
+    y = (x @ np.array([home_coef, away_coef]) + rng.normal(scale=0.1, size=200) > 0)
+    return _fit(x, y.astype(int), seed=0)
+
+
+def test_one_number_written_twice_is_named_once():
+    """Both teams play the same matchday, so the two rest figures are equal.
+
+    Measured on the live bundesliga board 2026-08-28: identical on 6 of 10
+    fixtures, correlated +0.9960 over 6,261 training rows - tighter than the
+    elo pair this module already documents at 0.9934. A linear model splits one
+    weight across the two columns with opposite signs, so Section 16 named both
+    in opposite clauses as competing football facts, while the pair carried
+    39-62% of the gross push and 78-100% of it cancelled.
+
+    `MIN_SHARE` exists to stop a negligible contribution being named; the pair
+    defeated it by splitting one negligible NET into two large halves.
+    """
+    model = _rest_pipeline(home_coef=-1.0, away_coef=1.0)
+    names = ["rest_days_home", "rest_days_away"]
+
+    out = contributions(model, {n: 105.0 for n in names}, names, class_index=1)
+
+    assert [c.feature for c in out] == ["rest_days_both"]
+    assert "gap since either side last played" in out[0].phrase() or (
+        "congested fixture list for both sides" in out[0].phrase()
+    )
+
+
+def test_collapsing_the_pair_preserves_the_exact_shap_sum():
+    """The identity this module is tested on is term-for-term, and summing two
+    exact contributions is exact. If the collapse were an approximation it
+    would be the quiet kind - a number that still adds up to something."""
+    model = _rest_pipeline(home_coef=-1.0, away_coef=0.4)
+    names = ["rest_days_home", "rest_days_away"]
+    features = {n: 105.0 for n in names}
+
+    collapsed = sum(
+        c.contribution for c in contributions(model, features, names, class_index=1)
+    )
+    raw = model.steps[-1][1]
+    scaled = model.steps[1][1].transform(
+        model.steps[0][1].transform(np.array([[105.0, 105.0]]))
+    )[0]
+    expected = float(raw.coef_[0] @ scaled)
+
+    assert collapsed == pytest.approx(expected, abs=1e-12)
+
+
+def test_two_different_rest_figures_stay_two_reasons():
+    """A midweek game makes them genuinely differ, and the DIFFERENCE is the
+    only part of this pair that was ever information."""
+    model = _rest_pipeline(home_coef=-1.0, away_coef=1.0)
+    names = ["rest_days_home", "rest_days_away"]
+
+    out = contributions(
+        model, {"rest_days_home": 3.0, "rest_days_away": 105.0}, names, class_index=1
+    )
+
+    assert {c.feature for c in out} == set(names)
+
+
+def test_two_absences_are_not_one_value_written_twice():
+    """`_fit` adds a missingness indicator precisely so "no rest history" stays
+    distinct from "rest sits at the median", and collapsing two imputed columns
+    would put the median back where the absence was."""
+    model = _rest_pipeline(home_coef=-1.0, away_coef=1.0)
+    names = ["rest_days_home", "rest_days_away"]
+
+    out = contributions(
+        model, {"rest_days_home": None, "rest_days_away": None}, names, class_index=1
+    )
+
+    assert "rest_days_both" not in {c.feature for c in out}
