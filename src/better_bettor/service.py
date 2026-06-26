@@ -200,6 +200,9 @@ class ServiceHealth:
     last_success_at: datetime | None
     silent_after: timedelta
     stale_after: timedelta
+    #: The cadence these bounds were graded against. Carried so the panel can
+    #: state it - see `render`.
+    interval: timedelta = timedelta(seconds=DEFAULT_INTERVAL_SECONDS)
 
     @property
     def is_healthy(self) -> bool:
@@ -263,6 +266,7 @@ def health(
         last_success_at=last_success_at,
         silent_after=silent_after,
         stale_after=stale_after,
+        interval=timedelta(seconds=interval_seconds),
     )
 
 
@@ -861,6 +865,15 @@ def render(h: ServiceHealth, *, now: datetime | None = None) -> str:
         f"  process alive    last tick {_ago(h.last_tick_at, now)}"
         + (f" ({h.last_tick_outcome})" if h.last_tick_outcome else ""),
         f"  work landing     last success {_ago(h.last_success_at, now)}",
+        # Stated, because the line above it is a quotation. `toggle_reason` is
+        # what a human wrote when they flipped the switch and the audit trail
+        # keeps it verbatim - so on this machine it still reads "at 14h", the
+        # cadence before totals doubled the per-league cost. Rewriting it would
+        # falsify the record; printing the configured number beside it is what
+        # stops the record being read as the configuration. It is the single
+        # most consequential operating parameter here and it appeared nowhere a
+        # human looks, only implicitly inside the two staleness bounds.
+        f"  cadence          {h.interval.total_seconds() / 3600:.1f} h between ticks",
         (
             f"  silent after     {h.silent_after.total_seconds() / 3600:.1f} h"
             "  (nothing said at all -> DEAD)"

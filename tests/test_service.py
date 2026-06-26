@@ -904,3 +904,35 @@ def test_the_loop_survives_a_database_that_is_not_up_yet(capsys, monkeypatch):
     # one heartbeat and the loop must speak in between.
     assert slept[3] == service.HEARTBEAT_SECONDS
     assert "no tick" in capsys.readouterr().out
+
+
+def test_the_panel_states_the_cadence_it_graded_against():
+    """The reason line above it is a quotation, not the configuration.
+
+    `toggle_reason` is what a human wrote when they flipped the switch, kept
+    verbatim by the audit trail - so on the live machine it still reads "at
+    14h, the cadence the-odds-api's 500/month allows", from before `totals`
+    doubled the per-league cost and moved the loop to 28. Rewriting it would
+    falsify the record; printing the configured number beside it is what stops
+    the record being read as the configuration.
+
+    It is the single most consequential operating parameter in this system and
+    it appeared nowhere a human looks - only implicitly, inside two staleness
+    bounds that are multiples of it.
+    """
+    text = service.render(
+        service.health(
+            enabled=True,
+            toggle_set_at=NOW - timedelta(hours=68),
+            toggle_reason="start the nine-league loop at 14h",
+            last_tick_at=NOW - timedelta(minutes=25),
+            last_tick_outcome="skipped",
+            last_success_at=NOW - timedelta(hours=26),
+            now=NOW,
+            interval_seconds=service.CONFIGURED_INTERVAL_SECONDS,
+        ),
+        now=NOW,
+    )
+
+    assert "cadence          28.0 h between ticks" in text
+    assert "at 14h" in text, "the reason stays verbatim - it is the audit trail"
