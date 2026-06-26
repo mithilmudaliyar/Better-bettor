@@ -121,3 +121,53 @@ def test_one_spelling_of_each_market_key_across_the_whole_pipeline():
     assert default.default is MATCH_ODDS, (
         "a literal default agrees with the archive only until someone renames"
     )
+
+
+def test_a_modelled_market_promised_clv_has_an_archive_that_carries_it():
+    """`clv_measurable` decides WHICH Section 19 bar a market has to clear.
+
+    True routes it to the CLV criterion; false routes it to the substitute bar,
+    which is stricter on every axis and exists "because Section 6's
+    micro-markets must not be stuck in Phase B forever". So a market that
+    promises CLV and has no archive to measure it from gets the CLV bar,
+    returns None from it, and is blocked permanently - by the criterion whose
+    whole design is that None is not False.
+
+    Measured against the working archive 2026-08-28: it carries exactly three
+    market keys - h2h (1,389,972 rows), asian_handicap (268,360) and totals
+    (199,140) - and nothing else. The registry declares `clv_measurable: true`
+    on six markets per league, four of which the archive has never held a row
+    for.
+
+    Only MODELLED markets are checked. An unmodelled catalogue entry never
+    reaches Phase B at all, and Section 6 wants the catalogue broader than the
+    factory on purpose - the check is that we do not PROMISE a measurement for
+    a market we both model and cannot measure.
+
+    Static, against the archive connector's own market constants rather than
+    against a database: the connector is what fills the archive, so a market it
+    never writes is one no amount of backfilling produces.
+    """
+    from better_bettor.sources.football_data import (
+        MARKET_1X2,
+        MARKET_AH,
+        MARKET_TOTALS,
+    )
+
+    archived = {MARKET_1X2, MARKET_TOTALS, MARKET_AH}
+    registry = load_registry()
+
+    promised = {
+        (league_key, market.key)
+        for league_key, league in registry.leagues.items()
+        for market in league.markets
+        if market.clv_measurable and market.key in MARKETS
+    }
+
+    assert promised, "the sweep must have found the registered markets at all"
+    unmeasurable = {pair for pair in promised if pair[1] not in archived}
+    assert not unmeasurable, (
+        "modelled, promised CLV, and the archive connector never writes it - "
+        f"Section 19 would block these forever rather than apply its substitute "
+        f"bar: {sorted(unmeasurable)}"
+    )
