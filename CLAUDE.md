@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**852 tests passing, 83% coverage, lint clean** (2026-08-28, third pass). Delivery item 10 (Telegram) is
+**863 tests passing, 83% coverage, lint clean** (2026-08-28, fourth pass). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -3790,6 +3790,101 @@ stakes rather than during.
 
 **Coverage 82% -> 83%**, `settle` 75% -> 90%, `predict` 46% -> 57%.
 **852 tests, lint clean.**
+
+### Six more, and half of one explanation was a calendar fact (2026-08-28, fourth pass)
+
+**1. Section 19's primary criterion stated its unit 100x wrong.**
+
+```
+mean drift on picks +0.00040 probability points
+```
+
+That is a probability. 0.00040 is **0.040 POINTS**. CLAUDE.md's own prose has
+always had it right - *"the line really does move toward these picks, by 0.1
+to 0.25 probability points"* beside a table of raw probabilities - which is
+what made the output findable. The field comment on `mean_drift_on_picks` said
+"in probability points" too, so the renderer was believing its own
+documentation.
+
+`odds.probability_points` exists for exactly this, created after two different
+quantities were both called "edge" with a `%`. It was one module's helper then,
+and the module that outranks all of them was not using it. Drift, interval and
+vig all move together, because the panel's closing sentence compares them:
+
+```
+mean drift on picks +0.040pp
+vig on those picks  +0.809pp per outcome - the drift does NOT clear it
+```
+
+The finding is now visible in the output instead of requiring arithmetic.
+`gate` carried its own `:+.5f` for the same interval and now shares the render.
+**Nothing pinned either format**, which is why they could be wrong.
+
+**2. And half of one Section 16 explanation was a calendar fact counted
+twice.** Every sentence on the live bundesliga board led with rest and named
+the two rest figures in opposite clauses:
+
+> "mainly because of a well-rested away side ... **despite** a well-rested home
+> side"
+
+Both teams play the same matchday, so `rest_days_home` and `rest_days_away` are
+usually the **identical number** - identical on 6 of 10 live fixtures, and
+correlated **+0.9960** over 6,261 training rows, tighter than the elo pair this
+file already documents at 0.9934.
+
+| per class, live board | gross share | cancels | rank |
+|---|---|---|---|
+| Home | 39% | 87% | 1st and 2nd |
+| Draw | 41% | 78% | 1st and 2nd |
+| Away | **49-62%** | **100%** (net -0.0004 of 1.579) | 1st and 2nd |
+
+**Over half the stated explanation was worth nothing.** `MIN_SHARE` already
+exists to stop a negligible contribution being named; the pair defeated it by
+splitting one negligible NET into two large halves, so the fix lets that guard
+see the right quantity rather than adding another. Summing is **exact** - the
+SHAP identity holds term for term, asserted to 1e-12 - and **no probability
+moves**, which is the line the elo finding drew between Section 16 and Section
+10.
+
+`rest_days` only, measured not assumed: `elo`, `form_points`,
+`form_goals_conceded`, `matches_played` and `consensus_prob` were identical on
+**0 of 10** fixtures. Two things the first attempt got wrong, both caught by
+running it: the check compared `Contribution.value`, which is STANDARDIZED, and
+the two columns have their own scales (sd 14.29 vs 14.03), so one number
+written twice compared unequal and the collapse never fired; and two imputed
+values are two absences rather than one value twice.
+
+**3. The market half of an outcome's identity was tested by nothing.**
+`first_observation_per_outcome` keys on (event, market, outcome) and its
+docstring says why - `dashboard`'s calibration curve pools markets, and a
+collapse there "would look exactly like correct deduplication". It read
+`row.get("market_key")`, and **no fixture in `test_status.py` supplied the
+column**, so every row keyed on None. Subscript now; three tests went red
+immediately, which is the third time today that a fixture not shaped like
+production turned out to be exercising nothing.
+
+**4. `min(point)` is the smallest line, not the opening one.** Correct today
+only because an event carries exactly one line with an opening price - verified
+across nine leagues, **25,450 handicap events, zero ambiguous** - and nothing
+enforced it. A second opening row would have picked a line the bet was never
+struck at and mislabelled every training row for that fixture. `HAVING
+count(DISTINCT o.point) = 1` makes the ambiguous case a dropped event instead.
+
+**5. Two readers, one word, 52% apart.** `bets_from_archive` claims "the same
+selection rule the backtest uses ... so this table describes the strategy that
+was actually measured". The rule is the same; the population is not -
+**7,888 bets against 5,205**, because `backtest._simulate` is handed
+`probs[priced]` only. Neither is wrong and the docstring was; no arithmetic
+moved, and the panel now names its population. The wider set is the closer of
+the two to production, since Pinnacle is not on the live board at all.
+
+**6. The orphan sweep is now a test.** It found `explain`, then
+`unresolved_team_names`, then `db.current_champion`, each on a hunch months
+apart. Run again it found `OddsSourcePool.available`, deleted. Framework-called
+functions are excluded by decorator; the test asserts the sweep found the
+package at all.
+
+**863 tests, lint clean.**
 
 ### Three standing decisions, taken by the user 2026-08-28
 
