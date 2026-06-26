@@ -453,11 +453,49 @@ def _spread(values: list[float]) -> float | None:
     return (sum((v - mean) ** 2 for v in values) / len(values)) ** 0.5
 
 
+# Above this, the three prices are not a book (Section 4's structural sanity).
+#
+# `remove_vig` normalises whatever it is given to sum to one, so a set of
+# prices implying 265% is de-vigged into confident-looking probabilities and
+# averaged into `consensus_prob_*` at the same weight as a real book. That
+# feature is the model's single most important input and the baseline every
+# edge is computed against, so an incoherent contributor is a money-shaped
+# defect from Phase B rather than a cosmetic one.
+#
+# It is the exchanges, and it is measured. On one live tick, per book:
+#
+#   every traditional book   overround 1.05-1.135, ZERO implausible
+#   betfair_ex_uk            1.320, 1.475, 1.708, 1.794, 2.105, 2.655
+#   smarkets                 1.160, 1.168  (a thin EFL market, plausible)
+#
+# An exchange quotes best-available, so an unmatched selection sits at the far
+# end of the ladder and the three "prices" stop being one market. The bound
+# separates those six from everything legitimate with room on both sides.
+#
+# 1.30 rather than something tighter, because the archive says so: of 463,051
+# complete h2h books it excludes SEVEN (4 williamhill, 1 each bwin/vcbet/
+# interwetten - anomalies in their own right), and the benchmark book's own
+# maximum is 1.113. So training data is untouched to five decimal places and
+# `market_prob_*` cannot be affected at all. A bound at 1.15 would have taken
+# 442 archive books, some of them real 2000s margins on lower-league fixtures.
+#
+# Dropped, not repaired: a book we cannot read is one we have not observed, and
+# `books_priced` falls by one - which `predict` already reports when it takes a
+# fixture below the three-book minimum.
+MAX_PLAUSIBLE_OVERROUND = 1.30
+
+
 def _fair_probabilities(prices: list[float | None]) -> list[float] | None:
-    """None unless every outcome was priced. A partially priced market cannot be
-    de-vigged: the margin is a property of the complete book, and normalizing
-    over two of three outcomes invents a probability."""
+    """None unless every outcome was priced, and priced coherently.
+
+    A partially priced market cannot be de-vigged: the margin is a property of
+    the complete book, and normalizing over two of three outcomes invents a
+    probability. An IMPLAUSIBLE margin is the same failure wearing a complete
+    set of numbers - see `MAX_PLAUSIBLE_OVERROUND`.
+    """
     if any(p is None or p <= 1.0 for p in prices):
+        return None
+    if sum(1.0 / float(p) for p in prices) > MAX_PLAUSIBLE_OVERROUND:
         return None
     return remove_vig([float(p) for p in prices])
 

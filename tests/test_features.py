@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from better_bettor import features
 from better_bettor.features import (
     ASIAN_HANDICAP,
     ELO_START,
@@ -569,3 +570,44 @@ def test_a_name_the_alias_map_does_not_know_is_passed_through_unchanged():
     )
 
     assert not upcoming[0].insufficient_history
+
+
+def test_a_set_of_prices_that_is_not_a_book_does_not_become_probabilities():
+    """`remove_vig` normalises whatever it is handed, so garbage comes back
+    looking like a confident opinion.
+
+    Measured on one live tick: every traditional bookmaker sat between 1.05 and
+    1.135 with none implausible, while `betfair_ex_uk` produced overrounds of
+    1.320, 1.475, 1.708, 1.794, 2.105 and 2.655 on six fixtures. An exchange
+    quotes best-available, so an unmatched selection sits at the far end of the
+    ladder and the three "prices" stop being one market - but they de-vigged
+    cleanly into `consensus_prob_*`, at the same weight as a real book, and
+    that feature is the model's most important input and the baseline every
+    edge is computed against.
+    """
+    coherent = [2.10, 3.40, 3.80]
+    assert sum(1 / p for p in coherent) < features.MAX_PLAUSIBLE_OVERROUND
+    assert features._fair_probabilities(coherent) is not None
+
+    # betfair on scottish_prem:2026-08-30:dundee:hibernian, overround 2.105.
+    not_a_book = [1.83, 3.05, 1.09]
+    assert sum(1 / p for p in not_a_book) > features.MAX_PLAUSIBLE_OVERROUND
+    assert features._fair_probabilities(not_a_book) is None
+
+
+def test_the_bound_clears_every_legitimate_margin_measured():
+    """It has to sit above the widest real book and below the garbage.
+
+    Of 463,051 complete h2h books in the archive it excludes SEVEN, and the
+    benchmark book's own maximum is 1.113 - so `market_prob_*`, which is the
+    yardstick every published number in this project is measured against,
+    cannot be affected at all. A bound at 1.15 would have taken 442 archive
+    books, some of them real 2000s margins on lower-league fixtures.
+    """
+    widest_real_book_seen_live = 1.135
+    benchmark_archive_maximum = 1.113
+    tightest_garbage_seen_live = 1.320
+
+    assert features.MAX_PLAUSIBLE_OVERROUND > widest_real_book_seen_live
+    assert features.MAX_PLAUSIBLE_OVERROUND > benchmark_archive_maximum
+    assert features.MAX_PLAUSIBLE_OVERROUND < tightest_garbage_seen_live
