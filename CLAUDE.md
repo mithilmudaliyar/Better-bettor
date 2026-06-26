@@ -3886,6 +3886,63 @@ package at all.
 
 **863 tests, lint clean.**
 
+### Why the non-price half is worth nothing, measured rather than inferred
+
+**The `blend` result is this project's most consequential finding and it has
+never had a mechanism.** Nine of eighteen combinations give the model zero
+weight; the file explains it as *"everything non-price it carries is worth
+~zero on top of a price"*, which is the observation restated. Chasing the rest
+collinearity above produced the number behind it.
+
+**Correlation of each non-price feature with `consensus_prob_home`, nine
+leagues, full archive:**
+
+| league | `elo_diff` | `elo_expectation_home` | `form_points_home` | `rest_days_home` |
+|---|---|---|---|---|
+| epl | **+0.933** | +0.931 | +0.461 | +0.010 |
+| scottish_prem | **+0.934** | +0.928 | +0.458 | -0.001 |
+| la_liga | +0.926 | +0.921 | +0.441 | +0.005 |
+| bundesliga | +0.925 | +0.922 | +0.442 | +0.013 |
+| serie_a | +0.919 | +0.919 | +0.447 | +0.004 |
+| ligue_1 | +0.913 | +0.909 | +0.422 | +0.006 |
+| efl_champ | +0.833 | +0.831 | +0.371 | -0.011 |
+| efl_league_one | +0.805 | +0.803 | +0.380 | +0.008 |
+| efl_league_two | **+0.741** | +0.739 | +0.363 | +0.017 |
+| **mean** | **+0.881** | +0.878 | +0.421 | **+0.005** |
+
+**Elo is the price.** At +0.88 pooled and +0.91 to +0.93 in the five top
+flights, roughly **78% of Elo's variance is already in the consensus** - 86% in
+the top flights. There is almost nothing left for it to add, which is exactly
+what `blend` measured and could not explain. Form is a much weaker echo of the
+same thing at ±0.42.
+
+**Three things follow, and the third narrows the search.**
+
+1. **The lower tiers are where Elo is most independent** (efl_league_two
+   +0.741 against epl's +0.933) - the thinnest markets, where an edge is most
+   plausible. They also have the worst backtest results, so independence alone
+   buys nothing.
+2. **Rest is the only orthogonal column in the feature set** (+0.005), and its
+   *difference* is orthogonal too: corr(rest_home - rest_away, price) is
+   **-0.0009 pooled**, every league inside ±0.04, nonzero on 25-69% of fixtures
+   with an sd of 1.2 to 4.1 days.
+3. **And no feature needs adding for it.** A linear model given both columns
+   already spans level and difference: `c_h·r_h + c_a·r_a` is
+   `(c_h+c_a)/2·(sum) + (c_h-c_a)/2·(difference)`, and the fitted coefficients
+   (-0.0669, +0.0845) give a **level** weight of +0.0088 and a **difference**
+   weight of -0.0757. **The model already learned to use the difference and
+   ignore the level** - while Section 16 was reporting the level as half the
+   explanation. Model right, explanation wrong, which is precisely the line
+   between Section 10 and Section 16 that this file keeps drawing.
+
+**What it means for the standing search.** CLAUDE.md's rule is to screen a
+candidate by asking whether the line already moves with it. This is that
+screen applied to the features already in the model, and it says: **a better
+team-strength rating cannot help, because any such rating will correlate with
+the price the way Elo does.** Six public-data candidates have now failed; this
+explains why the first of them was never going to succeed, and rules out the
+obvious next one before it is built.
+
 ### Three standing decisions, taken by the user 2026-08-28
 
 All three were put to the user with the numbers above. **All three are
