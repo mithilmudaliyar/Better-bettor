@@ -248,6 +248,44 @@ def behavioural_panel() -> str:
     )
 
 
+def suspect_panel(by_reason, newest) -> str:
+    """Section 4's data-validation suspect log, which had no reader at all.
+
+    The schema carries a partial index built for this exact query - `WHERE
+    reviewed_at IS NULL` - and nothing ever ran it. 102 genuine entries sat
+    unread for two days and contained an exchange producing incoherent 1X2
+    books that were being averaged into `consensus_prob_*`, the model's most
+    important input.
+
+    Counts first, because they say whether to look; the newest few in full,
+    because only the details say at what.
+
+    Says outright that nothing marks a row reviewed. There is no review command
+    in this package, so every entry ever written is "pending" - and a panel
+    implying a workflow that does not exist is worse than one admitting there
+    is none.
+    """
+    lines = ["DATA VALIDATION SUSPECTS (Section 4)", ""]
+    if not by_reason:
+        return "\n".join(
+            lines + ["  Nothing flagged. The gate ran and found nothing."]
+        )
+    for reason, count, last in by_reason:
+        lines.append(f"  {reason:24}{count:>6}   newest {last:%Y-%m-%d %H:%M}")
+    lines += ["", "  Newest:"]
+    lines += [
+        f"    {at:%m-%d %H:%M}  {event or provider}  {detail}"
+        for at, provider, event, detail in newest
+    ]
+    lines += [
+        "",
+        "  Every row reads as pending because nothing sets `reviewed_at` -",
+        "  there is no review command here, and a count that implies one",
+        "  would be a workflow this system does not have.",
+    ]
+    return "\n".join(lines)
+
+
 def calibration_panel(rows: list[dict], *, bins: int = 10) -> str:
     """Predicted probability against observed rate, per band.
 
@@ -380,6 +418,10 @@ def render(
     # explanation reads as a data fault rather than as a cost this view declined.
     gate_clv_measured: bool = False,
     open_picks: list[confidence.RankedPick] | None = None,
+    # Section 4's suspect log. None means it was not read, and the panel says
+    # so rather than rendering "nothing flagged" - which is the difference
+    # between a gate that found nothing and a gate nobody asked.
+    suspects: tuple[list, list] | None = None,
     now: datetime | None = None,
 ) -> str:
     """The whole report, panels in Section 18's order."""
@@ -454,6 +496,13 @@ def render(
             "",
             _indent(risk.render(safeguards)),
             "",
+            (
+                suspect_panel(*suspects)
+                if suspects is not None
+                else "DATA VALIDATION SUSPECTS (Section 4)\n\n"
+                "  Not read in this view."
+            ),
+            "",
             behavioural_panel(),
         ]
     )
@@ -509,6 +558,9 @@ def main(argv: list[str] | None = None) -> int:
 
     service_health: service.ServiceHealth | None = None
     with db.connect() as conn:
+        # Section 4's suspect log, read for the first time by anything in
+        # this package. Two defects had been sitting in it for two days.
+        suspects = db.pending_validation_issues(conn)
         service_health = service.health_from_db(conn)
         for league_key in league_keys:
             league = registry.leagues.get(league_key)
@@ -604,6 +656,7 @@ def main(argv: list[str] | None = None) -> int:
             gate_assessments=assessments,
             phases=phases,
             open_picks=open_picks,
+            suspects=suspects,
         )
     )
     return 0

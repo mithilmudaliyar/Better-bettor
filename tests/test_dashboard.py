@@ -488,3 +488,40 @@ def test_the_dashboard_roi_and_the_gate_roi_are_the_same_number():
 
     # ...and the voids are still COUNTED, because a count is not money.
     assert standing.voids == 10
+
+
+def test_the_suspect_panel_leads_with_counts_and_then_the_newest_details():
+    """Section 4's log had no reader in the package at all.
+
+    The schema carries a partial index built for exactly that query - `WHERE
+    reviewed_at IS NULL` - and nothing ever ran it. 102 genuine entries sat
+    unread for two days, and they contained an exchange producing incoherent
+    1X2 books that were being averaged into `consensus_prob_*`, plus the
+    evidence that the gate's own threshold was mis-scaled.
+
+    Counts say whether to look; only the details say at what.
+    """
+    at = datetime(2026, 8, 27, 3, 34, tzinfo=UTC)
+    out = dashboard.suspect_panel(
+        [("outlier_shift", 144, at), ("stale", 7, at)],
+        [(at, "the_odds_api", "serie_a:2026-09-06:bologna:sassuolo", "h2h/Draw moved")],
+    )
+
+    assert "outlier_shift" in out and "144" in out
+    assert "serie_a:2026-09-06:bologna:sassuolo" in out
+    assert "nothing sets `reviewed_at`" in out
+
+
+def test_an_empty_suspect_log_is_not_the_same_as_one_nobody_read():
+    """The distinction this whole panel exists because of."""
+    found_nothing = dashboard.suspect_panel([], [])
+    not_read = dashboard.render(
+        market_statuses=[],
+        rows_by_market={},
+        registry=_registry(),
+        safeguards=[],
+        bucket_stats=[],
+    )
+
+    assert "The gate ran and found nothing" in found_nothing
+    assert "Not read in this view" in not_read

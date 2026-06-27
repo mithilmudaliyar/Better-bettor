@@ -232,6 +232,50 @@ def consecutive_price_changes(
         ]
 
 
+def pending_validation_issues(
+    conn: psycopg.Connection, *, limit: int = 5
+) -> tuple[list[tuple[str, int, datetime]], list[tuple[datetime, str, str, str]]]:
+    """Section 4's suspect log, which had no reader in the package at all.
+
+    The schema carries a partial index - `WHERE reviewed_at IS NULL` - built
+    for exactly this query, and the query was never written. That is the
+    sharpest form of the rule this codebase keeps rediscovering: not a guard
+    described but not invoked, but a guard invoked, writing rows, with nothing
+    looking at them.
+
+    It cost two defects. 102 genuine entries sat unread for two days, and they
+    contained an exchange producing incoherent 1X2 books that were being
+    averaged into `consensus_prob_*` - the model's most important input - plus
+    the evidence that the gate's own threshold was mis-scaled.
+
+    Returns a per-reason roll-up AND the newest few in full, because the counts
+    say whether to look and only the details say at what.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT reason, count(*), max(logged_at)
+            FROM data_validation_log
+            WHERE reviewed_at IS NULL
+            GROUP BY reason
+            ORDER BY count(*) DESC
+            """
+        )
+        by_reason = [(r, int(n), at) for r, n, at in cur.fetchall()]
+        cur.execute(
+            """
+            SELECT logged_at, provider, coalesce(event_key, ''), coalesce(detail, '')
+            FROM data_validation_log
+            WHERE reviewed_at IS NULL
+            ORDER BY logged_at DESC
+            LIMIT %s
+            """,
+            (limit,),
+        )
+        newest = list(cur.fetchall())
+    return by_reason, newest
+
+
 def log_validation_issues(
     conn: psycopg.Connection, issues: Iterable[ValidationIssue], *, league_key: str | None = None
 ) -> int:
