@@ -1077,3 +1077,32 @@ def test_an_event_with_two_opening_lines_is_dropped_rather_than_guessed_at(
         "two opening lines is an ambiguous fixture, and picking the smaller "
         "one labels every row against a bet nobody could have struck"
     )
+
+
+def test_the_out_of_distribution_flag_survives_the_round_trip(conn, run_id):
+    """`predict` knows it; the panel that ranks the pick has to be told.
+
+    The flag was computed on every fixture from Phase 3 onward, reported as a
+    tick-log note, and discarded - so Section 15's recommendation panel ranked
+    a promoted club with zero archive rows FIRST of ~300 candidates at +17.3pp
+    (Elversberg, live board 2026-08-28) with no way to say the model was
+    outside its training distribution. The write and the read are in different
+    modules, which is the seam this pins.
+
+    False is asserted explicitly rather than only True: `row.get` returning
+    None for a column that was never selected reads exactly like a fixture
+    with a history, and that is the failure with no symptom.
+    """
+    _log_prediction(conn, f"{run_id}-ood", insufficient_history=True)
+    _log_prediction(conn, f"{run_id}-ok", insufficient_history=False)
+    _log_prediction(conn, f"{run_id}-old")  # predates the column
+
+    flags = {
+        row["event_key"]: row["insufficient_history"]
+        for row in db.open_predictions(conn, "epl", market_key="h2h")
+    }
+    assert flags[f"ek-{run_id}-ood"] is True
+    assert flags[f"ek-{run_id}-ok"] is False
+    # NULL stays NULL. It is "not recorded", never "had history", and
+    # `confidence.assess` caps on it for the reason `Breaker.tripped` does.
+    assert flags[f"ek-{run_id}-old"] is None

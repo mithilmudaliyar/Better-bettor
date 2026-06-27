@@ -50,17 +50,19 @@ def picked(label, tier, edge, price=2.0):
 
 def test_a_confident_probability_against_a_confident_market_is_no_bet():
     # Section 15's own example: 70% against a market implying 68%.
-    a = assess(probability=0.70, price=1.43, market_probability=0.68, bucket=bucket())
+    a = assess(probability=0.70, price=1.43, market_probability=0.68, bucket=bucket(), insufficient_history=False)
     assert a.tier is Tier.NO_BET
     assert not a.bettable
 
 
 def test_a_modest_probability_with_a_real_edge_beats_a_big_one_without():
     thin_but_high = assess(
-        probability=0.80, price=1.25, market_probability=0.79, bucket=bucket()
+        probability=0.80, price=1.25, market_probability=0.79, bucket=bucket(),
+        insufficient_history=False,
     )
     modest_but_wide = assess(
-        probability=0.30, price=3.30, market_probability=0.24, bucket=bucket()
+        probability=0.30, price=3.30, market_probability=0.24, bucket=bucket(),
+        insufficient_history=False,
     )
     assert thin_but_high.tier is Tier.NO_BET
     assert modest_but_wide.bettable
@@ -81,6 +83,7 @@ def test_the_tier_tracks_the_edge_when_the_band_is_calibrated(edge, expected):
         price=2.0,
         market_probability=0.50,
         bucket=bucket(gap=0.0),
+        insufficient_history=False,
     )
     assert a.tier is expected
 
@@ -94,7 +97,8 @@ def test_a_strong_edge_in_a_miscalibrated_band_is_capped_below_high():
     # The number is big enough; the band has not hit its stated win rate. The
     # system must not be able to call this a sure shot.
     a = assess(
-        probability=0.60, price=2.0, market_probability=0.50, bucket=bucket(gap=-0.07)
+        probability=0.60, price=2.0, market_probability=0.50, bucket=bucket(gap=-0.07),
+        insufficient_history=False,
     )
     assert a.tier is Tier.MODERATE
     assert "capped below high confidence" in a.reason
@@ -102,7 +106,8 @@ def test_a_strong_edge_in_a_miscalibrated_band_is_capped_below_high():
 
 def test_a_strong_edge_in_a_calibrated_band_earns_high():
     a = assess(
-        probability=0.60, price=2.0, market_probability=0.50, bucket=bucket(gap=0.0)
+        probability=0.60, price=2.0, market_probability=0.50, bucket=bucket(gap=0.0),
+        insufficient_history=False,
     )
     assert a.tier is Tier.HIGH
     assert "hit its stated win rate" in a.reason
@@ -120,7 +125,8 @@ def test_the_live_archive_earns_nothing_high_because_every_band_is_off():
             price=2.0,
             market_probability=0.50,
             bucket=bucket(gap=gap),
-        )
+        insufficient_history=False,
+    )
         assert a.tier is not Tier.HIGH
 
 
@@ -131,7 +137,7 @@ def test_the_live_archive_earns_nothing_high_because_every_band_is_off():
 
 def test_an_unpriced_market_is_insufficient_data_not_no_bet():
     # No-bet claims an evaluation. There was none: nothing to have an edge over.
-    a = assess(probability=0.60, price=2.0, market_probability=None, bucket=bucket())
+    a = assess(probability=0.60, price=2.0, market_probability=None, bucket=bucket(), insufficient_history=False)
     assert a.tier is Tier.INSUFFICIENT_DATA
     assert a.edge is None
     assert not a.bettable
@@ -145,6 +151,7 @@ def test_a_band_with_no_track_record_is_insufficient_data_not_no_bet():
         price=2.0,
         market_probability=0.50,
         bucket=bucket(bets=MIN_BUCKET_SAMPLE - 1),
+        insufficient_history=False,
     )
     assert a.tier is Tier.INSUFFICIENT_DATA
     assert a.edge == pytest.approx(0.10)
@@ -152,13 +159,13 @@ def test_a_band_with_no_track_record_is_insufficient_data_not_no_bet():
 
 
 def test_a_missing_bucket_is_insufficient_data_rather_than_assumed_good():
-    a = assess(probability=0.60, price=2.0, market_probability=0.50, bucket=None)
+    a = assess(probability=0.60, price=2.0, market_probability=0.50, bucket=None, insufficient_history=False)
     assert a.tier is Tier.INSUFFICIENT_DATA
 
 
 def test_no_bet_still_reports_the_edge_it_measured():
     # It WAS evaluated, so the number that decided it belongs in the record.
-    a = assess(probability=0.51, price=2.0, market_probability=0.50, bucket=bucket())
+    a = assess(probability=0.51, price=2.0, market_probability=0.50, bucket=bucket(), insufficient_history=False)
     assert a.tier is Tier.NO_BET
     assert a.edge == pytest.approx(0.01)
 
@@ -342,7 +349,8 @@ def test_an_edge_a_hair_under_the_floor_does_not_state_its_own_contradiction():
     numbers as DISPLAYED, not only for the floats behind them.
     """
     a = assess(
-        probability=0.5199, price=2.0, market_probability=0.50, bucket=bucket()
+        probability=0.5199, price=2.0, market_probability=0.50, bucket=bucket(),
+        insufficient_history=False,
     )
 
     assert a.tier is Tier.NO_BET
@@ -555,6 +563,7 @@ def test_the_edge_is_reported_in_probability_points_not_as_a_return():
         price=2.32,
         market_probability=0.429,
         bucket=None,
+        insufficient_history=False,
     )
 
     assert "+18.8pp" in assessment.reason, assessment.reason
@@ -566,6 +575,7 @@ def test_the_edge_is_reported_in_probability_points_not_as_a_return():
         price=2.00,
         market_probability=0.495,
         bucket=None,
+        insufficient_history=False,
     )
     assert no_bet.tier is Tier.NO_BET
     assert "+2.0pp floor" in no_bet.reason, no_bet.reason
@@ -582,3 +592,71 @@ def test_the_tier_and_the_bucket_table_share_one_calibration_threshold():
     from better_bettor import buckets, confidence
 
     assert confidence.CALIBRATED_TOLERANCE is buckets.CALIBRATION_TOLERANCE
+
+
+# --------------------------------------------------------------------------
+# Out of distribution is not the same cap as no track record
+# --------------------------------------------------------------------------
+
+
+def test_a_fixture_with_no_form_history_cannot_earn_a_tier_however_big_the_edge():
+    """The live board's largest edge, 2026-08-28, was a promoted club.
+
+    Elversberg carry zero archive rows, so every non-price feature the model
+    received was imputed - and the pick ranked FIRST of ~300 candidates at
+    +17.3pp. A band with a perfect track record must not lift that to
+    bettable: the band is a claim about the price, and what is missing is the
+    fixture's own inputs.
+    """
+    a = assess(
+        probability=0.77,
+        price=1.63,
+        market_probability=0.597,
+        bucket=bucket(gap=0.0),
+        insufficient_history=True,
+    )
+    assert a.tier is Tier.INSUFFICIENT_DATA
+    assert not a.bettable
+    assert "outside the distribution" in a.reason
+    # The edge it claimed is still reported - capped is not unmeasured.
+    assert a.edge == pytest.approx(0.173, abs=5e-4)
+
+
+def test_the_two_caps_do_not_borrow_each_others_reasons():
+    # Merging them would send a reader to look at the price band for a problem
+    # that is in the fixture, and the other way round.
+    history = assess(
+        probability=0.60,
+        price=2.0,
+        market_probability=0.50,
+        bucket=bucket(gap=0.0),
+        insufficient_history=True,
+    )
+    band = assess(
+        probability=0.60,
+        price=2.0,
+        market_probability=0.50,
+        bucket=bucket(bets=MIN_BUCKET_SAMPLE - 1),
+        insufficient_history=False,
+    )
+    assert history.tier is band.tier is Tier.INSUFFICIENT_DATA
+    assert "no track record" not in history.reason
+    assert "outside the distribution" not in band.reason
+
+
+def test_an_unrecorded_history_caps_too_and_says_which_it_is():
+    """NULL is "not recorded", never "had history" - the Breaker.tripped rule.
+
+    Rows predating the column read this way, and an unknown must not be able
+    to earn a tier an out-of-distribution fixture cannot.
+    """
+    a = assess(
+        probability=0.60,
+        price=2.0,
+        market_probability=0.50,
+        bucket=bucket(gap=0.0),
+        insufficient_history=None,
+    )
+    assert a.tier is Tier.INSUFFICIENT_DATA
+    assert "was not recorded" in a.reason
+    assert "outside the distribution" not in a.reason

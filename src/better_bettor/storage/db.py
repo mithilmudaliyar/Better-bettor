@@ -639,6 +639,10 @@ def insert_prediction(
     # not available, which stays None rather than becoming a reconstructed
     # number - see the column comment in schema.sql.
     market_probability: float | None = None,
+    # True when a club in this fixture had too little history for the model's
+    # non-price features, so they were imputed. None is "not recorded", which
+    # is not "had history" - see the column comment in schema.sql.
+    insufficient_history: bool | None = None,
     idempotency_key: str,
     predicted_at: datetime | None = None,
 ) -> int | None:
@@ -672,8 +676,8 @@ def insert_prediction(
                                      outcome_name, model_version, phase,
                                      predicted_probability, odds_at_prediction,
                                      bookmaker_key, stake, market_probability,
-                                     idempotency_key)
-            SELECT %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                                     insufficient_history, idempotency_key)
+            SELECT %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
             WHERE NOT EXISTS (
                 SELECT 1 FROM predictions WHERE idempotency_key = %s
             )
@@ -682,8 +686,8 @@ def insert_prediction(
             (
                 predicted_at or datetime.now(UTC), event_key, league_key, market_key,
                 outcome_name, model_version, phase, probability, odds_at_prediction,
-                bookmaker_key, stake, market_probability, idempotency_key,
-                idempotency_key,
+                bookmaker_key, stake, market_probability, insufficient_history,
+                idempotency_key, idempotency_key,
             ),
         )
         row = cur.fetchone()
@@ -705,7 +709,7 @@ def open_predictions(
             """
             SELECT p.id, p.predicted_at, p.event_key, p.league_key, p.market_key,
                    p.outcome_name, p.predicted_probability, p.odds_at_prediction,
-                   p.bookmaker_key, p.market_probability,
+                   p.bookmaker_key, p.market_probability, p.insufficient_history,
                    p.stake, p.phase, r.home_goals, r.away_goals, e.status,
                    -- Kickoff, because this query serves two questions and
                    -- only one of them is settlement. "Unsettled" correctly

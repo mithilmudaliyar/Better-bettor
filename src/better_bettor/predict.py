@@ -600,6 +600,10 @@ def _log(conn, picks: list[Pick], *, version: str, phase: Phase, market_key: str
             bookmaker_key=pick.bookmaker_key,
             stake=pick.stake,
             market_probability=pick.market_probability,
+            # Reported as a tick-log note since Phase 3 and discarded there,
+            # so Section 15's panel ranked these fixtures with no way to say
+            # the model was outside its training distribution on them.
+            insufficient_history=pick.row.insufficient_history,
             idempotency_key=pick.idempotency_key,
         )
         if prediction_id is None:

@@ -289,6 +289,16 @@ CREATE TABLE IF NOT EXISTS predictions (
     -- Written inline it would apply only to new databases, and this file would
     -- describe two schemas that differ in what they refuse.
     market_probability    DOUBLE PRECISION,
+    -- True when a club in this fixture had fewer prior results than the form
+    -- window, so every non-price feature the model received was imputed. The
+    -- flag is computed at prediction time and was, until 2026-08-28, reported
+    -- as a tick-log note and then discarded - leaving Section 15's
+    -- recommendation panel ranking such fixtures with no way to say so. They
+    -- rank high rather than at random: with the non-price half defaulted, the
+    -- model's disagreement with the price is largest exactly where it knows
+    -- least. Nullable for the same reason as the column above; NULL is "not
+    -- recorded", never "had history".
+    insufficient_history  BOOLEAN,
     -- Zero in Phase A by definition. A stake here is a simulated stake; real
     -- money never reaches this table (Section 2).
     stake                 DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (stake >= 0),
@@ -301,6 +311,9 @@ CREATE TABLE IF NOT EXISTS predictions (
 -- which reads as "not recorded" everywhere downstream rather than as zero.
 ALTER TABLE predictions
     ADD COLUMN IF NOT EXISTS market_probability DOUBLE PRECISION;
+
+ALTER TABLE predictions
+    ADD COLUMN IF NOT EXISTS insufficient_history BOOLEAN;
 
 -- Section 22's sanity bounds, applied on both paths. Postgres has no
 -- ADD CONSTRAINT IF NOT EXISTS, and this file is re-run against live

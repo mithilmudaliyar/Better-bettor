@@ -88,6 +88,10 @@ def assess(
     price: float,
     market_probability: float | None,
     bucket: BucketStats | None,
+    # Required, not defaulted. None caps, so a default would let a caller that
+    # forgot the argument silently cap every pick - a panel that recommends
+    # nothing, ever, and looks careful doing it. Forgetting is a TypeError.
+    insufficient_history: bool | None,
     strong_edge: float = STRONG_EDGE,
     moderate_edge: float = MODERATE_EDGE,
     thin_edge: float = THIN_EDGE,
@@ -109,6 +113,15 @@ def assess(
     `bucket` is this price band's historical record from Section 14. None, or a
     band with too few bets, caps the pick below HIGH: the tier is a claim about
     a track record, and there is no track record.
+
+    `insufficient_history` is the same flag `features` sets on the fixture: a
+    club with fewer prior results than the form window, so every non-price
+    feature the model received was imputed. It caps for a DIFFERENT reason than
+    `bucket` does - the band may have a perfect record and the model still be
+    outside the distribution it was trained on - and the two messages say so
+    separately, because merging them would send a reader to look at the band.
+    None is "not recorded" and caps too, for the reason `Breaker.tripped` does:
+    an unknown is not evidence of history.
     """
     if market_probability is None:
         return Assessment(
@@ -131,6 +144,35 @@ def assess(
             # every line to fix the one case where two numbers collide.
             f"edge {_pp(edge)} does not clear the {_pp(thin_edge)} floor - "
             "evaluated and not worth backing",
+        )
+
+    if insufficient_history is not False:
+        # Not a verdict on the edge, a cap on what it can earn. The model was
+        # trained only on fixtures where both clubs had a form history; here
+        # Elo and every form column sit at their defaults and the price is the
+        # only real input left. That is not worthless - `blend` puts the
+        # non-price half at ~zero on top of a price - but it is out of
+        # distribution, and these fixtures do not land at random in the
+        # ranking: with the non-price half defaulted, the model's disagreement
+        # with the price is largest exactly where it knows least. Live on
+        # 2026-08-28, Elversberg (promoted, zero archive rows) ranked FIRST of
+        # ~300 candidates at +17.3pp, and the panel's only caveat was about
+        # the price band.
+        #
+        # Capped rather than dropped, for the reason `features` flags rather
+        # than drops it: the caller decides and the reason stays visible.
+        return Assessment(
+            Tier.INSUFFICIENT_DATA,
+            edge,
+            f"edge {_pp(edge)} at {price:.2f}, but "
+            + (
+                "a club in this fixture has too little history, so the "
+                "model's non-price features were imputed - it is predicting "
+                "outside the distribution it was trained on"
+                if insufficient_history
+                else "whether this fixture had a form history was not "
+                "recorded, which is not the same as its having had one"
+            ),
         )
 
     if bucket is None or not bucket.trustworthy:
@@ -421,6 +463,7 @@ def picks_from_open(
                         None if market_probability is None else float(market_probability)
                     ),
                     bucket=bucket_for_price(price, bucket_stats),
+                    insufficient_history=row.get("insufficient_history"),
                 ),
                 price=price,
             )
