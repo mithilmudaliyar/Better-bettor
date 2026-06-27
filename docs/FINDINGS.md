@@ -2833,3 +2833,95 @@ project has fixed "a guard described but not invoked" four times; this is the
 next form of it - **a guard invoked, writing to a table, with no reader** - and
 the two defects had been sitting in plain rows for two days.
 
+
+### The board's largest edge was its least informed pick (2026-08-28, sixth pass)
+
+Found by running `dashboard` and reading the top of the list rather than the
+bottom. The single largest claimed edge on the live board, ranked first of
+about 300 candidates:
+
+```
+bundesliga:2026-08-29:elversberg:leverkusen Away (h2h)  1.63  +17.3pp
+    edge +17.3pp at 1.63, but this price band has only 2 settled outcome(s)
+    - no track record to earn a tier from
+```
+
+**Elversberg carry zero rows in the archive.** They are promoted, the
+2026/27 Bundesliga file is still unpublished, and they are the one club this
+file's Known Issues already names. Probed rather than assumed:
+`match_results` holds **0** rows for `Elversberg` and **0** for `SV 07
+Elversberg`, against 714 for Leverkusen and 800 for Ath Bilbao.
+
+So Elo and every form column on that fixture sat at their imputed defaults
+and the only real input the model had was the price.
+
+**`features` sets a flag for exactly this** - `insufficient_history`, True
+when a club has fewer prior results than the form window, with a comment
+saying it is "flagged rather than dropped: the caller decides, and either way
+the reason is visible (Section 2)". `predict` reads it, emits
+
+```
+bundesliga:2026-08-29:elversberg:leverkusen: a team has no form history -
+predicted, but outside the distribution the model was trained on
+```
+
+into the tick log, and **discards it**. It is not stored on the prediction,
+so Section 15's recommendation panel - the one place in this system where a
+guess costs money - could not say it. The panel's only caveat was about the
+**price band**, which is a fact about the price and sent a reader to look in
+the wrong place.
+
+**They do not land at the top at random, and that is the mechanism.** With
+the non-price half of the feature set defaulted, the model's disagreement
+with the price is largest exactly where it knows least. **Third occurrence:**
+
+| fixture | claimed | once the club had a history |
+|---|---|---|
+| Coventry, `epl` h2h Draw | **63.9%** | 26.7% - the market's own number to 3dp |
+| Paderborn, `bundesliga` totals | top-ranked | fell **12.1 points**, out of the visible list |
+| Elversberg, `bundesliga` h2h Away | **+17.3pp**, ranked 1st | still promoted; capped rather than ranked |
+
+**Invisible today and not tomorrow.** Every tier on the board currently reads
+`insufficient-data` because no price band has a track record yet, so nothing
+was being recommended anyway. Once bands fill - projected October, which is
+when Phase A exits into staking - a band with a **perfect** record would lift
+this pick to bettable, because the band is a claim about the price and
+nothing was asking about the fixture. Same shape as Section 12's void state:
+dormant while Phase A stakes nothing, live on the first day it matters.
+
+**Stored, following `market_probability`'s precedent exactly**, and for its
+reason: the panel needs what the model knew at prediction time and it cannot
+be recovered downstream. Recomputing it in `confidence` would need the
+feature row - the same reason `explain` could not live in `dashboard` - and
+would put the accumulation semantics (per league, prior to kickoff) in a
+second place, which is rule 3 waiting to happen.
+
+Three details that are decisions:
+
+- **Nullable, and NULL caps.** Rows predating the column read "not
+  recorded", which is not "had history", so they cap too - the
+  `Breaker.tripped` rule - **with their own sentence**, because the two are
+  different facts. It is transient by construction: `picks_from_open` drops
+  fixtures whose kickoff has passed.
+- **`assess` takes it as a REQUIRED keyword argument.** None caps, so a
+  default would let a caller that forgot the argument silently cap every
+  pick - a panel that recommends nothing, ever, and looks careful doing it.
+  That failure is worse than the one being fixed and has no symptom.
+  Forgetting is now a `TypeError`. It cost 14 existing test call sites,
+  which is the point: they were asserting a fixture property they never
+  stated.
+- **The two caps do not borrow each other's reasons**, with a test. Merging
+  them would send a reader to the price band for a problem that is in the
+  fixture.
+
+**And one thing checked and found correct, recorded because it looked like a
+defect.** The same probe showed **four** live event keys for that fixture -
+`elversberg:leverkusen` (21 books), `elversberg:bayerleverkusen` (20),
+`sv07elversberg:leverkusen` (1), `sv07elversberg:bayerleverkusen` (1) -
+which reads as Leverkusen splitting as well, a club the archive *does*
+carry. Filtered to the most recent tick, only the first and third were
+written: the `bayerleverkusen` keys are residue an alias already merged.
+`reconcile`'s "2 fixtures, 2 book prices lost per tick" is exact. **Counting
+keys without asking whether they are still being written to is the residue
+mistake this file records three times**, and it caught the reader this time
+rather than the report.

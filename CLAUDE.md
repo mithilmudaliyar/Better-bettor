@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-**Phases 0-10 complete. 869 tests, 83% coverage, lint clean (2026-08-28).**
+**Phases 0-10 complete. 877 tests, 83% coverage, lint clean (2026-08-28).**
 The Phase A observation loop is **RUNNING** since 2026-08-25 — nine leagues,
 h2h + totals, every **28 hours**, autopilot ON, supervised by a Startup-folder
 shim that launches `run-service.cmd`.
@@ -23,6 +23,16 @@ public-data signal candidates are screened and all six are negative. The
 Section 19 gate refuses all eighteen markets and is right to.
 
 **The next real event is Phase A's first exit, projected early October 2026.**
+
+**Sixth pass, 2026-08-28: the board's largest edge was its least informed
+pick.** `features` flags a fixture whose clubs have too little history for the
+non-price features, `predict` reported it as a tick-log note and discarded it,
+and Section 15's recommendation panel ranked Elversberg - promoted, **zero**
+archive rows, every feature imputed - **first of ~300 candidates at +17.3pp**,
+caveated only about the price band. Stored on `predictions` now and capped by
+`confidence.assess`. It changes nothing today because no band has a track
+record yet; it fires the month Phase A exits into staking. Write-up in
+`docs/FINDINGS.md`.
 
 ### Where the evidence lives
 
