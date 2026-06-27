@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**863 tests passing, 83% coverage, lint clean** (2026-08-28, fourth pass). Delivery item 10 (Telegram) is
+**869 tests passing, 83% coverage, lint clean** (2026-08-28, fifth pass). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -3942,6 +3942,66 @@ team-strength rating cannot help, because any such rating will correlate with
 the price the way Elo does.** Six public-data candidates have now failed; this
 explains why the first of them was never going to succeed, and rules out the
 obvious next one before it is built.
+
+### Reading the suspect log, which nobody had (2026-08-28, fifth pass)
+
+**Section 4's outlier gate has logged 102 genuine entries since its own `point`
+fix and not one had been read.** CLAUDE.md records the fix and the 42 phantoms
+it removed, and stops there. Reading the 102 found two defects, one of them in
+the model's most important feature.
+
+**1. Three prices that are not a book became confident probabilities.**
+`remove_vig` normalises whatever it is handed to sum to one, and
+`_fair_probabilities` had no bound on what it would hand over - so a set of
+prices implying **265%** de-vigged into a clean-looking opinion and was
+averaged into `consensus_prob_*` at the same weight as a real book.
+
+The tell in the log was two exchanges moving one selection in **opposite
+directions** on one fixture at one instant. Per book on that tick:
+
+| book | overround | implausible |
+|---|---|---|
+| every traditional bookmaker | 1.05 - 1.135 | **0** |
+| `betfair_ex_uk` | 1.320, 1.475, 1.708, 1.794, 2.105, **2.655** | 6 |
+| `smarkets` | 1.160, 1.168 | 2 (a thin EFL market, plausible) |
+
+An exchange quotes best-available, so an unmatched selection sits at the far
+end of the ladder and the three "prices" stop being one market.
+
+**The bound is 1.30 because the archive decides it.** Of **463,051** complete
+h2h books it excludes **seven** (4 williamhill, 1 each bwin/vcbet/interwetten -
+anomalies in their own right), and the benchmark book's own maximum is
+**1.113**, so `market_prob_*` - the yardstick every published number here is
+measured against - cannot be affected at all. A bound at 1.15 would have taken
+442, some of them real 2000s margins on lower-league fixtures.
+
+Verified both ways: `backtest epl` is unchanged to the digit (5,205 bets, ROI
+-2.28%), and on the live board `books_priced` is now exactly one below the
+board count on the six affected fixtures. **Dropped, not repaired** - a book we
+cannot read is one we have not observed.
+
+The effect on today's numbers is small: median **0.79pp** of consensus shift on
+**8%** of fixtures, diluted across 18-20 other books. It stops being small the
+moment a stake is sized from it.
+
+**2. And the gate's own threshold was mis-scaled for the market it graded.**
+40% of a 1.09 favourite is an enormous move; 40% of a 167.0 correct-score line
+is a Tuesday. The same 102 entries in probability points:
+
+| | flags | min | median | max |
+|---|---|---|---|---|
+| h2h and h2h_lay | 52 | **8.43pp** | 32.41pp | 64.35pp |
+| micro-markets | 50 | **0.47pp** | 2.90pp | 33.78pp |
+
+A **5pp** floor keeps **52 of 52** flags on markets this system models - with
+margin below the smallest - and drops **39 of 50** long-odds flags no human
+would act on. Both bars are required rather than either, so a huge relative
+move at long odds still flags when it is also a real probability move.
+
+**The rule this pass produced:** a log nobody reads is a guard nobody has. This
+project has fixed "a guard described but not invoked" four times; this is the
+next form of it - **a guard invoked, writing to a table, with no reader** - and
+the two defects had been sitting in plain rows for two days.
 
 ### Three standing decisions, taken by the user 2026-08-28
 
