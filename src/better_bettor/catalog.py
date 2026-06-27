@@ -58,8 +58,19 @@ from better_bettor.canonical import MARKET_ALIASES
 from better_bettor.features import MARKETS
 from better_bettor.predict import MIN_BOOKS_FOR_CONSENSUS
 from better_bettor.registry import load_registry
+from better_bettor.service import CONFIGURED_INTERVAL_SECONDS
 
-DEFAULT_WINDOW_HOURS = 6
+# One cadence, not a fixed six hours. The loop ticks every 28, so a 6-hour
+# window is empty for 79% of every cycle and `catalog <league>` reported "no
+# quote seen in the last 6h" to anyone who ran it between ticks - which is the
+# same defect `predict`'s quote-age bound had, in the reader built to diagnose
+# it. This one at least says it cannot tell a silent loop from an empty board,
+# which is why it read as a limitation rather than as a bug.
+#
+# `--hours` still overrides for a deliberately narrower or wider look. The
+# number does not live in a human's memory: that is the deferral `--interval`
+# already was, and the run where it is forgotten is the run that lies.
+DEFAULT_WINDOW_HOURS = round(CONFIGURED_INTERVAL_SECONDS / 3600)
 
 
 class Support(Enum):

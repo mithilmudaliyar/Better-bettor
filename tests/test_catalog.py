@@ -6,7 +6,7 @@ tested: quoted is not modellable, untranslated is not history-less, and an empty
 archive is not proof of anything at all.
 """
 
-from better_bettor import catalog
+from better_bettor import catalog, service
 from better_bettor.catalog import Support, archive_only, classify, render
 
 # Real keys, so a rename in canonical.py or features.py surfaces here as a
@@ -260,3 +260,21 @@ def test_a_state_whose_keys_are_already_one_per_market_gains_no_parenthesis():
 
     assert "1  modelled\n" in out
     assert "distinct market(s)" not in out
+
+
+def test_the_window_covers_a_whole_cadence_rather_than_a_fixed_six_hours():
+    """Otherwise the report is empty for most of every cycle.
+
+    The loop ticks every 28 hours, so a 6-hour window found nothing 79% of the
+    time and `catalog <league>` answered "No quote seen in the last 6h" to
+    anyone who ran it between ticks. It says outright that it cannot tell a
+    silent loop from an empty board, which is why that read as a limitation
+    rather than as the same defect `predict`'s quote-age bound had - in the
+    reader built to diagnose exactly that class of thing.
+
+    Pinned against the cadence rather than restated, so raising the interval
+    without raising this fails here instead of on a board a human is reading.
+    """
+    assert catalog.DEFAULT_WINDOW_HOURS == round(
+        service.CONFIGURED_INTERVAL_SECONDS / 3600
+    )
