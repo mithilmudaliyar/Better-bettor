@@ -19,6 +19,7 @@ from typing import Any
 
 from better_bettor.canonical import canonical_status
 from better_bettor.models import Event, OddsQuote
+from better_bettor.odds import probability_points
 
 
 class Reason(StrEnum):
@@ -67,6 +68,33 @@ DEFAULT_MAX_STALENESS = timedelta(minutes=10)
 # comparable past updates have. 40% is a deliberately loose starting bound —
 # real markets move hard on real news — tuned once there is history.
 DEFAULT_MAX_PRICE_SHIFT = 0.40
+
+# ...and the same move expressed as the thing a price actually means. Both
+# bars must be cleared, because a proportional bound alone is mis-scaled for
+# the market it is applied to: 40% of a 1.09 favourite is an enormous move and
+# 40% of a 167.0 correct-score line is a Tuesday.
+#
+# Measured over the 102 genuine entries this gate has logged since its own
+# `point` fix, re-expressed in probability points:
+#
+#   h2h and h2h_lay   52 flags, min  8.43pp, median 32.41pp
+#   micro-markets     50 flags, min  0.47pp, median  2.90pp, max 33.78pp
+#
+#   bar   headline kept   micro kept
+#   2pp      52/52          36/50
+#   5pp      52/52          11/50
+#   8pp      52/52           8/50
+#
+# 5pp keeps EVERY flag on a market this system models, with margin under the
+# smallest of them, and drops 39 of 50 long-odds flags that no human would
+# act on. The gate exists to be read, and a log whose every line is familiar
+# is one nobody reads - the same argument that took `reconcile` from 209 lines
+# to the two that were actionable.
+#
+# The proportional bar is kept rather than replaced: a huge relative move at
+# long odds is still worth flagging when it is also a real probability move,
+# and requiring both is what leaves that case in.
+DEFAULT_MIN_PROBABILITY_SHIFT = 0.05
 
 
 def validate_quotes(
@@ -188,26 +216,39 @@ def check_price_shift(
     current: float,
     *,
     max_shift: float = DEFAULT_MAX_PRICE_SHIFT,
+    min_probability_shift: float = DEFAULT_MIN_PROBABILITY_SHIFT,
 ) -> ValidationIssue | None:
     """Section 4 outlier gate, applied at ingestion rather than at retrain.
 
-    Returns an issue when a price moves more than `max_shift` proportionally.
-    The update is *held for review*, not discarded — a big genuine move is
-    exactly what a real injury does, so this flags rather than filters.
+    Returns an issue when a price moves more than `max_shift` proportionally
+    AND by more than `min_probability_shift` in implied probability. The update
+    is *held for review*, not discarded — a big genuine move is exactly what a
+    real injury does, so this flags rather than filters.
+
+    Two bars because one is mis-scaled on its own: see
+    `DEFAULT_MIN_PROBABILITY_SHIFT` for the measurement.
     """
     if previous <= 0:
         raise ValueError(f"previous price must be positive, got {previous!r}")
     shift = abs(current - previous) / previous
-    if shift <= max_shift:
+    probability_shift = abs(1.0 / current - 1.0 / previous)
+    if shift <= max_shift or probability_shift <= min_probability_shift:
         return None
     return ValidationIssue(
         reason=Reason.OUTLIER_SHIFT,
         provider="",
         detail=(
-            f"price moved {shift:.0%} ({previous:g} -> {current:g}), beyond the "
-            f"{max_shift:.0%} review threshold"
+            f"price moved {shift:.0%} ({previous:g} -> {current:g}), "
+            f"{probability_points(probability_shift)} of implied probability, "
+            f"beyond the {max_shift:.0%} / "
+            f"{probability_points(min_probability_shift)} review thresholds"
         ),
-        observed={"previous": previous, "current": current, "shift": shift},
+        observed={
+            "previous": previous,
+            "current": current,
+            "shift": shift,
+            "probability_shift": probability_shift,
+        },
     )
 
 

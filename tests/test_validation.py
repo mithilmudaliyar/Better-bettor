@@ -121,3 +121,29 @@ def test_scrape_failure_must_be_constructed_deliberately():
     issue = scrape_failure("official_club_site", "captcha page returned")
     assert issue.reason is Reason.SCRAPE_FAILURE
     assert issue.provider == "official_club_site"
+
+
+def test_a_huge_relative_move_at_long_odds_is_not_an_outlier():
+    """A proportional bar alone is mis-scaled for the market it is applied to.
+
+    40% of a 1.09 favourite is an enormous move; 40% of a 167.0 correct-score
+    line is a Tuesday. Measured over the 102 genuine entries this gate has
+    logged since its own `point` fix: every one of the 52 on h2h/h2h_lay is at
+    least 8.43 probability points, while the 50 on micro-markets have a median
+    of 2.90pp and a minimum of 0.47pp. So the log a human is meant to read was
+    half filled with long-odds noise.
+    """
+    # cloudbet, correct score 3:4 - a 53% price move worth 0.67pp.
+    assert check_price_shift(167.0, 79.0) is None
+
+    # betfair, h2h Torino - a 70% price move worth 64.35pp.
+    issue = check_price_shift(3.65, 1.09)
+    assert issue is not None
+    assert issue.reason is Reason.OUTLIER_SHIFT
+    assert "+64.3pp of implied probability" in issue.detail
+
+
+def test_a_small_relative_move_is_still_not_an_outlier_however_short_the_price():
+    """Both bars, not either. A 2% move on a 1.02 shot is 1.9pp of probability
+    and clears the new floor, but it is not the anomaly this gate looks for."""
+    assert check_price_shift(1.02, 1.00001) is None
