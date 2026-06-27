@@ -508,3 +508,39 @@ def test_a_report_with_nothing_stranded_does_not_warn_about_it():
     text = render("la_liga", [clean], [])
     assert "--quarantine archives" in text
     assert "KEPT, not deleted" not in text
+
+
+def test_an_event_under_an_unknown_league_is_reported_somewhere():
+    """`find_superseded` claims to catch these and structurally cannot.
+
+    Its docstring: "rows whose league_key is not the canonical one are caught
+    too: they cannot even be looked up in the registry, which is itself the
+    finding". Its query is `WHERE e.league_key = %s OR e.event_key LIKE
+    '%<league>%'`, and an event under a league the registry does not know
+    matches neither - on any invocation, for any league.
+
+    Measured 2026-08-28: nine EPL fixtures sit under
+    `soccer-england-premier-league` (cloudbet's competition key, used as a
+    league key by an early run) with 6,457 quotes between them, and `reconcile`
+    on all nine leagues reported none of them. `soccer-england-premier-league`
+    does not contain the substring `epl`.
+    """
+    stranded = Superseded(
+        event_key="soccer-england-premier-league:2026-08-22:hullcity:manutd",
+        rebuilt_key="<unknown league>",
+        home_team="Hull City",
+        away_team="Manchester United",
+        commence_time=NOW,
+        quotes=201,
+        last_quote=NOW,
+        reason="league 'soccer-england-premier-league' is not in the registry",
+    )
+
+    out = render("epl", [], [], unregistered=[stranded])
+
+    assert "1 event(s) under a league the registry does not know" in out
+    assert "201 quotes" in out
+    assert "every stored epl event rebuilds to its own key" in out, (
+        "the per-league verdict must say which league, or it reads as "
+        "contradicting the block above it"
+    )

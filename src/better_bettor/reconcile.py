@@ -697,6 +697,62 @@ def _in_latest_tick(last_quote, latest_tick, *, window_minutes: int = 60) -> boo
     return (latest_tick - last_quote).total_seconds() <= window_minutes * 60
 
 
+def find_unregistered(conn, registry=None) -> list[Superseded]:
+    """Events whose league_key is in no registry entry at all.
+
+    `find_superseded`'s docstring claims these are caught - "rows whose
+    league_key is not the canonical one are caught too: they cannot even be
+    looked up in the registry, which is itself the finding" - and its query is
+    `WHERE e.league_key = %s OR e.event_key LIKE '%%<league>%%'`. An event
+    stored under a league the registry does not know matches neither, on any
+    invocation, so the branch that would report it is unreachable.
+
+    Measured 2026-08-28: nine EPL fixtures are stored under
+    `soccer-england-premier-league` - cloudbet's competition key used as a
+    league key by an early run - and `reconcile` on all nine leagues reports
+    none of them. `soccer-england-premier-league` does not contain `epl`.
+
+    A whole-database sweep, like `find_synthetic`, because that is what the
+    question is: an event belonging to no league cannot be found by asking
+    about a league. Reported, never deleted - the standing decision on residue
+    is the user's, and this only makes what is being decided about visible.
+    """
+    registry = registry or load_registry()
+    known = set(registry.leagues)
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT e.event_key, e.league_key, e.home_team, e.away_team,
+                   e.commence_time, count(q.*), max(q.observed_at),
+                   (SELECT count(*) FROM predictions p
+                     WHERE p.event_key = e.event_key)
+            FROM events e
+            LEFT JOIN odds_quotes q ON q.event_key = e.event_key
+            WHERE NOT (e.league_key = ANY(%s))
+              AND e.event_key NOT LIKE 'ek-%%'
+            GROUP BY e.event_key, e.league_key, e.home_team, e.away_team,
+                     e.commence_time
+            ORDER BY e.commence_time
+            """,
+            (sorted(known),),
+        )
+        rows = cur.fetchall()
+    return [
+        Superseded(
+            event_key=key,
+            rebuilt_key="<unknown league>",
+            home_team=home,
+            away_team=away,
+            commence_time=commence,
+            quotes=quotes,
+            last_quote=last,
+            reason=f"league {league!r} is not in the registry",
+            predictions=predictions,
+        )
+        for key, league, home, away, commence, quotes, last, predictions in rows
+    ]
+
+
 def find_synthetic(conn) -> list[Superseded]:
     """Rows written by benchmarks and by tests before they were isolated.
 
@@ -964,6 +1020,7 @@ def render(
     unresolved: list[UnresolvedTeam] | None = None,
     unrecoverable: int | None = None,
     forked: list[ForkedName] | None = None,
+    unregistered: list[Superseded] | None = None,
     registry=None,
 ) -> str:
     lines = [f"Registry reconciliation - {league_key}", ""]
@@ -1145,6 +1202,29 @@ def render(
             lines.append(f"    ... and {len(synthetic) - 8} more")
         lines.append("")
 
+    if unregistered:
+        # Not per league, because the question is not about a league: these
+        # belong to none, so no invocation of `find_superseded` can reach them.
+        # It claims otherwise in its own docstring, which is why they were
+        # invisible on all nine leagues for six days.
+        total = sum(row.quotes for row in unregistered)
+        lines += [
+            (
+                f"  {len(unregistered)} event(s) under a league the registry "
+                f"does not know, {total} quote(s) total. They can never be "
+                "predicted on"
+            ),
+            "  or settled, and no per-league report can see them:",
+            "",
+        ]
+        lines += [
+            f"    {row.event_key}  ({row.quotes} quotes, {row.reason})"
+            for row in unregistered[:5]
+        ]
+        if len(unregistered) > 5:
+            lines.append(f"    ... and {len(unregistered) - 5} more")
+        lines.append("")
+
     if unresolved:
         confident = [team for team in unresolved if team.confident]
         # Three groups, not two. `confident` is False both for a suffix match
@@ -1205,7 +1285,14 @@ def render(
             lines.append("")
 
     if not superseded and not synthetic:
-        lines.append("  every stored event rebuilds to its own key. Nothing to reconcile.")
+        # "for this league", because it is. Bare, it sat directly beneath a
+        # block reporting nine events that can never be predicted on and read
+        # as contradicting it - they are not superseded, they belong to no
+        # league at all, which is a different fact and a different sweep.
+        lines.append(
+            f"  every stored {league_key} event rebuilds to its own key. "
+            "Nothing to reconcile."
+        )
     else:
         lines.append("  --quarantine archives all of the above to JSON, then deletes it.")
         stranded = sum(row.predictions for row in superseded)
@@ -1262,6 +1349,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.league, superseded, synthetic, splits, suggestions, unresolved,
                 unrecoverable=unrecoverable_observations(conn, superseded),
                 forked=find_forked_names(conn, args.league),
+                unregistered=find_unregistered(conn),
             )
         )
 
