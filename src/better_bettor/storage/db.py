@@ -242,6 +242,30 @@ def consecutive_price_changes(
         ]
 
 
+def last_reported_revision(conn: psycopg.Connection, provider: str) -> str | None:
+    """The code revision the running loop last stamped on a heartbeat.
+
+    None when no heartbeat carries one, which is the honest answer in the two
+    cases that produce it: a loop started before this was written, and a loop
+    that is not running at all. Neither is "up to date".
+
+    Scanned over the recent rows rather than the newest one, because on a tick
+    the newest service row is the tick itself and only the heartbeat carries
+    the stamp.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT detail FROM ingestion_runs "
+            "WHERE provider = %s AND detail LIKE 'rev %%' "
+            "ORDER BY finished_at DESC NULLS LAST LIMIT 1",
+            (provider,),
+        )
+        row = cur.fetchone()
+    if row is None or not row[0]:
+        return None
+    return row[0].split(" ", 1)[1].split(" |", 1)[0].strip() or None
+
+
 def pending_validation_issues(
     conn: psycopg.Connection, *, limit: int = 5
 ) -> tuple[list[tuple[str, int, datetime]], list[tuple[datetime, str, str, str]]]:

@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import signal
+import subprocess
 import sys
 import time
 import traceback
@@ -203,6 +204,11 @@ class ServiceHealth:
     #: The cadence these bounds were graded against. Carried so the panel can
     #: state it - see `render`.
     interval: timedelta = timedelta(seconds=DEFAULT_INTERVAL_SECONDS)
+    #: The revision the RUNNING loop last said it was on, and the one this
+    #: checkout is on. A long-lived process loads its code once - see
+    #: `_revision`.
+    running_revision: str | None = None
+    checkout_revision: str | None = None
 
     @property
     def is_healthy(self) -> bool:
@@ -210,6 +216,30 @@ class ServiceHealth:
         is not a fault, and reporting it as one trains the reader to ignore the
         indicator."""
         return self.state in (Health.RUNNING, Health.PAUSED)
+
+
+REVISION_PREFIX = "rev "
+
+
+def _revision() -> str | None:
+    """The revision this checkout is on, or None if that cannot be established.
+
+    None rather than a guess: an unknown revision and a matching one are
+    different facts, and printing the second for the first is what this whole
+    line exists to stop.
+    """
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=Path(__file__).resolve().parents[2],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() or None
 
 
 def health(
@@ -223,6 +253,8 @@ def health(
     now: datetime,
     interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
     heartbeat_seconds: int = HEARTBEAT_SECONDS,
+    running_revision: str | None = None,
+    checkout_revision: str | None = None,
 ) -> ServiceHealth:
     """Classify the two clocks against the toggle.
 
@@ -267,6 +299,8 @@ def health(
         silent_after=silent_after,
         stale_after=stale_after,
         interval=timedelta(seconds=interval_seconds),
+        running_revision=running_revision,
+        checkout_revision=checkout_revision,
     )
 
 
@@ -288,6 +322,8 @@ def health_from_db(
         last_tick_at=latest[0] if latest else None,
         last_tick_outcome=latest[1] if latest else None,
         last_success_at=db.last_successful_tick(conn, SERVICE_PROVIDER),
+        running_revision=db.last_reported_revision(conn, SERVICE_PROVIDER),
+        checkout_revision=_revision(),
         now=now or datetime.now(UTC),
         interval_seconds=interval_seconds,
         heartbeat_seconds=heartbeat_seconds,
@@ -742,6 +778,10 @@ def serve(
     from better_bettor.storage import db
 
     registry = registry or load_registry()
+    # Read once, at startup, because that is the moment it becomes true: this
+    # process will run this code until it is restarted.
+    revision = _revision() or "unknown"
+    print(f"loop starting on {REVISION_PREFIX}{revision}", flush=True)
     print(coverage_report(registry, league_keys), flush=True)
     stopper = _Stopper()
     while True:
@@ -762,7 +802,15 @@ def serve(
                         provider=SERVICE_PROVIDER,
                         outcome="skipped",
                         trigger_reason="scheduled",
-                        detail=f"within cadence, next tick due in {due_in / 3600:.1f} h",
+                        # The heartbeat is the only row a LONG-LIVED process
+                        # writes often, which makes it the only place that can
+                        # say which code that process is running. A Python
+                        # process loads its modules once: every fix committed
+                        # after it started is not in it, and nothing said so.
+                        detail=(
+                            f"{REVISION_PREFIX}{revision} | "
+                            f"within cadence, next tick due in {due_in / 3600:.1f} h"
+                        ),
                     )
                 results = [] if due_in > 0 else tick(conn, registry, league_keys)
         except Exception as exc:  # noqa: BLE001 - any failure to reach the DB
@@ -844,6 +892,32 @@ ADVICE = {
 }
 
 
+def _revision_line(h: ServiceHealth) -> str:
+    """What the loop is running, against what this checkout holds.
+
+    A long-lived process loads its modules once. Every fix committed after it
+    started is in the repository and not in the loop, and the difference is
+    invisible from every other line on this panel: the state still reads
+    RUNNING, the ticks still land, and they land through last week's bug. This
+    project has 129 commits of fixes waiting on a remote and no way, until
+    this line, to ask which of them the running loop actually has.
+
+    Unknown is printed as unknown. A revision the loop never stamped is not
+    evidence that it matches.
+    """
+    running, checkout = h.running_revision, h.checkout_revision
+    if running is None:
+        return (
+            "the running loop has not said which revision it is on"
+            + (f" (this checkout is {checkout})" if checkout else "")
+        )
+    if checkout is None:
+        return f"loop on {running}; this checkout's revision could not be read"
+    if running == checkout:
+        return f"{running}, matching this checkout"
+    return f"loop on {running}, checkout on {checkout} - RESTART to pick up the difference"
+
+
 def render(h: ServiceHealth, *, now: datetime | None = None) -> str:
     now = now or datetime.now(UTC)
     toggle = "ON" if h.enabled else "OFF"
@@ -882,6 +956,7 @@ def render(h: ServiceHealth, *, now: datetime | None = None) -> str:
             f"  stale after      {h.stale_after.total_seconds() / 3600:.1f} h"
             "  (speaking, nothing landing -> FAILING)"
         ),
+        f"  code             {_revision_line(h)}",
         "",
         f"  {ADVICE[h.state]}",
     ]

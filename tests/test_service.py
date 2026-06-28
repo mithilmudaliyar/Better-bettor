@@ -649,6 +649,7 @@ def test_status_staleness_follows_the_interval_it_is_told(capsys, monkeypatch):
     monkeypatch.setattr(service_db, "autopilot_state", lambda conn: (True, worked, "x"))
     monkeypatch.setattr(service_db, "last_tick", lambda conn, p: (beat, "skipped"))
     monkeypatch.setattr(service_db, "last_successful_tick", lambda conn, p: worked)
+    monkeypatch.setattr(service_db, "last_reported_revision", lambda conn, p: None)
 
     # Five hours without work is healthy for the loop that is actually
     # configured, and this is the whole point of the constant: the bare
@@ -697,6 +698,7 @@ def test_the_watchdog_readout_exits_non_zero_when_it_says_unhealthy(
 
     monkeypatch.setattr(service_db, "connect", lambda: _Conn())
     monkeypatch.setattr(service_db, "last_successful_tick", lambda conn, p: None)
+    monkeypatch.setattr(service_db, "last_reported_revision", lambda conn, p: None)
     monkeypatch.setattr(service_db, "last_tick", lambda conn, p: (None, None))
 
     # Deliberately paused is healthy and must stay exit 0, or the first false
@@ -936,3 +938,54 @@ def test_the_panel_states_the_cadence_it_graded_against():
 
     assert "cadence          28.0 h between ticks" in text
     assert "at 14h" in text, "the reason stays verbatim - it is the audit trail"
+
+
+def _panel(**revisions) -> str:
+    return service.render(
+        service.health(
+            enabled=True,
+            toggle_set_at=NOW - timedelta(hours=68),
+            toggle_reason="start the nine-league loop",
+            last_tick_at=NOW - timedelta(minutes=25),
+            last_tick_outcome="skipped",
+            last_success_at=NOW - timedelta(hours=26),
+            now=NOW,
+            interval_seconds=service.CONFIGURED_INTERVAL_SECONDS,
+            **revisions,
+        ),
+        now=NOW,
+    )
+
+
+def test_a_loop_running_last_weeks_code_still_reads_RUNNING_everywhere_else():
+    """The state, both clocks and the cadence are all correct and all silent.
+
+    A Python process loads its modules once. Every fix committed after it
+    started is in the repository and not in the loop, and the ticks keep
+    landing through the old bug. Nothing else on this panel can tell.
+    """
+    text = _panel(running_revision="be71062", checkout_revision="0817ddd")
+    assert "state            RUNNING" in text
+    assert "RESTART" in text
+    assert "be71062" in text and "0817ddd" in text
+
+
+def test_a_matching_revision_says_so_rather_than_saying_nothing():
+    assert "0817ddd, matching this checkout" in _panel(
+        running_revision="0817ddd", checkout_revision="0817ddd"
+    )
+
+
+def test_a_loop_that_never_stamped_one_is_not_reported_as_up_to_date():
+    """None is not "matching". A loop started before the stamp existed, and a
+    loop that is not running at all, both produce None - and neither is
+    evidence that the running code is current."""
+    text = _panel(running_revision=None, checkout_revision="0817ddd")
+    assert "has not said which revision" in text
+    assert "matching" not in text
+
+
+def test_an_unreadable_checkout_is_not_a_mismatch_either():
+    text = _panel(running_revision="0817ddd", checkout_revision=None)
+    assert "could not be read" in text
+    assert "RESTART" not in text
