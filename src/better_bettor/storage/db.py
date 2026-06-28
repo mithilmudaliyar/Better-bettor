@@ -189,6 +189,9 @@ def consecutive_price_changes(
     `point` is returned as well as partitioned on. The caller needs it to ask
     whether the selection belongs to a market this pipeline models at all -
     and the line is half of that question, exactly as it is here.
+
+    Restricted to fixtures that have not kicked off, for the same reason: an
+    in-play price is not an anomaly, and nothing downstream reads one.
     """
     with conn.cursor() as cur:
         cur.execute(
@@ -213,6 +216,15 @@ def consecutive_price_changes(
                 FROM odds_quotes q
                 JOIN events e ON e.event_key = q.event_key
                 WHERE q.provider = %s AND e.league_key = %s
+                  -- Pre-match only. In play a book collapses a price to 1.01
+                  -- or blows it out to 180 because the match is happening,
+                  -- which is the market working rather than an anomaly to
+                  -- review - and 71 of the 94 flags this gate produced on
+                  -- modelled markets over one week were exactly that, on
+                  -- fixtures that had already kicked off. `predict` reads a
+                  -- 72h FUTURE window, so those quotes are never consumed by
+                  -- anything either.
+                  AND e.commence_time > now()
             )
             SELECT curr.event_key, curr.market_key, curr.outcome_name,
                    curr.bookmaker_key, curr.point,

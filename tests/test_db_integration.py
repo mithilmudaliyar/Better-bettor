@@ -1106,3 +1106,28 @@ def test_the_out_of_distribution_flag_survives_the_round_trip(conn, run_id):
     # NULL stays NULL. It is "not recorded", never "had history", and
     # `confidence.assess` caps on it for the reason `Breaker.tripped` does.
     assert flags[f"ek-{run_id}-old"] is None
+
+
+def test_an_in_play_price_is_not_an_anomaly_to_review(conn, run_id):
+    """1.01 on a team two goals up is the market working, not a defect.
+
+    Measured over one week of stored quotes: 71 of the 94 flags this gate
+    produced on modelled markets were on fixtures that had already kicked off
+    - a price collapsing to 1.01 or blowing out to 180 because the match was
+    happening. `predict` reads a 72h FUTURE window, so nothing downstream
+    consumes those quotes either, which is the same test the market and the
+    book filters apply.
+    """
+    db.upsert_events(
+        conn, [make_event(run_id, commence_time=NOW - timedelta(hours=1))]
+    )
+    db.insert_quotes(
+        conn,
+        [
+            make_quote(run_id, decimal_odds=2.10, observed_at=NOW - timedelta(minutes=30)),
+            make_quote(run_id, decimal_odds=1.01, observed_at=NOW - timedelta(minutes=1)),
+        ],
+    )
+    conn.commit()
+
+    assert _changes_for(conn, run_id) == []

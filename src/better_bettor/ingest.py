@@ -194,7 +194,13 @@ def ingest(league_key: str, providers: list[str] | None = None) -> int:
                 # 2.5 and which were 4.5. That is the same defect one level
                 # down, and it is why the line is in `detail` below.
                 #
-                # Both clauses are needed. The 5pp bar was calibrated on "52
+                # A third clause is upstream, in the SQL: pre-match only.
+                # 71 of the 94 flags that survived the two below, measured
+                # over a week of stored quotes, were on fixtures that had
+                # already kicked off - an in-play price collapsing to 1.01 is
+                # the match happening, not an anomaly.
+                #
+                # Both clauses here are needed. The 5pp bar was calibrated on "52
                 # of 52 flags on markets this system models" - and h2h_lay is
                 # not a modelled market, so 41 of those 52 were the exchange
                 # lay ladder, where an empty book is not a price that moved.
