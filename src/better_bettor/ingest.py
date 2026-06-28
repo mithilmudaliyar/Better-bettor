@@ -13,12 +13,16 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from collections import defaultdict
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
 
+from better_bettor.canonical import is_modelled_selection
+from better_bettor.features import MAX_PLAUSIBLE_OVERROUND
+from better_bettor.models import OddsQuote
 from better_bettor.registry import load_registry
 from better_bettor.sources.base import OddsSource, OddsSourcePool, SourceUnavailable
 from better_bettor.sources.cloudbet import CloudbetSource
@@ -53,6 +57,35 @@ def build_source(provider: str) -> OddsSource:
     if provider == "odds_api_io":
         return OddsApiIoSource(key)
     raise SourceUnavailable(f"no connector implemented for provider {provider!r}")
+
+
+def _incoherent_books(quotes: list[OddsQuote]) -> set[tuple[str, str, str]]:
+    """(event, market, book) triples whose own prices are not one market.
+
+    The same rule `features._fair_probabilities` applies before de-vigging, at
+    the one other place that has to answer "is this a price we can read": an
+    exchange quotes best-available, so an unmatched selection sits at the far
+    end of the ladder and the numbers stop being a book. Section 4's outlier
+    gate was comparing those against their own previous ladder top and
+    reporting 318% "price moves".
+
+    Only meaningful once the caller has narrowed to modelled markets, where
+    the outcome count is known - a 20-outcome correct-score market overrounds
+    far past this bound legitimately.
+
+    An incomplete book sums LOW and is kept, which is the safe direction: this
+    excludes prices we cannot read, and must not exclude ones we simply have
+    not seen all of.
+    """
+    prices: dict[tuple[str, str, str, float | None], list[float]] = defaultdict(list)
+    for quote in quotes:
+        key = (quote.event_key, quote.market_key, quote.bookmaker_key, quote.point)
+        prices[key].append(quote.decimal_odds)
+    return {
+        key[:3]
+        for key, book in prices.items()
+        if sum(1.0 / price for price in book) > MAX_PLAUSIBLE_OVERROUND
+    }
 
 
 def ingest(league_key: str, providers: list[str] | None = None) -> int:
@@ -138,11 +171,39 @@ def ingest(league_key: str, providers: list[str] | None = None) -> int:
             # filters - a big genuine move is exactly what a real injury does,
             # and the quote is already stored by the time this runs.
             shifts = []
-            for event_key, market, outcome, book, previous, current in (
+            incoherent = _incoherent_books(qt.accepted)
+            for event_key, market, outcome, book, point, previous, current in (
                 db.consecutive_price_changes(
                     conn, source.provider, league_key, since=started
                 )
             ):
+                # Scoped to what this pipeline actually consumes, because of
+                # the 204 rows the gate logged in its whole life, at most 7
+                # are on a modelled market from a book whose prices are
+                # readable. 94 are the two exchanges (43 betfair h2h, 41
+                # betfair h2h_lay, 10 smarkets), whose h2h prices
+                # `_fair_probabilities` already refuses; 103 are cloudbet
+                # micro-markets with no MarketDefinition - goalscorer,
+                # correct score, team totals, corner and booking lines. A log
+                # whose every line is familiar is a log nobody reads, and
+                # this one grew by ~100 rows a tick.
+                #
+                # "At most 7" and not "7": the remainder are cloudbet
+                # `soccer.total_goals`, and the log records the market but
+                # not the LINE, so it cannot say which of them were Over/Under
+                # 2.5 and which were 4.5. That is the same defect one level
+                # down, and it is why the line is in `detail` below.
+                #
+                # Both clauses are needed. The 5pp bar was calibrated on "52
+                # of 52 flags on markets this system models" - and h2h_lay is
+                # not a modelled market, so 41 of those 52 were the exchange
+                # lay ladder, where an empty book is not a price that moved.
+                # Dropping only the micro-markets would leave exactly the
+                # rows the calibration got wrong, looking cleaned.
+                if not is_modelled_selection(market, point):
+                    continue
+                if (event_key, market, book) in incoherent:
+                    continue
                 issue = check_price_shift(previous, current)
                 if issue is None:
                     continue
@@ -153,7 +214,15 @@ def ingest(league_key: str, providers: list[str] | None = None) -> int:
                         issue,
                         provider=source.provider,
                         event_key=event_key,
-                        detail=f"{market}/{outcome} at {book}: {issue.detail}",
+                        # The line is part of the selection's identity, and
+                        # a log that omits it cannot answer which market it
+                        # flagged - which is exactly what the 204 rows above
+                        # could not be sorted by.
+                        detail=(
+                            f"{market}/{outcome}"
+                            + ("" if point is None else f"@{point:g}")
+                            + f" at {book}: {issue.detail}"
+                        ),
                     )
                 )
             db.log_validation_issues(

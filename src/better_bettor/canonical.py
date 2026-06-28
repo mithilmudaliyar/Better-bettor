@@ -76,7 +76,7 @@ MARKET_ALIASES = {
     "ML": MATCH_ODDS,                      # odds-api.io
     "totals": TOTALS,                      # The Odds API
     "Totals": TOTALS,                      # odds-api.io
-    # Cloudbet quotes every line from 1.25 up; `_is_modelled` keeps only 2.5,
+    # Cloudbet quotes every line from 1.25 up; `is_modelled_selection` keeps only 2.5,
     # so the other lines are rejected rather than folded into this one.
     "soccer.total_goals/period=ft": TOTALS,  # Cloudbet
 }
@@ -152,7 +152,7 @@ def canonical_selection(
     return (market, word) if word in definition.outcomes else None
 
 
-def _is_modelled(market_key: str, point: float | None) -> bool:
+def is_modelled_selection(market_key: str, point: float | None) -> bool:
     """Whether a quote belongs to a market this pipeline actually models.
 
     The LINE is part of that question, not a detail of it. Over/Under 3.5 is a
@@ -208,7 +208,7 @@ def board_from_rows(
             # is an Asian handicap or a goalscorer line, and Cloudbet ships
             # hundreds per fixture. Counting those made every event report ~400
             # translation failures and buried the one that would matter.
-            if _is_modelled(market_key, point):
+            if is_modelled_selection(market_key, point):
                 unmapped += 1
             continue
         if selection[0] != market:

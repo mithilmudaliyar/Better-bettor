@@ -174,7 +174,7 @@ def insert_quotes(conn: psycopg.Connection, quotes: Iterable[OddsQuote]) -> int:
 
 def consecutive_price_changes(
     conn: psycopg.Connection, provider: str, league_key: str, *, since: datetime
-) -> list[tuple[str, str, str, str, float, float]]:
+) -> list[tuple[str, str, str, str, float | None, float, float]]:
     """Each selection's newest price and the one before it, where they differ.
 
     Feeds Section 4's outlier gate. Returns pairs rather than a verdict on
@@ -185,6 +185,10 @@ def consecutive_price_changes(
     Only selections whose price actually moved are returned, because almost
     none do on a given tick and the caller would otherwise walk thousands of
     unchanged rows to find a handful.
+
+    `point` is returned as well as partitioned on. The caller needs it to ask
+    whether the selection belongs to a market this pipeline models at all -
+    and the line is half of that question, exactly as it is here.
     """
     with conn.cursor() as cur:
         cur.execute(
@@ -211,7 +215,8 @@ def consecutive_price_changes(
                 WHERE q.provider = %s AND e.league_key = %s
             )
             SELECT curr.event_key, curr.market_key, curr.outcome_name,
-                   curr.bookmaker_key, prev.decimal_odds, curr.decimal_odds
+                   curr.bookmaker_key, curr.point,
+                   prev.decimal_odds, curr.decimal_odds
             FROM ranked curr
             JOIN ranked prev
               ON prev.event_key = curr.event_key
@@ -227,8 +232,13 @@ def consecutive_price_changes(
             (provider, league_key, since),
         )
         return [
-            (event, market, outcome, book, float(previous), float(current))
-            for event, market, outcome, book, previous, current in cur.fetchall()
+            (
+                event, market, outcome, book,
+                None if point is None else float(point),
+                float(previous), float(current),
+            )
+            for event, market, outcome, book, point, previous, current
+            in cur.fetchall()
         ]
 
 
