@@ -2925,3 +2925,130 @@ written: the `bayerleverkusen` keys are residue an alias already merged.
 keys without asking whether they are still being written to is the residue
 mistake this file records three times**, and it caught the reader this time
 rather than the report.
+
+### The seventh pass: a log with nothing in it, a loop running last week's code, and one market on a sixth of the evidence (2026-08-28)
+
+Three findings, all from reading output against a fact the codebase already
+held. The first two are fixed in code; the third is the data, and the useful
+part is knowing which.
+
+#### 1. Section 4's outlier log has 204 rows and at most 7 could matter
+
+The gate flags a price that moves more than 40% AND more than 5pp of implied
+probability. It has run since Phase 10 and grew by roughly a hundred rows a
+tick. Sorted by what actually produced them:
+
+| rows | source |
+|---|---|
+| 43 | `betfair_ex_uk` h2h |
+| 41 | `betfair_ex_uk` h2h_lay |
+| 10 | `smarkets` h2h |
+| 103 | cloudbet micro-markets - goalscorer, correct score, team totals, corner and booking lines |
+| **7** | cloudbet `soccer.total_goals`, the only rows that could be actionable |
+
+**The 94 exchange rows are not price moves.** An exchange quotes
+best-available, so a selection nobody is offering sits at the far end of the
+ladder and the three numbers stop being one market. Measured across 218
+betfair h2h events in the working database, the worst overround is **2.8127**
+- every one of Eintracht Frankfurt v Augsburg's three outcomes priced at
+1.06-1.08 - where the worst traditional book on the same board is 1.1413.
+`features._fair_probabilities` already refuses those quotes; the outlier gate
+was comparing them against their own previous ladder top and calling the swing
+a 318% price move.
+
+**The 103 cloudbet rows are markets nothing consumes.** No `MarketDefinition`,
+so no model, no prediction, no settlement.
+
+So the gate is scoped to selections this pipeline actually consumes: a
+modelled market at a book whose own prices sum to a plausible overround. An
+incomplete book sums LOW and is kept, which is the safe direction - this
+excludes prices that cannot be read, and must not exclude ones we simply have
+not seen all of.
+
+**Both clauses are needed, and the reason is in the calibration.**
+`DEFAULT_MIN_PROBABILITY_SHIFT` was chosen because 5pp "keeps EVERY flag on a
+market this system models" - 52 of 52. But 41 of those 52 were `h2h_lay`,
+which is not a modelled market at all. Dropping only the micro-markets would
+have left exactly the rows the calibration got wrong, looking cleaned.
+
+**"At most 7" and not "7", which is the finding inside the finding.** The log
+records the market and not the LINE, so it cannot say which of those seven
+were Over/Under 2.5 and which were 4.5 - joining them back to `odds_quotes`
+returns two candidate lines for every one of them. `consecutive_price_changes`
+has partitioned on `point` since its own fix; the *log* never wrote it down.
+Third time this project has found the same shape: the line is half the
+question, and a reader that omits it cannot answer the question it appears to
+answer.
+
+#### 2. The loop was running code committed before it started, and nothing said so
+
+`service status` read RUNNING, both clocks recent, cadence correct. All true,
+and all blind to this: **a Python process loads its modules once.** Every fix
+committed after it started is in the repository and not in the loop, and the
+ticks keep landing through last week's bug.
+
+Not hypothetical here. The loop has been up since 2026-08-25 and this checkout
+has 129 commits waiting on a remote. The one thing that would have said so -
+the startup banner - goes to `logs\service.log`, which is rule 4: a log nobody
+reads is a guard nobody has.
+
+The heartbeat now carries the revision. It is the only row a long-lived
+process writes often, so it is the only place that can answer the question,
+and the panel prints:
+
+```
+  code             loop on be71062, checkout on 0817ddd - RESTART to pick up the difference
+```
+
+**Unknown stays unknown.** A loop that never stamped a revision - one started
+before this existed, or one not running at all - reads "has not said which
+revision it is on", never "matching". None is not equality, for the same
+reason None is not False everywhere else in this project.
+
+#### 3. Totals is graded on a sixth of the evidence h2h gets
+
+Counted on the live board, books quoting a *complete* market for an upcoming
+fixture:
+
+| market | distinct books | per-fixture average |
+|---|---|---|
+| h2h | 22 | 13.3 (scottish_prem) to 20.4 (efl_champ) |
+| totals @ 2.5 | **6** | **2.3 (bundesliga) to 5.0 (efl_league_two)** |
+
+**Verified in the provider's own raw payload, not inferred.** One stored
+the-odds-api response carries 21 books under `h2h` and **5** under `totals`.
+Cloudbet adds the sixth. This is the provider's coverage, not a normalisation
+bug on our side.
+
+Two consequences, and the second is the one that matters:
+
+- **Bundesliga totals sits on the floor.** `predict` refuses a fixture priced
+  by fewer than three books, and bundesliga averages 2.3 the-odds-api books
+  plus cloudbet. The tick of 2026-08-28 07:33 logged it as *5 refusals in one
+  market*: `predict[totals]: 10 outcomes logged; 6 note(s): 5x only N book(s)
+  price the full market` - against 27 outcomes for the same league's h2h.
+- **Phase A's 200-outcome bar arrives on totals weeks after h2h.** A round of
+  a 20-team league is 10 fixtures, so h2h accumulates 30 distinct outcomes a
+  week and totals 20 - before the refusals. Both markets entered Phase A
+  together and they will not leave together, and "Phase A exits early October"
+  is a statement about h2h.
+
+There is nothing to fix in code. It is recorded so the totals numbers are read
+as a thinner consensus rather than as a weaker model, which is the same
+distinction the priced/blind fold split had to make about La Liga.
+
+#### And one stale claim corrected
+
+CLAUDE.md's open-issues section said the 6 duplicate Phase A rows "inflate the
+Phase A resolved count by 6 of 200". **They do not.** `status.summarize` counts
+`first_observation_per_outcome`, keyed on (event, market, outcome) - so the 9
+rows under duplicate idempotency keys collapse to **3 outcomes**, which is what
+they would have counted as anyway. Measured, not reasoned:
+
+```
+rows under a duplicated idempotency_key   9
+distinct (event, market, outcome)         3
+```
+
+The duplicates are still residue and still the user's call to delete. They are
+simply not costing anything, and the entry said they were.

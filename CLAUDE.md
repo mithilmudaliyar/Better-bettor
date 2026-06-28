@@ -4,16 +4,26 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-**Phases 0-10 complete. 877 tests, 83% coverage, lint clean (2026-08-28).**
+**Phases 0-10 complete. 890 tests, 83% coverage, lint clean (2026-08-28).**
 The Phase A observation loop is **RUNNING** since 2026-08-25 — nine leagues,
 h2h + totals, every **28 hours**, autopilot ON, supervised by a Startup-folder
 shim that launches `run-service.cmd`.
 
-**The one standing operating instruction: leave Docker Desktop running.** The
-supervisor starts the daemon at logon, but nothing restarts it if it is quit
-from the tray mid-session, and the loop then stalls silently until the next
-logon. It cost 23 hours of silence on 2026-08-26 and the heartbeat that would
-have reported it is a row in the database that was down.
+**Two standing operating instructions.**
+
+1. **Leave Docker Desktop running.** The supervisor starts the daemon at
+   logon, but nothing restarts it if it is quit from the tray mid-session, and
+   the loop then stalls silently until the next logon. It cost 23 hours of
+   silence on 2026-08-26 and the heartbeat that would have reported it is a
+   row in the database that was down.
+2. **Restart the loop after committing a fix.** A Python process loads its
+   modules once, so the running loop keeps ticking through whatever bug was
+   fixed after it started. `service status` now prints a `code` line comparing
+   the revision the loop stamped on its heartbeat against this checkout's, and
+   says RESTART when they differ — but nothing restarts it for you. Killing
+   the `python -m better_bettor.service run` process is enough; the
+   Startup-folder shim brings it back at the next logon regardless, and a
+   restart inside the cadence costs no quota.
 
 **What is left is: keep the loop running, and keep reading its output.** Every
 other track is deferred or gated — items 10 (Telegram) and 11 (basketball) by
@@ -22,7 +32,23 @@ the user's standing decisions below, item 12 (real money) by the spec behind
 public-data signal candidates are screened and all six are negative. The
 Section 19 gate refuses all eighteen markets and is right to.
 
-**The next real event is Phase A's first exit, projected early October 2026.**
+**The next real event is Phase A's first exit, projected early October 2026 —
+and that is a statement about h2h.** Totals rides a **6-book** consensus where
+h2h has 22 (measured in the-odds-api's own raw payload: 21 books under `h2h`,
+5 under `totals`, plus cloudbet), so it accumulates 20 distinct outcomes a
+week against h2h's 30, before refusals. Bundesliga totals averages 2.3
+the-odds-api books and sits on `predict`'s three-book floor — one tick logged
+**5 refusals and 10 outcomes** against 27 for the same league's h2h. Both
+markets entered Phase A together and will not leave together. Read the totals
+numbers as a thinner consensus, not as a weaker model.
+
+**Seventh pass, 2026-08-28: two guards that could not see themselves.**
+Section 4's outlier log holds 204 rows of which **at most 7 could matter** —
+94 are exchange ladders whose own prices sum to 2.81 (`_fair_probabilities`
+already refuses them) and 103 are cloudbet micro-markets nothing consumes; the
+gate is scoped to modelled markets at readable books now. And the loop had no
+way to say which revision it was running, while this checkout held 129 commits
+of fixes it did not have. Both in `docs/FINDINGS.md`.
 
 **Sixth pass, 2026-08-28: the board's largest edge was its least informed
 pick.** `features` flags a fixture whose clubs have too little history for the
@@ -1028,14 +1054,24 @@ duplicate Phase A rows below are. The live path already writes the merged key,
 so this is residue, not an active defect.
 
 
-**6 duplicate Phase A prediction rows in the working database** (15 rows, 9
-distinct `idempotency_key`s), written by the four `cycle` runs that predated the
-idempotency fix. They are zero-stake, so nothing financial is wrong, but they
-inflate the Phase A resolved count by 6 of 200. **Left in place deliberately —
-deleting rows from the audit trail is the user's call**, as the quarantine
-decision was. The duplicates are identifiable by
+**6 duplicate Phase A prediction rows in the working database**, written by
+the four `cycle` runs that predated the idempotency fix. They are zero-stake,
+so nothing financial is wrong — and **they cost nothing at all, which corrects
+what this entry used to say.** It claimed they "inflate the Phase A resolved
+count by 6 of 200"; `status.summarize` counts
+`first_observation_per_outcome`, keyed on (event, market, outcome), so the 9
+rows under duplicated keys collapse to **3 outcomes** — measured 2026-08-28,
+which is what they would have counted as with no duplication at all.
+**Left in place deliberately — deleting rows from the audit trail is the
+user's call**, as the quarantine decision was. Identifiable by
 `SELECT idempotency_key FROM predictions GROUP BY 1 HAVING count(*) > 1`, and
 the fix means no new ones can appear.
+
+**Note that a repeated outcome is not by itself a duplicate.** The idempotency
+key includes the PRICE on purpose: an unchanged board must not log a second
+identical row, and a line that genuinely moved is a second observation worth
+keeping. So an outcome legitimately holds 1.2 to 2.4 rows on the live board,
+and every Phase A count deduplicates to the first observation.
 
 ### Known issues — all four resolved 2026-08-23
 
