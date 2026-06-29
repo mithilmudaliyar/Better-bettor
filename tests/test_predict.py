@@ -336,3 +336,112 @@ def test_an_explanation_that_cannot_be_given_does_not_stop_the_prediction():
 
     assert len(notes) == 1
     assert "no explanation available" in notes[0]
+
+
+# --------------------------------------------------------------------------
+# The three-book floor, at the level that actually runs it
+# --------------------------------------------------------------------------
+
+
+def _priced_archive(n=80):
+    """`load_training_matches`'s two return values, with a real consensus.
+
+    Three books per match, so `consensus_prob_*` has an observed value and
+    `run` gets past its blind-column refusal to the code this is about.
+    """
+    matches, odds = [], {}
+    for i in range(n):
+        key = f"epl:{i:04d}"
+        matches.append(
+            {
+                "event_key": key,
+                "league_key": "epl",
+                "kickoff": datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i),
+                "home_team": "A" if i % 2 else "B",
+                "away_team": "B" if i % 2 else "A",
+                # All three labels present. i%3 / (i+1)%3 never draws, and
+                # the fitted model then has two classes where the definition
+                # has three - which surfaces as a zip length error rather
+                # than as anything a reader would recognise.
+                "home_goals": (1, 1, 0)[i % 3],
+                "away_goals": (0, 1, 1)[i % 3],
+            }
+        )
+        odds[key] = {
+            book: {
+                name: {"open": price, "close": None}
+                for name, price in zip(("Home", "Draw", "Away"), prices, strict=True)
+            }
+            for book, prices in (
+                ("pinnacle", (2.10, 3.40, 3.60)),
+                ("bet365", (2.05, 3.50, 3.70)),
+                ("williamhill", (2.15, 3.45, 3.55)),
+            )
+        }
+    return matches, odds
+
+
+def _board_of(books, now=None):
+    """`latest_quote_rows` output: every book pricing all three outcomes."""
+    now = now or datetime.now(UTC)
+    return [
+        (book, "h2h", outcome, None, price, now)
+        for book in books
+        for outcome, price in (("Home", 2.10), ("Draw", 3.40), ("Away", 3.60))
+    ]
+
+
+def _run_with(monkeypatch, books):
+    fixture = {
+        "event_key": "epl:2026-09-05:arsenal:chelsea",
+        "league_key": "epl",
+        "home_team": "A",
+        "away_team": "B",
+        "commence_time": datetime.now(UTC) + timedelta(hours=24),
+    }
+    monkeypatch.setattr(
+        "better_bettor.predict.db.load_training_matches",
+        lambda *a, **k: _priced_archive(),
+    )
+    monkeypatch.setattr(
+        "better_bettor.predict.db.load_upcoming_fixtures", lambda *a, **k: [fixture]
+    )
+    monkeypatch.setattr(
+        "better_bettor.predict.db.latest_quote_rows",
+        lambda *a, **k: _board_of(books),
+    )
+    monkeypatch.setattr(
+        "better_bettor.predict.db.current_champion", lambda *a, **k: None
+    )
+    monkeypatch.setattr(
+        "better_bettor.predict.db.current_phase", lambda *a, **k: ("A", None)
+    )
+    monkeypatch.setattr(
+        "better_bettor.predict.db.current_bankroll", lambda *a, **k: 1000.0
+    )
+    monkeypatch.setattr("better_bettor.predict._settled_count", lambda *a, **k: 0)
+    return predict.run(object(), "epl", dry_run=True)
+
+
+def test_a_fixture_below_the_book_floor_is_refused_by_run_itself(monkeypatch):
+    """Section 2: insufficient data is reported, never proxied.
+
+    Two books is not a weaker consensus - it is a prediction with its main
+    input missing, and the imputer would fill the training median and return a
+    confident number off a blank. The guard is exercised for real on the live
+    board: one tick on 2026-08-28 logged FIVE of these on bundesliga totals,
+    which averages 2.3 the-odds-api books against h2h's 18.
+    """
+    picks, notes = _run_with(monkeypatch, ["pinnacle", "bet365"])
+
+    assert picks == []
+    assert any("below the 3 needed for a consensus" in n for n in notes), notes
+
+
+def test_the_book_floor_does_not_refuse_what_it_is_guarding(monkeypatch):
+    """A guard that refuses everything is indistinguishable from a broken
+    pipeline, and this one sits in front of every Phase A row written."""
+    picks, notes = _run_with(monkeypatch, ["pinnacle", "bet365", "williamhill"])
+
+    assert picks, notes
+    assert not any("below the 3 needed" in n for n in notes), notes
