@@ -7,7 +7,13 @@ archive is not proof of anything at all.
 """
 
 from better_bettor import catalog, service
-from better_bettor.catalog import Support, archive_only, classify, render
+from better_bettor.catalog import (
+    MarketSupport,
+    Support,
+    archive_only,
+    classify,
+    render,
+)
 
 # Real keys, so a rename in canonical.py or features.py surfaces here as a
 # failure rather than as a test that keeps passing about nothing.
@@ -278,3 +284,48 @@ def test_the_window_covers_a_whole_cadence_rather_than_a_fixed_six_hours():
     assert catalog.DEFAULT_WINDOW_HOURS == round(
         service.CONFIGURED_INTERVAL_SECONDS / 3600
     )
+
+
+def test_the_books_column_says_which_population_it_counted():
+    """Two numbers under one heading, which is the shape this project keeps
+    finding.
+
+    On a translated row the count is the CANONICAL market's books across every
+    provider key mapping to it - so `soccer.total_goals/period=ft` renders 6
+    where cloudbet alone quotes 1, the other 5 arriving under `totals` from
+    the-odds-api. On an untranslated row it is that key's own count. Both are
+    right for the question each answers, and a reader comparing two rows in
+    one column is not told they are different questions.
+    """
+    text = render(
+        "epl",
+        [
+            MarketSupport(
+                "soccer.total_goals/period=ft", 720, 6, "totals", 23115, Support.MODELLED
+            ),
+            MarketSupport(
+                "soccer.correct_score/period=ft", 1095, 1, None, 0, Support.UNTRANSLATED
+            ),
+        ],
+        [],
+        hours=24,
+    )
+
+    assert "CANONICAL market's books" in text
+
+
+def test_a_table_of_only_untranslated_rows_does_not_explain_a_column_it_lacks():
+    """The note is about translated rows. Printing it where none exist is one
+    more line of unread text on a report whose whole problem is length."""
+    text = render(
+        "epl",
+        [
+            MarketSupport(
+                "soccer.correct_score/period=ft", 1095, 1, None, 0, Support.UNTRANSLATED
+            )
+        ],
+        [],
+        hours=24,
+    )
+
+    assert "CANONICAL market's books" not in text

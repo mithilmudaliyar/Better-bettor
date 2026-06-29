@@ -386,6 +386,21 @@ def render(
         # Named rather than dropped: "and 42 more" is a different report from a
         # list of 15 that looks complete.
         lines.append(f"  ... and {len(supports) - limit} more, all quoted less often")
+    if any(m.canonical_key for m in supports[:limit]):
+        # The column is two different populations and the header cannot say so
+        # on its own. On a TRANSLATED row it counts the canonical market across
+        # every provider key that maps to it - deliberately, see
+        # `_canonical_books` - so `soccer.total_goals/period=ft` reads 6 where
+        # cloudbet alone quotes 1, the other 5 arriving under `totals` from
+        # the-odds-api. On an untranslated row there is no canonical market, so
+        # it is that key's own count. Two numbers under one heading is the
+        # shape this project keeps finding; stating it is the cheap half.
+        lines += [
+            "",
+            "  books: on a translated row, the CANONICAL market's books across",
+            "  every provider key mapping to it - the population `predict`",
+            "  de-vigs. On an untranslated row, that key's own.",
+        ]
 
     lines += ["", "  Archive markets no live key translates to:", ""]
     if not unreachable:
