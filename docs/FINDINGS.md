@@ -3037,6 +3037,49 @@ There is nothing to fix in code. It is recorded so the totals numbers are read
 as a thinner consensus rather than as a weaker model, which is the same
 distinction the priced/blind fold split had to make about La Liga.
 
+#### 1b. And 71 of the 94 survivors were the match happening
+
+Reading the 94 that survived the two clauses above: **71 are on fixtures that
+had already kicked off.**
+
+```
+unibet_uk    Brighton  2.10 -> 1.01    epl:2026-08-23:...:astonvilla
+betfair_sb   Draw      3.60 -> 101.0   the same fixture
+betano_uk    Draw      3.70 -> 15.0    the same fixture
+```
+
+A book collapsing a price to 1.01 or blowing it out to 180 in play is the
+market working. It is also, precisely, a quote nothing downstream reads:
+`predict` takes a 72h FUTURE window, so an in-play price is never a feature,
+never a pick and never a settlement. Same test as the other two clauses - is
+this a selection the pipeline consumes - so it belongs beside them.
+
+In SQL, where the join to `events` already exists, so thousands of in-play
+rows never cross into Python to be discarded. **23 flags a week remain**, all
+pre-match, on modelled markets, at readable books. That is a log a human can
+read.
+
+#### 4. Three copies of the function that decides event identity
+
+`registry._slug`, `canonical._slug` and `models._slug` were byte-identical,
+and `registry`'s carried a docstring asserting it was "the same normalization
+build_event_key uses". True, and enforced by nothing.
+
+Had either drifted, every alias would have kept matching the registry's
+spelling and none would have matched the event key it was meant to merge -
+silently, on the one quantity this system keys quotes, predictions,
+settlements and results on. Rule 3 on the worst possible subject.
+
+One public `models.team_slug` now, three call sites, and a test that fails if
+a second definition appears anywhere in the package.
+
+**Not changed, deliberately: it still does not fold accents.** "Málaga" and
+"Malaga" slug differently, which is why `config/registry.yaml` carries five
+explicit alias entries for exactly that ("Alavés", "Atlético Madrid",
+"Deportivo La Coruña", "Málaga", "1. FC Köln"). Folding would shrink the
+registry and change event identity for every accented club already stored -
+the higher-risk path for a benefit the alias layer already delivers.
+
 #### And one stale claim corrected
 
 CLAUDE.md's open-issues section said the 6 duplicate Phase A rows "inflate the

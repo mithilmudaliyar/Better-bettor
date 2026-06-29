@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-**Phases 0-10 complete. 890 tests, 83% coverage, lint clean (2026-08-28).**
+**Phases 0-10 complete. 892 tests, 83% coverage, lint clean (2026-08-28).**
 The Phase A observation loop is **RUNNING** since 2026-08-25 — nine leagues,
 h2h + totals, every **28 hours**, autopilot ON, supervised by a Startup-folder
 shim that launches `run-service.cmd`.
@@ -45,10 +45,15 @@ numbers as a thinner consensus, not as a weaker model.
 **Seventh pass, 2026-08-28: two guards that could not see themselves.**
 Section 4's outlier log holds 204 rows of which **at most 7 could matter** —
 94 are exchange ladders whose own prices sum to 2.81 (`_fair_probabilities`
-already refuses them) and 103 are cloudbet micro-markets nothing consumes; the
-gate is scoped to modelled markets at readable books now. And the loop had no
-way to say which revision it was running, while this checkout held 129 commits
-of fixes it did not have. Both in `docs/FINDINGS.md`.
+already refuses them), 103 are cloudbet micro-markets nothing consumes, and of
+the 94 that survived those two clauses over a week, **71 were on fixtures that
+had already kicked off** — 2.10 → 1.01 is the match happening. Three clauses
+now, all asking one question: is this a selection the pipeline consumes.
+**23 flags a week remain.** And the loop had no way to say which revision it
+was running, while this checkout held 129 commits of fixes it did not have.
+Plus `_slug` — the function that decides event identity — existed in **three**
+modules, byte-identical, one of them documented as being the same as another
+and enforced by nothing. All in `docs/FINDINGS.md`.
 
 **Sixth pass, 2026-08-28: the board's largest edge was its least informed
 pick.** `features` flags a fixture whose clubs have too little history for the
