@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-**Phases 0-10 complete. 892 tests, 83% coverage, lint clean (2026-08-28).**
+**Phases 0-10 complete. 901 tests, 86% coverage, lint clean (2026-08-28).**
 The Phase A observation loop is **RUNNING** since 2026-08-25 — nine leagues,
 h2h + totals, every **28 hours**, autopilot ON, supervised by a Startup-folder
 shim that launches `run-service.cmd`.
@@ -53,7 +53,13 @@ now, all asking one question: is this a selection the pipeline consumes.
 was running, while this checkout held 129 commits of fixes it did not have.
 Plus `_slug` — the function that decides event identity — existed in **three**
 modules, byte-identical, one of them documented as being the same as another
-and enforced by nothing. All in `docs/FINDINGS.md`.
+and enforced by nothing. Then, looking where coverage was thinnest rather than
+at output: **`predict.run` was 57% covered** and the uncovered part was its
+middle, including the three-book floor that fronts every Phase A row (now 83%,
+pinned both ways); **`backfill` was 48%** with its whole three-state branch
+untested, the state that is live here every tick (now 94%); and the catalog's
+`books` column counts two different populations under one heading — 6 against
+a Cloudbet key that one book quotes. All in `docs/FINDINGS.md`.
 
 **Sixth pass, 2026-08-28: the board's largest edge was its least informed
 pick.** `features` flags a fixture whose clubs have too little history for the

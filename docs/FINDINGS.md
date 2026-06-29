@@ -3095,3 +3095,95 @@ distinct (event, market, outcome)         3
 
 The duplicates are still residue and still the user's call to delete. They are
 simply not costing anything, and the entry said they were.
+
+### The seventh pass, continued: two entry points with no test, and a column counting two things (2026-08-28)
+
+Three more, found by looking at where coverage was thinnest rather than by
+reading output — on the argument this project has already proved twice, that
+its costliest defects live in code no test executes.
+
+#### 5. The guard in front of every Phase A row had never been run by a test
+
+`predict.run` was **57% covered**, and the uncovered part was its middle: fit
+the champion, load the fixtures, build the boards, apply the three-book floor,
+predict. Every piece around it had tests — `picks_for`, board freshness,
+idempotency keys — and the function that composes them had exactly one, for a
+refusal that returns before any of that runs.
+
+The floor is the piece worth pinning first. Two books is not a weaker
+consensus, it is **a prediction with its main input missing**: the imputer
+fills the training median and the model returns a confident number off a
+blank, which Section 2 forbids by name. And it fires for real — the tick of
+2026-08-28 07:33 logged **five** of these on bundesliga totals, which averages
+2.3 the-odds-api books against h2h's 18.
+
+Pinned in both directions, because a guard that refuses everything and a
+broken pipeline produce the same output: two books refuses and names the
+fixture, three books predicts and says nothing.
+
+One thing the fixture had to get right, recorded so it is not rediscovered:
+the synthetic archive needs **all three labels present**. `i % 3` / `(i+1) % 3`
+never produces a draw, and a two-class model against a three-outcome
+definition surfaces as `zip() argument 2 is shorter than argument 1` — which
+names nothing a reader would connect to the cause.
+
+`predict.py` 57% → 83%.
+
+#### 6. And the three-state backfill, at the layer that writes the row
+
+`backfill.py` was **48% covered** and the uncovered part was the whole of
+`backfill()` — the branch deciding whether a season reads as stored, as not
+published yet, or as a failure. Three different `ingestion_runs` rows, and the
+middle one is live on this machine on every tick: the Bundesliga 2026/27 file
+returns HTTP 300 and will until the season starts.
+
+`BackfillOutcome`'s own docstring already records `cycle` collapsing that
+middle state into "refreshed", logging `season 2627 refreshed` every tick for
+a season that does not exist. This is the same distinction one layer down,
+where the audit row is written, and it was resting on nothing.
+
+Five tests: not-published is `skipped` and exits 0, an outage is `failed` and
+exits 1, a stored season says `success`, **one bad season does not stop the
+ones after it**, and an automatic backfill does not stamp `manual` on the
+trail. The last two are why `BackfillOutcome` carries three tuples instead of
+an exit code, and neither had a test.
+
+`backfill.py` 48% → 94%.
+
+#### 7. One column, two populations, and no way to tell which
+
+The catalog's `books` column reads **6** against `soccer.total_goals/period=ft`
+— a Cloudbet key that exactly **one** book quotes.
+
+It is not wrong. On a translated row the count is deliberately the CANONICAL
+market's books across every provider key mapping to it, because the per-key
+number would put "1 book" next to "modelled" on a healthy row and raise a
+false alarm about the exact thing the column was added to detect.
+`_canonical_books` says so, at length.
+
+What it does not do is say so **where it is read**. Two rows in one column —
+`soccer.total_goals/period=ft 6` and `soccer.correct_score/period=ft 1` —
+count different populations, and nothing in the header or the rows
+distinguishes them. Measured against the store:
+
+| provider key | that key's books | canonical market's books |
+|---|---|---|
+| `h2h` | 21 | 22 |
+| `totals` | 5 | 22 → n/a, 6 for totals |
+| `soccer.total_goals/period=ft` | **1** | **6** |
+| `soccer.correct_score/period=ft` | 1 | — untranslated |
+
+Three lines under the table, printed only when a translated row is on it. The
+rule this keeps landing on: one number answering two questions is stable only
+while nothing forces them apart — and a reader comparing two rows is exactly
+what forces them apart.
+
+#### A guard that did travel, for once
+
+`service status` gained a `code` line this pass, and `dashboard` shows it too
+— without a second change, because the dashboard *composes* `service.render`
+rather than re-rendering health itself. Worth recording next to the defect it
+is the counterexample to: `dashboard` shipped without `--interval` and
+reported `stale after 3.0 h` against a 28-hour loop, precisely because that
+panel was assembled twice. Composition is why the same mistake could not
+happen here.
