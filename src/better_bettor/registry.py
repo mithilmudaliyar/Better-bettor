@@ -20,6 +20,8 @@ from pathlib import Path
 
 import yaml
 
+from better_bettor.models import team_slug
+
 DEFAULT_REGISTRY_PATH = Path(__file__).resolve().parents[2] / "config" / "registry.yaml"
 
 
@@ -58,7 +60,7 @@ class League:
         event_key, which `unresolved_team_names` is there to surface — as a
         review item rather than as dropped data (Section 4).
         """
-        return self.team_aliases.get(_slug(name), name)
+        return self.team_aliases.get(team_slug(name), name)
 
     def provider_key(self, provider: str) -> str:
         try:
@@ -153,7 +155,7 @@ def _team_aliases(raw: dict, league_key: str) -> dict[str, str]:
     resolved: dict[str, str] = {}
 
     def claim(name: str, canonical: str) -> None:
-        slug = _slug(name)
+        slug = team_slug(name)
         existing = resolved.get(slug)
         if existing is not None and existing != canonical:
             raise ValueError(
@@ -169,7 +171,3 @@ def _team_aliases(raw: dict, league_key: str) -> dict[str, str]:
     return resolved
 
 
-def _slug(name: str) -> str:
-    """Same normalization build_event_key uses, so an alias that differs only
-    in punctuation or spacing needs no entry at all."""
-    return "".join(ch for ch in name.lower() if ch.isalnum())

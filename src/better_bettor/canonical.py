@@ -32,7 +32,7 @@ from collections.abc import Callable, Iterable
 from datetime import datetime
 
 from better_bettor.features import MARKETS, MATCH_ODDS, TOTALS
-from better_bettor.models import EventStatus
+from better_bettor.models import EventStatus, team_slug
 
 # Provider market key -> our market key. Cloudbet's period suffix is part of the
 # identity, not noise: ``period=ft`` and a first-half market are different
@@ -93,8 +93,6 @@ _OUTCOME_WORDS = {
 }
 
 
-def _slug(name: str) -> str:
-    return "".join(ch for ch in name.lower() if ch.isalnum())
 
 
 def canonical_selection(
@@ -143,10 +141,10 @@ def canonical_selection(
     word = _OUTCOME_WORDS.get(outcome_name.strip().lower())
     if word is None and market == MATCH_ODDS:
         resolve = team_alias or (lambda name: name)
-        slug = _slug(resolve(outcome_name))
-        if slug == _slug(resolve(home_team)):
+        slug = team_slug(resolve(outcome_name))
+        if slug == team_slug(resolve(home_team)):
             word = "Home"
-        elif slug == _slug(resolve(away_team)):
+        elif slug == team_slug(resolve(away_team)):
             word = "Away"
 
     return (market, word) if word in definition.outcomes else None

@@ -480,9 +480,9 @@ def alias_suggestions(
 
 
 def _slug_of(name: str) -> str:
-    from better_bettor.models import _slug
+    from better_bettor.models import team_slug
 
-    return _slug(name)
+    return team_slug(name)
 
 
 def split_already_merged(league, split: SplitFixture) -> bool:

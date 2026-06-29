@@ -183,10 +183,18 @@ def build_event_key(sport_key: str, home_team: str, away_team: str, commence: da
     normalized by the alias layer before reaching here (see registry).
     """
     day = require_utc(commence, "commence").strftime("%Y-%m-%d")
-    return f"{sport_key}:{day}:{_slug(home_team)}:{_slug(away_team)}"
+    return f"{sport_key}:{day}:{team_slug(home_team)}:{team_slug(away_team)}"
 
 
-def _slug(name: str) -> str:
+def team_slug(name: str) -> str:
+    """The one normalization event identity is built from.
+
+    Public and imported by `registry`, which used to carry a byte-identical
+    copy under a docstring asserting the two were the same. A fact written in
+    one file is not enforced in another: had either drifted, every alias would
+    have kept matching the registry's spelling and none would have matched the
+    key it was supposed to merge, silently.
+    """
     return "".join(ch for ch in name.lower() if ch.isalnum())
 
 

@@ -140,3 +140,27 @@ def test_the_backfillable_leagues_are_all_present():
 )
 def test_provider_spellings_resolve_to_one_canonical_club(provider_spelling, canonical):
     assert load_registry().league("epl").canonical_team(provider_spelling) == canonical
+
+
+def test_event_identity_is_normalized_in_exactly_one_place():
+    """Three byte-identical copies of the slug existed, in three modules.
+
+    `registry._slug` carried a docstring asserting it was "the same
+    normalization build_event_key uses" - which was true and enforced by
+    nothing. Had either drifted, every alias would have kept matching the
+    registry's spelling and none would have matched the event key it was
+    meant to merge, silently, on the one quantity this system keys everything
+    on.
+    """
+    import pathlib
+
+    package = pathlib.Path(__file__).resolve().parents[1] / "src" / "better_bettor"
+    definitions = [
+        path.relative_to(package).as_posix()
+        for path in package.rglob("*.py")
+        if "ch.isalnum()" in path.read_text(encoding="utf-8")
+    ]
+
+    assert definitions == ["models.py"], (
+        "team_slug decides event identity; a second copy is a second identity"
+    )
