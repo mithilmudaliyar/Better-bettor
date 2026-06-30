@@ -13,7 +13,37 @@
 --      time T" is reconstructable and a parser bug is recoverable rather than
 --      permanently lossy.
 
-CREATE EXTENSION IF NOT EXISTS timescaledb;
+-- TimescaleDB where it exists, plain Postgres where it does not.
+--
+-- Every hypertable here is time-partitioning on an append-only table, and at
+-- this size that buys nothing: the largest is under a million rows. What it
+-- COSTS is portability - most managed Postgres offerings do not carry the
+-- extension - and one defect already paid for: a hypertable requires the
+-- partitioning column in every unique index, which is why
+-- `UNIQUE (idempotency_key, predicted_at)` against a `now()` default could
+-- never collide and one prediction was logged fifteen times.
+--
+-- So the extension is optional. The local Docker image has it and the tables
+-- stay hypertables; a managed Postgres without it gets the same tables,
+-- unpartitioned, with every constraint, index and trigger identical.
+DO $$
+BEGIN
+    CREATE EXTENSION IF NOT EXISTS timescaledb;
+EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE 'timescaledb unavailable: tables stay plain Postgres';
+END;
+$$;
+
+-- Late-binding on purpose: plpgsql does not resolve `create_hypertable` until
+-- the body runs, so this parses on a server that has never heard of Timescale.
+CREATE OR REPLACE FUNCTION maybe_hypertable(tbl TEXT, time_column TEXT)
+RETURNS void AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') THEN
+        PERFORM create_hypertable(tbl, time_column, if_not_exists => TRUE);
+    END IF;
+END;
+$$ LANGUAGE plpgsql;
 
 -- --------------------------------------------------------------------------
 -- Append-only guard
@@ -81,7 +111,7 @@ CREATE TABLE IF NOT EXISTS odds_quotes (
     UNIQUE (idempotency_key, observed_at)
 );
 
-SELECT create_hypertable('odds_quotes', 'observed_at', if_not_exists => TRUE);
+SELECT maybe_hypertable('odds_quotes', 'observed_at');
 
 CREATE INDEX IF NOT EXISTS odds_quotes_event_market_idx
     ON odds_quotes (event_key, market_key, observed_at DESC);
@@ -109,7 +139,7 @@ CREATE TABLE IF NOT EXISTS raw_payloads (
     PRIMARY KEY (id, fetched_at)
 );
 
-SELECT create_hypertable('raw_payloads', 'fetched_at', if_not_exists => TRUE);
+SELECT maybe_hypertable('raw_payloads', 'fetched_at');
 
 CREATE OR REPLACE TRIGGER raw_payloads_append_only
     BEFORE UPDATE OR DELETE ON raw_payloads
@@ -136,7 +166,7 @@ CREATE TABLE IF NOT EXISTS ingestion_runs (
     PRIMARY KEY (id, started_at)
 );
 
-SELECT create_hypertable('ingestion_runs', 'started_at', if_not_exists => TRUE);
+SELECT maybe_hypertable('ingestion_runs', 'started_at');
 
 -- --------------------------------------------------------------------------
 -- Section 4 data-validation-suspect log: every rejected scrape, failed
@@ -156,7 +186,7 @@ CREATE TABLE IF NOT EXISTS data_validation_log (
     PRIMARY KEY (id, logged_at)
 );
 
-SELECT create_hypertable('data_validation_log', 'logged_at', if_not_exists => TRUE);
+SELECT maybe_hypertable('data_validation_log', 'logged_at');
 
 -- Deliberately NOT append-only-triggered: `reviewed_at` is meant to be set
 -- later. The observation columns are what must not change, and that is
@@ -338,7 +368,7 @@ EXCEPTION
 END
 $$;
 
-SELECT create_hypertable('predictions', 'predicted_at', if_not_exists => TRUE);
+SELECT maybe_hypertable('predictions', 'predicted_at');
 
 CREATE INDEX IF NOT EXISTS predictions_market_idx
     ON predictions (league_key, market_key, predicted_at DESC);
@@ -365,7 +395,7 @@ CREATE TABLE IF NOT EXISTS settlements (
     PRIMARY KEY (prediction_id, settled_at)
 );
 
-SELECT create_hypertable('settlements', 'settled_at', if_not_exists => TRUE);
+SELECT maybe_hypertable('settlements', 'settled_at');
 
 CREATE OR REPLACE TRIGGER settlements_append_only
     BEFORE UPDATE OR DELETE ON settlements
@@ -393,7 +423,7 @@ CREATE TABLE IF NOT EXISTS bankroll_events (
     PRIMARY KEY (id, occurred_at)
 );
 
-SELECT create_hypertable('bankroll_events', 'occurred_at', if_not_exists => TRUE);
+SELECT maybe_hypertable('bankroll_events', 'occurred_at');
 
 CREATE INDEX IF NOT EXISTS bankroll_events_market_idx
     ON bankroll_events (league_key, market_key, occurred_at DESC);
