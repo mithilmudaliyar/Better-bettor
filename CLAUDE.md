@@ -16,6 +16,13 @@ shim that launches `run-service.cmd`.
    the loop then stalls silently until the next logon. It cost 23 hours of
    silence on 2026-08-26 and the heartbeat that would have reported it is a
    row in the database that was down.
+0. **These two go away once the loop moves off this laptop** — see
+   `docs/HOSTING.md`. The tick is 8 minutes every 28 hours, so it is a
+   scheduled job, not a daemon: `.github/workflows/observation-loop.yml`
+   fires every 4h and `service run --once --if-due` ticks only when the
+   cadence says so. TimescaleDB is no longer required (probed against a bare
+   `postgres:17-alpine`, 38/38 DB tests). What is left is a Supabase project
+   and its secrets.
 2. **Restart the loop after committing a fix.** A Python process loads its
    modules once, so the running loop keeps ticking through whatever bug was
    fixed after it started. `service status` now prints a `code` line comparing
