@@ -1,0 +1,62 @@
+# The Phase A observation loop, off the laptop (Sections 11, 22).
+#
+# WHY A SCHEDULE AND NOT A SERVER. One tick is ~8 minutes of work followed by
+# 28 hours of sleeping - the process is awake 0.5% of the time. `service run`
+# is a daemon because it began life on a machine that was already on; nothing
+# about the work needs one, and a laptop that closes cannot provide it.
+#
+# WHY EVERY FOUR HOURS AND NOT DAILY. cron cannot express 28 hours. Daily is
+# 540 the-odds-api credits a month against a cap of 500 - the exact overrun
+# the 28-hour cadence was chosen to avoid. So this fires often and asks the
+# loop whether a tick is due (`--if-due`), leaving the cadence in
+# service.CONFIGURED_INTERVAL_SECONDS, beside the guard that enforces it and
+# the readers that report against it. A crontab cannot hold that number, and
+# a number a human has to remember is a number that gets forgotten.
+#
+# COST. ~8 min per real tick, at most one per 28h, plus seconds for each
+# not-due run: roughly 250 of the 2,000 free minutes a private repo gets.
+
+name: observation loop
+
+on:
+  schedule:
+    - cron: "0 */4 * * *"
+  workflow_dispatch:        # a human asking for a tick, same as `--once`
+
+concurrency:
+  # Two ticks at once would double-spend the month's quota and race the
+  # append-only writes. A queued run is dropped rather than delayed: the next
+  # schedule is four hours away and the cadence is 28.
+  group: observation-loop
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30      # a tick is ~8; 30 reaps a hang without cutting one short
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: One tick, if the cadence says one is due
+        env:
+          # Section 22: secrets come from the environment, never the repo.
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+          CLOUDBET_AFFILIATE_KEY: ${{ secrets.CLOUDBET_AFFILIATE_KEY }}
+          ODDSAPI_ALT_KEY: ${{ secrets.ODDSAPI_ALT_KEY }}
+          API_FOOTBALL_KEY: ${{ secrets.API_FOOTBALL_KEY }}
+        run: uv run python -m better_bettor.service run --once --if-due
+
+      - name: What the loop says about itself
+        if: always()
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: uv run python -m better_bettor.service status

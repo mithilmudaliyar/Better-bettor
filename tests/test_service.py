@@ -989,3 +989,61 @@ def test_an_unreadable_checkout_is_not_a_mismatch_either():
     text = _panel(running_revision="0817ddd", checkout_revision=None)
     assert "could not be read" in text
     assert "RESTART" not in text
+
+
+# --------------------------------------------------------------------------
+# --if-due: the cadence a crontab cannot hold
+# --------------------------------------------------------------------------
+
+
+def _serve_once(monkeypatch, *, due_in, **kw):
+    """`serve` with one tick's worth of database, and no real one."""
+    from better_bettor.storage import db as service_db
+
+    ticked = []
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(service_db, "connect", lambda: _Conn())
+    monkeypatch.setattr(service_db, "record_run", lambda *a, **k: None)
+    monkeypatch.setattr(service, "_seconds_until_due", lambda *a, **k: due_in)
+    monkeypatch.setattr(
+        service, "tick", lambda *a, **k: ticked.append(1) or []
+    )
+    monkeypatch.setattr(service, "coverage_report", lambda *a, **k: "")
+    code = service.serve(["epl"], once=True, **kw)
+    return code, ticked
+
+
+def test_a_scheduler_firing_early_does_not_spend_a_tick(monkeypatch):
+    """cron cannot express 28 hours.
+
+    Its closest is daily, and daily is 540 the-odds-api credits a month
+    against a cap of 500 - the exact overrun this cadence was chosen to avoid.
+    So an external schedule fires often and asks the loop whether a tick is
+    due, leaving the cadence in the one place that already enforces it.
+    """
+    code, ticked = _serve_once(monkeypatch, due_in=9.5 * 3600, respect_cadence=True)
+
+    assert ticked == [], "it must not fetch when the cadence says it is not due"
+    assert code == 0, "a scheduler firing early is the design, not a failure"
+
+
+def test_the_scheduler_does_tick_when_the_cadence_is_up(monkeypatch):
+    code, ticked = _serve_once(monkeypatch, due_in=0.0, respect_cadence=True)
+
+    assert ticked == [1]
+    assert code == 0
+
+
+def test_a_human_asking_for_a_tick_still_overrules_the_cadence(monkeypatch):
+    """`--once` on its own is unchanged: a person typing it means now."""
+    code, ticked = _serve_once(monkeypatch, due_in=9.5 * 3600)
+
+    assert ticked == [1], "--once without --if-due must still tick immediately"
+    assert code == 0

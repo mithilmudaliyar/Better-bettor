@@ -772,6 +772,7 @@ def serve(
     interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
     heartbeat_seconds: int = HEARTBEAT_SECONDS,
     once: bool = False,
+    respect_cadence: bool = False,
     registry: Registry | None = None,
     sleep=time.sleep,
 ) -> int:
@@ -792,7 +793,19 @@ def serve(
                 # `--once` is a human asking for a tick on purpose, so it never
                 # waits. The gate exists to stop restarts spending quota the
                 # cadence never budgeted, not to overrule an explicit request.
-                due_in = 0.0 if once else _seconds_until_due(conn, interval_seconds)
+                #
+                # `respect_cadence` is the third caller: a SCHEDULER, which is
+                # neither. cron cannot express 28 hours - the closest it has is
+                # daily, and daily is 540 the-odds-api credits a month against
+                # a cap of 500, which is the exact overrun this cadence was
+                # chosen to avoid. So an external schedule fires OFTEN and asks
+                # the loop whether a tick is due, leaving the cadence where it
+                # already lives instead of restating it in a crontab that
+                # cannot hold it.
+                if once and respect_cadence:
+                    due_in = _seconds_until_due(conn, interval_seconds)
+                else:
+                    due_in = 0.0 if once else _seconds_until_due(conn, interval_seconds)
                 if due_in > 0:
                     # The heartbeat, for the reason the autopilot pause writes
                     # one: a loop deliberately waiting out its cadence and a
@@ -839,6 +852,11 @@ def serve(
                 f"next due in {due_in / 3600:.1f} h",
                 flush=True,
             )
+            if once:
+                # Not a failure. A scheduler firing more often than the cadence
+                # is the design, and a non-zero exit here would paint every
+                # such run red until nobody reads the red.
+                return 0
             # Bounded, so the loop speaks more often than it works. Sleeping
             # the whole remainder in one call is what collapsed the two clocks
             # into one - see HEARTBEAT_SECONDS.
@@ -997,6 +1015,11 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("leagues", nargs="*", help="default: every registered league")
     run.add_argument("--interval", type=int, default=CONFIGURED_INTERVAL_SECONDS)
     run.add_argument("--once", action="store_true", help="one tick, then exit")
+    run.add_argument(
+        "--if-due",
+        action="store_true",
+        help="with --once: tick only if the cadence says one is due, else exit 0",
+    )
     run.add_argument("--requests-per-hour", type=int, default=DEFAULT_REQUESTS_PER_HOUR)
 
     args = parser.parse_args(argv)
@@ -1071,7 +1094,11 @@ def main(argv: list[str] | None = None) -> int:
     for provider in unmeasured_providers(registry.odds_providers):
         print(f"  quota: {provider} no cap measured - not a measurement of none")
     return serve(
-        leagues, interval_seconds=args.interval, once=args.once, registry=registry
+        leagues,
+        interval_seconds=args.interval,
+        once=args.once,
+        respect_cadence=args.if_due,
+        registry=registry,
     )
 
 
