@@ -16,13 +16,6 @@ shim that launches `run-service.cmd`.
    the loop then stalls silently until the next logon. It cost 23 hours of
    silence on 2026-08-26 and the heartbeat that would have reported it is a
    row in the database that was down.
-0. **These two go away once the loop moves off this laptop** — see
-   `docs/HOSTING.md`. The tick is 8 minutes every 28 hours, so it is a
-   scheduled job, not a daemon: `.github/workflows/observation-loop.yml`
-   fires every 4h and `service run --once --if-due` ticks only when the
-   cadence says so. TimescaleDB is no longer required (probed against a bare
-   `postgres:17-alpine`, 38/38 DB tests). What is left is a Supabase project
-   and its secrets.
 2. **Restart the loop after committing a fix.** A Python process loads its
    modules once, so the running loop keeps ticking through whatever bug was
    fixed after it started. `service status` now prints a `code` line comparing
@@ -31,6 +24,20 @@ shim that launches `run-service.cmd`.
    the `python -m better_bettor.service run` process is enough; the
    Startup-folder shim brings it back at the next logon regardless, and a
    restart inside the cadence costs no quota.
+
+**Both instructions above go away once the loop moves off this laptop, and
+that migration is BUILT and waiting on the user.** The tick is 8 minutes every
+28 hours, so it is a scheduled job rather than a daemon:
+`.github/workflows/observation-loop.yml` fires every 4h and
+`service run --once --if-due` ticks only when the cadence says so — because
+cron cannot express 28 hours and daily would be 540 the-odds-api credits a
+month against a cap of 500. TimescaleDB is no longer required (probed against
+a bare `postgres:17-alpine`: schema applies, 38/38 DB tests, zero extensions),
+so a managed Postgres is now possible. **What is outstanding is a Supabase
+session-pooler URI in `.env` as `SUPABASE_URL`, and five GitHub Actions
+secrets — only the user can supply either.** Plan, sizing and the step ORDER
+are in `docs/HOSTING.md`; prove the workflow before stopping the laptop loop,
+because a failed cutover cannot report itself.
 
 **What is left is: keep the loop running, and keep reading its output.** Every
 other track is deferred or gated — items 10 (Telegram) and 11 (basketball) by
