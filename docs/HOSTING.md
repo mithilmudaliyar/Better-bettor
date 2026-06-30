@@ -103,17 +103,35 @@ not a migration step, and flagged here rather than assumed.
 
 ## 3. Running the migration
 
-1. Create the Supabase project; copy the **session pooler** URI.
-2. Apply the schema:
-   `psql "$SUPABASE_URL" -f src/better_bettor/storage/schema.sql`
-3. Backfill the archive straight into it — no dump needed, it is a free
-   download: `DATABASE_URL=$SUPABASE_URL uv run python -m better_bettor.backfill <league> 1920 …`
-4. Move only the irreplaceable ~1.5 MB:
-   `pg_dump -t predictions -t settlements -t market_phase -t bankroll_events -t model_versions -t overfit_suspects -t events -t event_provider_ids --data-only`
+It is one command. `migrate.py` applies the schema, copies the irreplaceable
+rows and prints the backfill command it deliberately skips.
+
+1. Create the Supabase project; copy the **session pooler** URI into `.env` as
+   a NEW line `SUPABASE_URL=…` — *not* replacing `DATABASE_URL`, so the laptop
+   loop keeps running until cutover is proven.
+2. See what would move, writing nothing:
+   `uv run python -m better_bettor.migrate`
+3. Do it: `uv run python -m better_bettor.migrate --apply`
+4. Backfill the archive into the target — the command is printed by step 2.
 5. Add the secrets above, then **Actions → observation loop → Run workflow** to
    prove it end to end.
 6. Only then stop the laptop loop: kill `python -m better_bettor.service run`
    and remove the Startup-folder shim.
+
+**Rehearsed, not theorised.** The whole thing was run against a throwaway
+`postgres:17-alpine` standing in for Supabase: **144,853 rows in 12.6 s**, row
+counts and float sums identical on both sides, `service status` and
+`status epl` rendering the same numbers from the target as from the source,
+and a second `--apply` copying zero — so a dropped connection is fixed by
+running it again.
+
+The rehearsal earned itself immediately. The first attempt failed on
+`predictions`: this store grew `insufficient_history` by `ALTER TABLE`, which
+appends, while a database built from `schema.sql` gets it from `CREATE TABLE`,
+in the middle — and binary `COPY` is **positional**. It failed loudly only
+because the types happened to disagree; two `TEXT` columns swapped would have
+copied silently into the wrong fields. It copies by column NAME now, and names
+any column the target lacks instead of dropping it quietly.
 
 **Do 5 before 6.** A migration that stops the old loop first has no way back
 if the new one cannot reach the database, and the failure is silent — the

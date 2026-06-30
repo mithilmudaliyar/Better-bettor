@@ -1,0 +1,158 @@
+"""`migrate`, the command that moves the store off the laptop.
+
+Rehearsed end to end against a throwaway `postgres:17-alpine` before these
+tests existed: 144,853 rows in 12.6s, row counts and float sums identical on
+both sides, and `service status` / `status epl` rendering the same numbers
+from the target as from the source.
+
+That rehearsal found the defect the `shared_columns` tests below pin, which is
+the whole argument for rehearsing a migration rather than reasoning about one.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from better_bettor import migrate
+
+
+def test_the_plan_never_moves_the_archive():
+    """733 MB of it is a free re-download, and shipping it is the expensive
+    way to do a cheap thing. The plan prints the backfill command instead."""
+    tables = [c.table for c in migrate.PLAN]
+
+    assert "historical_odds" not in tables
+    assert "match_results" not in tables
+    assert "predictions" in tables, "the one table nothing can re-derive"
+
+
+def test_events_are_copied_before_what_references_them():
+    """`event_provider_ids` -> `events` is the schema's only foreign key,
+    checked against the live database rather than assumed. Copy them the
+    other way round and the migration fails on the first row."""
+    tables = [c.table for c in migrate.PLAN]
+
+    assert tables.index("events") < tables.index("event_provider_ids")
+
+
+def test_quotes_are_narrowed_to_what_the_pipeline_reads():
+    """76% of `odds_quotes` is markets nothing consumes and another 5% is a
+    line we do not model - 449k of 591k rows, measured. `raw_payloads` keeps
+    the provider's original response, so nothing about what was quoted is
+    lost by leaving them behind."""
+    quotes = next(c for c in migrate.PLAN if c.table == "odds_quotes")
+
+    assert "market_key IN (" in quotes.where
+    assert "'h2h'" in quotes.where and "'totals'" in quotes.where
+    assert "soccer.correct_score" not in quotes.where
+
+
+def test_a_password_never_reaches_the_terminal():
+    """A migration that prints its DSN has leaked the password into a
+    scrollback nobody will think to clear."""
+    line = migrate.redacted(
+        "postgresql://postgres.abcd:hunter2@aws-0-ap-south-1.pooler.supabase.com:5432/postgres"
+    )
+
+    assert "hunter2" not in line
+    assert "postgres.abcd" not in line
+    assert "pooler.supabase.com" in line and "5432" in line
+
+
+def test_a_missing_target_says_which_pooler_to_use():
+    """The transaction pooler looks identical and fails intermittently:
+    psycopg promotes a repeated query to a prepared statement, and
+    transaction-mode pooling cannot carry those across connections. Naming it
+    in the error is cheaper than debugging it later."""
+    with pytest.raises(SystemExit) as raised:
+        migrate.target_dsn("A_NAME_NOTHING_SETS")
+
+    message = str(raised.value)
+    assert "SESSION POOLER" in message
+    assert "5432" in message
+
+
+def test_the_plan_names_the_backfill_it_deliberately_skips():
+    counts = dict.fromkeys((c.table for c in migrate.PLAN), 0)
+
+    text = migrate.render_plan(counts, target_env="SUPABASE_URL")
+
+    assert "better_bettor.backfill" in text
+    assert "$SUPABASE_URL" in text, "the command must be runnable as printed"
+
+
+# --------------------------------------------------------------------------
+# The defect the rehearsal found
+# --------------------------------------------------------------------------
+
+
+class _FakeCursor:
+    def __init__(self, columns):
+        self._columns = columns
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, _sql, _params=None):
+        pass
+
+    def fetchall(self):
+        return [(c,) for c in self._columns]
+
+
+class _FakeConn:
+    """A connection that knows only its column order, which is the whole
+    subject of the function under test."""
+
+    def __init__(self, columns):
+        self._columns = columns
+
+    def cursor(self):
+        return _FakeCursor(self._columns)
+
+
+def test_columns_are_matched_by_name_not_position():
+    """The defect the first rehearsal hit, in one test.
+
+    This store grew `predictions.insufficient_history` by ALTER TABLE, which
+    APPENDS; a database built fresh from schema.sql gets it from CREATE
+    TABLE, in the middle. Binary COPY is positional, so `SELECT *` lines the
+    two up wrongly - it failed with `incorrect binary data format ... column
+    insufficient_history`, and it failed loudly ONLY because the types
+    happened to disagree. Two TEXT columns swapped would have copied silently
+    into the wrong fields, on the one table nothing can re-derive.
+    """
+    source = _FakeConn(["id", "event_key", "stake", "insufficient_history"])
+    target = _FakeConn(["id", "event_key", "insufficient_history", "stake"])
+
+    shared, dropped = migrate.shared_columns(source, target, "predictions")
+
+    assert shared == ["id", "event_key", "insufficient_history", "stake"]
+    assert dropped == []
+
+
+def test_a_column_the_target_lacks_is_reported_rather_than_dropped_quietly():
+    """A migration that silently drops a column is this project's recurring
+    failure applied to data that cannot be fetched again."""
+    source = _FakeConn(["id", "event_key", "a_column_added_since"])
+    target = _FakeConn(["id", "event_key"])
+
+    shared, dropped = migrate.shared_columns(source, target, "predictions")
+
+    assert shared == ["id", "event_key"]
+    assert dropped == ["a_column_added_since"]
+
+
+def test_the_projection_survives_a_where_clause():
+    """`odds_quotes` is the only copy with a predicate AND the largest, so a
+    projection that mangled its WHERE would take the whole migration with
+    it."""
+    quotes = next(c for c in migrate.PLAN if c.table == "odds_quotes")
+
+    rewritten = quotes.select().replace("SELECT *", 'SELECT "a", "b"', 1)
+
+    assert rewritten.startswith('SELECT "a", "b" FROM odds_quotes WHERE ')
+    assert "market_key IN (" in rewritten

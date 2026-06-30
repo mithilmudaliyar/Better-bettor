@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-**Phases 0-10 complete. 901 tests, 86% coverage, lint clean (2026-08-28).**
+**Phases 0-10 complete. 917 tests, 86% coverage, lint clean (2026-08-29).**
 The Phase A observation loop is **RUNNING** since 2026-08-25 — nine leagues,
 h2h + totals, every **28 hours**, autopilot ON, supervised by a Startup-folder
 shim that launches `run-service.cmd`.
@@ -33,7 +33,10 @@ that migration is BUILT and waiting on the user.** The tick is 8 minutes every
 cron cannot express 28 hours and daily would be 540 the-odds-api credits a
 month against a cap of 500. TimescaleDB is no longer required (probed against
 a bare `postgres:17-alpine`: schema applies, 38/38 DB tests, zero extensions),
-so a managed Postgres is now possible. **What is outstanding is a Supabase
+so a managed Postgres is now possible. The migration itself is **one command** —
+`uv run python -m better_bettor.migrate [--apply]` — rehearsed end to end
+against a throwaway plain Postgres: 144,853 rows in 12.6 s, sums identical
+both sides, idempotent on re-run. **What is outstanding is a Supabase
 session-pooler URI in `.env` as `SUPABASE_URL`, and five GitHub Actions
 secrets — only the user can supply either.** Plan, sizing and the step ORDER
 are in `docs/HOSTING.md`; prove the workflow before stopping the laptop loop,
