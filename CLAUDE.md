@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-**Phases 0-10 complete. 917 tests, 86% coverage, lint clean (2026-08-29).**
+**Phases 0-10 complete. 924 tests, 86% coverage, lint clean (2026-08-29).**
 The Phase A observation loop is **RUNNING** since 2026-08-25 — nine leagues,
 h2h + totals, every **28 hours**, autopilot ON, supervised by a Startup-folder
 shim that launches `run-service.cmd`.

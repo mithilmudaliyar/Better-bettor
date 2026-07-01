@@ -3187,3 +3187,94 @@ is the counterexample to: `dashboard` shipped without `--interval` and
 reported `stale after 3.0 h` against a 28-hour loop, precisely because that
 panel was assembled twice. Composition is why the same mistake could not
 happen here.
+
+### Getting the loop off the laptop, and the four things measuring it changed (2026-08-29)
+
+The user cannot keep a laptop open for weeks and asked for real uptime. The
+answer was not a bigger machine.
+
+#### The reframe: it is a cron job wearing a daemon's costume
+
+**One tick is ~8 minutes of work every 28 hours. The process is awake 0.5% of
+the time.** It became a daemon only because it started life on a machine that
+was already on. Renting always-on compute for that is renting a warehouse to
+store one box.
+
+#### 1. TimescaleDB was the only thing standing in the way, and it was buying nothing
+
+`CREATE EXTENSION timescaledb` blocks almost every managed Postgres. Every
+hypertable here is time-partitioning an append-only table and the largest is
+under a million rows — Postgres does not need partitioning at this size.
+
+What it *cost* is already in this file: a hypertable requires the partitioning
+column in every unique index, which is exactly why
+`UNIQUE (idempotency_key, predicted_at)` against a `now()` default could never
+collide and one prediction was logged fifteen times.
+
+Optional now, and **probed rather than assumed** (rule 12). A throwaway
+`postgres:17-alpine` with no extensions: schema applies, exit 0, 15 tables, 18
+triggers, `test_db_integration` **38 passed**.
+
+#### 2. cron cannot express 28 hours, and daily is over the cap
+
+Daily is **540** the-odds-api credits a month against **500**. Restating the
+interval in a crontab would also put this system's most consequential
+operating parameter in a second place — the defect this repo has now found
+three times.
+
+So the schedule fires every 4h and *asks*: `run --once --if-due` ticks when
+`_seconds_until_due` says so and exits 0 otherwise. Not-due exits 0
+deliberately; a non-zero exit would paint most runs red until nobody reads the
+red.
+
+#### 3. The irreplaceable data is under two megabytes
+
+| table | size | |
+|---|---|---|
+| `historical_odds` | 680 MB | free re-download |
+| `odds_quotes` | 369 MB | re-accumulates |
+| `match_results` | 53 MB | free re-download |
+| `raw_payloads` | 42 MB | reconstruction material |
+| **predictions, settlements, phases, bankroll, model versions** | **~1.5 MB** | **nothing can re-derive these** |
+
+So `migrate.py` does not ship 733 MB over a wire to save one `backfill` run.
+It moves ~145k rows and prints the backfill command.
+
+**Rehearsed against a throwaway plain Postgres: 144,853 rows in 12.6 s**, row
+counts and float sums identical on both sides, `service status` and
+`status epl` rendering the same numbers from the target, a second `--apply`
+copying zero.
+
+**And the rehearsal paid for itself on the first attempt.** It failed on
+`predictions` with `incorrect binary data format ... column
+insufficient_history`. This store grew that column by `ALTER TABLE`, which
+**appends**; a database built from `schema.sql` gets it from `CREATE TABLE`,
+in the middle. Binary `COPY` is **positional**. It failed loudly only because
+the types happened to disagree — **two `TEXT` columns swapped would have
+copied silently into the wrong fields**, on the one table nothing can
+re-derive. It copies by column NAME now, and names any column the target lacks
+rather than dropping it quietly.
+
+#### 4. And the growth number, which was the one real surprise
+
+The plan said `odds_quotes` "refills with dead weight and re-crosses 500 MB in
+months". Measured:
+
+| | per day | per month |
+|---|---|---|
+| every market (the default) | ~30,000 rows, 19 MB | **~570 MB** |
+| consumed markets only | ~5,700 rows, 3.5 MB | ~105 MB |
+
+**The default spends the entire free tier inside a month, starting empty.**
+Right about the fix, wrong about the urgency — which is the argument for
+measuring a rate rather than describing one.
+
+`BB_STORE_UNMODELLED=0` normalises only what a model, prediction or settlement
+reads. **Off by default, and that is the load-bearing half:** `catalog` reads
+those rows to answer "what could we model that we do not", which is how the
+Asian handicap opportunity was found — 28,944 archive rows behind a market
+nothing translated. Taking that from the machine that *has* the disk, to solve
+a problem that machine does not have, would be the trade this project keeps
+refusing. The workflow sets it; nothing else does. `raw_payloads` keeps the
+provider's original response either way, and the dropped count prints on every
+tick.
