@@ -49,6 +49,13 @@ jobs:
         env:
           # Section 22: secrets come from the environment, never the repo.
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          # Normalise only what a model, prediction or settlement reads.
+          # Measured: 76% of `odds_quotes` is markets with no
+          # MarketDefinition and a further 5% is a modelled market at a line
+          # we do not model - 570 MB a month against 105. The hosted tier is
+          # 500 MB, so the default would spend it inside a month. The raw
+          # provider response is still stored, so nothing is lost.
+          BB_STORE_UNMODELLED: "0"
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           CLOUDBET_AFFILIATE_KEY: ${{ secrets.CLOUDBET_AFFILIATE_KEY }}
           ODDSAPI_ALT_KEY: ${{ secrets.ODDSAPI_ALT_KEY }}

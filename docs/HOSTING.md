@@ -96,10 +96,23 @@ and that `asian_handicap` is deliberately modelled-but-not-registered because
 it cannot reach the gate's sample floor before ~2032. The trim removes the
 rows that were already producing the misleading half of the totals numbers.
 
-**Growth after the move.** Left alone, `odds_quotes` refills with 81% dead
-weight and re-crosses 500 MB. The durable fix is to normalise only what
-`canonical` can translate, keeping the rest in `raw_payloads` — a code change,
-not a migration step, and flagged here rather than assumed.
+**Growth after the move — measured, and worse than "eventually".**
+
+| | per day | per month |
+|---|---|---|
+| every market (the default) | ~30,000 rows, 19 MB | **~570 MB** |
+| consumed markets only | ~5,700 rows, 3.5 MB | ~105 MB |
+
+The default would spend the entire 500 MB **inside a month**, starting from
+empty. So the workflow sets `BB_STORE_UNMODELLED=0`, which normalises only
+what `canonical` can translate — the LINE included, since Over 2.5 is modelled
+and Over 3.5 is a different market. `raw_payloads` still stores the provider's
+original response, so the observation is never lost; only its normalised copy.
+
+**It is off by default**, so nothing changes on a machine with a disk that
+wants the full `catalog` report — which is how the Asian handicap opportunity
+was found, and not something to take away silently. The dropped count is
+printed on every tick rather than being quiet about it.
 
 ## 3. Running the migration
 

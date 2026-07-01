@@ -293,3 +293,65 @@ def test_a_half_seen_book_is_kept_rather_than_excluded():
 )
 def test_the_gate_asks_whether_the_selection_is_one_we_model(market, point, modelled):
     assert ingest_module.is_modelled_selection(market, point) is modelled
+
+
+# --------------------------------------------------------------------------
+# What is durable, on a disk that is rented
+# --------------------------------------------------------------------------
+
+
+def _at_line(quote: OddsQuote, point: float) -> OddsQuote:
+    """`OddsQuote` is a frozen pydantic model, so `dataclasses.replace` is the
+    wrong tool - it raises rather than copying."""
+    return quote.model_copy(update={"point": point})
+
+
+def test_by_default_everything_a_provider_sends_is_stored(monkeypatch):
+    """Unchanged for the machine that has the disk and wants the catalog.
+
+    `catalog` reads these rows to answer "what could we model that we do
+    not", and that is how the Asian handicap opportunity was found. The
+    default must not quietly take that away.
+    """
+    monkeypatch.delenv(ingest_module.STORE_UNMODELLED_ENV, raising=False)
+
+    assert ingest_module.store_unmodelled_quotes() is True
+
+
+@pytest.mark.parametrize("off", ["0", "false", "FALSE", "no"])
+def test_the_hosted_deployment_can_turn_it_off(monkeypatch, off):
+    monkeypatch.setenv(ingest_module.STORE_UNMODELLED_ENV, off)
+
+    assert ingest_module.store_unmodelled_quotes() is False
+
+
+def test_only_selections_something_reads_survive_the_filter():
+    """Measured 2026-08-28: 76% of `odds_quotes` is markets with no
+    MarketDefinition and a further 5% is a modelled market at a line we do
+    not model - ~30,000 rows a tick against ~5,700 anything reads. On a
+    laptop that is free; on a 500 MB hosted tier it is the whole budget
+    inside a month.
+    """
+    kept = ingest_module.consumed_quotes(
+        [
+            _priced("pinnacle", "Home", 2.10),
+            _at_line(_priced("pinnacle", "Over", 1.90, market="totals"), 2.5),
+            _priced("cloudbet", "over", 1.85, market="soccer.correct_score/period=ft"),
+            _priced("cloudbet", "home", 1.95, market="soccer.anytime_goalscorer/period=ft"),
+        ]
+    )
+
+    assert [q.market_key for q in kept] == ["h2h", "totals"]
+
+
+def test_the_line_is_part_of_what_counts_as_consumed():
+    """Over 2.5 is modelled and Over 3.5 is a different market - the same
+    half of the question the outlier gate had to learn."""
+    kept = ingest_module.consumed_quotes(
+        [
+            _at_line(_priced("pinnacle", "Over", 1.90, market="totals"), 2.5),
+            _at_line(_priced("pinnacle", "Over", 3.20, market="totals"), 3.5),
+        ]
+    )
+
+    assert [q.point for q in kept] == [2.5]

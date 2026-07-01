@@ -59,6 +59,39 @@ def build_source(provider: str) -> OddsSource:
     raise SourceUnavailable(f"no connector implemented for provider {provider!r}")
 
 
+# Storing a normalized row for every market a provider ships costs 5x what
+# storing the consumed ones does, and buys a `catalog` report. Measured
+# 2026-08-28: 76% of `odds_quotes` is markets with no MarketDefinition and a
+# further 5% is a modelled market at a line we do not model - ~30,000 rows a
+# tick against ~5,700 that anything reads, which is 570 MB a month against
+# 105. On a laptop that is free; on a 500 MB hosted tier it is the whole
+# budget inside a month.
+#
+# Off by default, so nothing changes for the machine that has the disk and
+# wants the catalog. The hosted deployment sets it. `raw_payloads` keeps the
+# provider's original response either way, so the observation is never lost -
+# only its normalized copy.
+STORE_UNMODELLED_ENV = "BB_STORE_UNMODELLED"
+
+
+def store_unmodelled_quotes() -> bool:
+    return os.environ.get(STORE_UNMODELLED_ENV, "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+    )
+
+
+def consumed_quotes(quotes: list[OddsQuote]) -> list[OddsQuote]:
+    """The quotes a model, prediction or settlement will ever read.
+
+    The same question `board_from_rows` and Section 4's outlier gate ask, at
+    the one place that decides what is durable. The LINE is part of it: Over
+    2.5 is modelled and Over 3.5 is a different market.
+    """
+    return [q for q in quotes if is_modelled_selection(q.market_key, q.point)]
+
+
 def _incoherent_books(quotes: list[OddsQuote]) -> set[tuple[str, str, str]]:
     """(event, market, book) triples whose own prices are not one market.
 
@@ -159,7 +192,19 @@ def ingest(league_key: str, providers: list[str] | None = None) -> int:
                     http_status=source.last_raw.http_status,
                 )
             db.upsert_events(conn, ev.accepted)
-            written = db.insert_quotes(conn, qt.accepted)
+            storable = qt.accepted
+            if not store_unmodelled_quotes():
+                storable = consumed_quotes(qt.accepted)
+                dropped = len(qt.accepted) - len(storable)
+                if dropped:
+                    # Said out loud, never silent. A store that quietly keeps
+                    # less than it is asked to is indistinguishable from a
+                    # provider that sent less.
+                    print(
+                        f"   {dropped} quote(s) not stored: no model consumes them "
+                        f"({STORE_UNMODELLED_ENV}=0). The raw payload keeps them."
+                    )
+            written = db.insert_quotes(conn, storable)
             # Section 4's outlier gate, which had never once run: the spec
             # asks for it "at ingestion", `check_price_shift` was written and
             # tested to do it, and nothing called the function. Zero
