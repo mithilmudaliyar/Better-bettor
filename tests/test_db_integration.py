@@ -1131,3 +1131,123 @@ def test_an_in_play_price_is_not_an_anomaly_to_review(conn, run_id):
     conn.commit()
 
     assert _changes_for(conn, run_id) == []
+
+
+# --------------------------------------------------------------------------
+# `reconcile --quarantine`: the one operation here that deletes
+# --------------------------------------------------------------------------
+
+
+def _superseded(run_id, **over):
+    from better_bettor.reconcile import Superseded
+
+    base = dict(
+        event_key=f"ek-{run_id}",
+        rebuilt_key=f"ek-{run_id}-canonical",
+        home_team="Hull City",
+        away_team="Manchester United",
+        commence_time=NOW + timedelta(hours=3),
+        quotes=1,
+        last_quote=NOW,
+        reason="an alias merged this fixture onto another key",
+    )
+    return Superseded(**{**base, **over})
+
+
+def test_quarantine_re_arms_the_append_only_trigger(conn, run_id, tmp_path):
+    """The single most important property in this file, and nothing checked it.
+
+    Deleting from `odds_quotes` means dropping the append-only trigger for the
+    duration - the exact operation Section 22 wants to be impossible by
+    accident. It is re-enabled in a `finally`, and if that ever stopped
+    working the audit trail would be silently writable from then on, with no
+    symptom: every later read looks identical.
+    """
+    from better_bettor import reconcile
+
+    db.upsert_events(conn, [make_event(run_id)])
+    db.insert_quotes(conn, [make_quote(run_id)])
+    conn.commit()
+
+    reconcile.quarantine(conn, [_superseded(run_id)], directory=tmp_path)
+
+    # A different event, so the guard is tested on rows the sweep never saw.
+    other = uuid.uuid4().hex[:12]
+    db.upsert_events(conn, [make_event(other)])
+    db.insert_quotes(conn, [make_quote(other)])
+    conn.commit()
+    with pytest.raises(psycopg.errors.RaiseException):
+        conn.execute(
+            "UPDATE odds_quotes SET decimal_odds = 9.99 WHERE event_key = %s",
+            (f"ek-{other}",),
+        )
+    conn.rollback()
+
+
+def test_quarantine_writes_the_archive_before_it_deletes_anything(conn, run_id, tmp_path):
+    """The ordering IS the safety property, not the file format.
+
+    Recoverable is what makes this operation safe to take at all, so the
+    archive has to contain the rows that are about to stop existing.
+    """
+    from better_bettor import reconcile
+
+    db.upsert_events(conn, [make_event(run_id)])
+    db.insert_quotes(conn, [make_quote(run_id)])
+    conn.commit()
+
+    path = reconcile.quarantine(conn, [_superseded(run_id)], directory=tmp_path)
+
+    archived = json.loads(path.read_text(encoding="utf-8"))
+    assert [e["event_key"] for e in archived["events"]] == [f"ek-{run_id}"]
+    assert [q["event_key"] for q in archived["quotes"]] == [f"ek-{run_id}"]
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM events WHERE event_key=%s", (f"ek-{run_id}",))
+        assert cur.fetchone()[0] == 0, "the event is gone"
+        cur.execute(
+            "SELECT count(*) FROM odds_quotes WHERE event_key=%s", (f"ek-{run_id}",)
+        )
+        assert cur.fetchone()[0] == 0, "and so are its quotes"
+
+
+def test_quarantine_touches_only_the_keys_it_was_given(conn, run_id, tmp_path):
+    """A sweep that takes a neighbour with it is unrecoverable in the way that
+    matters: the archive would not name what it removed."""
+    from better_bettor import reconcile
+
+    bystander = uuid.uuid4().hex[:12]
+    db.upsert_events(conn, [make_event(run_id), make_event(bystander)])
+    db.insert_quotes(conn, [make_quote(run_id), make_quote(bystander)])
+    conn.commit()
+
+    reconcile.quarantine(conn, [_superseded(run_id)], directory=tmp_path)
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM events WHERE event_key=%s", (f"ek-{bystander}",))
+        assert cur.fetchone()[0] == 1
+        cur.execute(
+            "SELECT count(*) FROM odds_quotes WHERE event_key=%s", (f"ek-{bystander}",)
+        )
+        assert cur.fetchone()[0] == 1
+
+
+def test_quarantine_records_what_it_did_in_the_suspect_log(conn, run_id, tmp_path):
+    """Section 22: the operation is destructive, so it has to leave a trace
+    that outlives the rows it removed."""
+    from better_bettor import reconcile
+
+    db.upsert_events(conn, [make_event(run_id)])
+    conn.commit()
+
+    reconcile.quarantine(conn, [_superseded(run_id)], directory=tmp_path)
+
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT detail FROM data_validation_log "
+            "WHERE provider='reconcile' AND detail LIKE %s ORDER BY logged_at DESC LIMIT 1",
+            ("%quarantined%",),
+        )
+        detail = cur.fetchone()[0]
+    assert "quarantined 1 event(s)" in detail
+    assert "prediction(s)" in detail, "the stranding has to be stated, not implied"
