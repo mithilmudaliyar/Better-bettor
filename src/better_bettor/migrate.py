@@ -37,6 +37,7 @@ from pathlib import Path
 import psycopg
 from dotenv import load_dotenv
 
+from better_bettor.canonical import MARKET_ALIASES
 from better_bettor.storage import db
 
 # Quotes for markets nothing consumes are 76% of `odds_quotes` by row count,
@@ -44,12 +45,15 @@ from better_bettor.storage import db
 # 2026-08-28: 449,235 of 591,196 rows, against ~114,000 the pipeline ever
 # reads. They are not copied - `raw_payloads` still holds the provider's
 # original response, so nothing about what was quoted is lost.
-CONSUMED_MARKETS = (
-    "h2h",
-    "totals",
-    "soccer.match_odds/period=ft",
-    "soccer.total_goals/period=ft",
-)
+#
+# DERIVED from the alias table, never listed here. The first version of this
+# constant was hand-copied and was already wrong: it omitted `ML` and
+# `Totals`, odds-api.io's spellings. That connector is dropped from
+# `odds_providers` today and is one registry line from returning, at which
+# point a hand-maintained copy would have silently dropped every quote it
+# produced. A fact written in one file is not enforced in another - and this
+# file learned it the same day it wrote the rule down.
+CONSUMED_MARKETS = tuple(sorted(MARKET_ALIASES))
 
 # The live board `predict` reads is hours old at most, and CLV is measured on
 # the archive rather than on these. Older rows are history nothing queries.

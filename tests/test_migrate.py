@@ -156,3 +156,20 @@ def test_the_projection_survives_a_where_clause():
 
     assert rewritten.startswith('SELECT "a", "b" FROM odds_quotes WHERE ')
     assert "market_key IN (" in rewritten
+
+
+def test_the_consumed_market_list_is_derived_and_not_copied():
+    """The defect this constant shipped with, for about forty minutes.
+
+    It was hand-written as four keys and the alias table has six: `ML` and
+    `Totals` are odds-api.io's spellings. That connector is dropped from
+    `odds_providers` today and CLAUDE.md records it as "one registry line away
+    from returning" - at which point a hand-maintained copy would have
+    silently dropped every quote it produced, on a migration, with no error.
+
+    Rule 3, committed by the file that quotes rule 3.
+    """
+    from better_bettor.canonical import MARKET_ALIASES
+
+    assert set(migrate.CONSUMED_MARKETS) == set(MARKET_ALIASES)
+    assert "ML" in migrate.CONSUMED_MARKETS
