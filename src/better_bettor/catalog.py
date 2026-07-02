@@ -54,8 +54,10 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from better_bettor import ingest
 from better_bettor.canonical import MARKET_ALIASES
 from better_bettor.features import MARKETS
+from better_bettor.ingest import store_unmodelled_quotes
 from better_bettor.predict import MIN_BOOKS_FOR_CONSENSUS
 from better_bettor.registry import load_registry
 from better_bettor.service import CONFIGURED_INTERVAL_SECONDS
@@ -340,6 +342,19 @@ def render(
         # with no way for a reader to reconcile the two.
         f"  {len(supports)} distinct provider market key(s) quoted, of which:",
     ]
+    if not store_unmodelled_quotes():
+        # Otherwise this report reads "2 quoted, 0 untranslated" on a hosted
+        # deployment and means "we translate everything", which is the exact
+        # inversion of the truth: untranslated markets are simply not being
+        # normalised here. `quoted` is a claim about the provider, and with
+        # the filter on this table can only speak for what we kept.
+        lines += [
+            "",
+            "  NOTE: this deployment does not normalise markets nothing consumes",
+            f"  ({ingest.STORE_UNMODELLED_ENV}=0), so the table below is what the",
+            "  pipeline KEEPS, not what the provider ships. `raw_payloads` has the",
+            "  rest. Run this where the full store lives to find new markets.",
+        ]
     lines += [
         f"    {counts[state]:>3}  {state.value}{_canonical_note(supports, state)}"
         for state in Support

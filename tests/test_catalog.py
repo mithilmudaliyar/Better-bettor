@@ -329,3 +329,40 @@ def test_a_table_of_only_untranslated_rows_does_not_explain_a_column_it_lacks():
     )
 
     assert "CANONICAL market's books" not in text
+
+
+def test_a_filtered_deployment_does_not_claim_it_translates_everything(monkeypatch):
+    """The inversion this note exists to prevent.
+
+    With `BB_STORE_UNMODELLED=0` the store holds only h2h and totals, so the
+    header would read "2 quoted, 0 untranslated" - which a reader takes as
+    "we translate everything the provider ships". It is the exact opposite:
+    the untranslated markets were never normalised. "Quoted" is a claim about
+    the provider, and a filtered table cannot make it.
+    """
+    monkeypatch.setenv("BB_STORE_UNMODELLED", "0")
+
+    text = render(
+        "epl",
+        [MarketSupport("h2h", 1077, 22, "h2h", 49108, Support.MODELLED)],
+        [],
+        hours=24,
+    )
+
+    assert "does not normalise markets nothing consumes" in text
+    assert "raw_payloads" in text
+
+
+def test_the_unfiltered_deployment_says_nothing_extra(monkeypatch):
+    """The note is about a configuration, so it must not appear where that
+    configuration is not set - one more unread line on a long report."""
+    monkeypatch.delenv("BB_STORE_UNMODELLED", raising=False)
+
+    text = render(
+        "epl",
+        [MarketSupport("h2h", 1077, 22, "h2h", 49108, Support.MODELLED)],
+        [],
+        hours=24,
+    )
+
+    assert "does not normalise" not in text
