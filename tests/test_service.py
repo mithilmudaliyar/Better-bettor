@@ -1047,3 +1047,23 @@ def test_a_human_asking_for_a_tick_still_overrules_the_cadence(monkeypatch):
 
     assert ticked == [1], "--once without --if-due must still tick immediately"
     assert code == 0
+
+
+def test_a_scheduled_if_due_run_is_still_graded_by_the_quota_guard(monkeypatch):
+    """`--once` skips the budget guard because a human asking for one tick is
+    not a rate. `--once --if-due` IS a rate - six firings a day, forever,
+    unattended - and exempting it would leave the one configuration nobody
+    watches as the only one the guard never grades.
+
+    Phase 10's lesson, in the module that learned it: a guard that passes the
+    case its own documentation warns about is worse than no guard.
+    """
+    monkeypatch.setattr(
+        service, "provider_budget_errors", lambda **_k: ["the_odds_api over its cap"]
+    )
+    monkeypatch.setattr(service, "serve", lambda *a, **k: 0)
+
+    # 2, not 1: a refusal to start is its own exit code, distinct from a tick
+    # that ran and failed. The scheduler can tell them apart; so can a human.
+    assert service.main(["run", "--once", "--if-due"]) == 2, "the scheduler is graded"
+    assert service.main(["run", "--once"]) == 0, "a human's one tick is not"

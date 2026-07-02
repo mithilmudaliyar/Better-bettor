@@ -1062,8 +1062,8 @@ def main(argv: list[str] | None = None) -> int:
         per_tick=len(leagues) * per_league,
         per_league=per_league,
     )
-    # `--once` is a single tick a human asked for, not a rate. The guard is
-    # about a loop left running, so it does not block one deliberate turn.
+    # `--once` alone is a single tick a human asked for, not a rate. The guard
+    # is about a loop left running, so it does not block one deliberate turn.
     # Two guards, two failure modes. The one above protects a sliding hour; this
     # one protects each provider's own plan, whose window may be a month.
     plan_errors = provider_budget_errors(
@@ -1071,7 +1071,15 @@ def main(argv: list[str] | None = None) -> int:
         providers=registry.odds_providers,
         interval_seconds=args.interval,
     )
-    if not args.once and (error or plan_errors):
+    # `--if-due` is the exception, and it is the case that matters most.
+    # A scheduler firing `--once --if-due` six times a day forever IS a rate -
+    # it is the unattended deployment - and exempting it would leave the one
+    # configuration nobody watches as the only one the quota guard never
+    # grades. That is Phase 10's lesson exactly: a guard that passes the case
+    # its own documentation warns about is worse than no guard, because it is
+    # trusted.
+    a_human_asked_for_one = args.once and not args.if_due
+    if not a_human_asked_for_one and (error or plan_errors):
         for message in ([error] if error else []) + plan_errors:
             print(message)
         return 2
