@@ -62,8 +62,20 @@ jobs:
           API_FOOTBALL_KEY: ${{ secrets.API_FOOTBALL_KEY }}
         run: uv run python -m better_bettor.service run --once --if-due
 
+      # Readout, never a verdict. `service status` exits non-zero when the
+      # watchdog is unhappy, which is right for a supervisor on a laptop and
+      # wrong here: letting it fail the job would put "the tick failed" and
+      # "the watchdog is unhappy" under one red X, and they need different
+      # responses. One signal answering two questions is stable only while
+      # nothing forces them apart, and a scheduled run forces them apart on
+      # its first execution against an empty database.
+      #
+      # The liveness half is answered better by GitHub than by the heartbeat
+      # anyway: in this deployment the schedule IS the process, so "did it
+      # run" is a workflow-run record rather than a row in a table.
       - name: What the loop says about itself
         if: always()
+        continue-on-error: true
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: uv run python -m better_bettor.service status
