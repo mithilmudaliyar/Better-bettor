@@ -173,3 +173,40 @@ def test_the_consumed_market_list_is_derived_and_not_copied():
 
     assert set(migrate.CONSUMED_MARKETS) == set(MARKET_ALIASES)
     assert "ML" in migrate.CONSUMED_MARKETS
+
+
+def test_every_table_in_the_schema_is_either_copied_or_deliberately_not():
+    """A table added later must not be silently left behind.
+
+    `PLAN` is a hand-written list, and the schema is the source of truth. The
+    failure mode is the quiet one: someone adds a table, the migration says
+    nothing about it, and the hosted database is missing data nobody notices
+    until they look for it. This is the registry/translator/fetcher rule in a
+    third place - a fact declared in one file and consumed in another needs
+    something that fails when they drift.
+
+    A new table forces a CHOICE here: copy it, or say why not. Both are fine;
+    silence is not.
+    """
+    import re
+    from pathlib import Path
+
+    from better_bettor.storage import db as storage
+
+    schema = (Path(storage.__file__).parent / "schema.sql").read_text(encoding="utf-8")
+    in_schema = set(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", schema))
+
+    copied = {c.table for c in migrate.PLAN}
+    # Re-derivable or reconstruction-only, each for a stated reason.
+    deliberately_not = {
+        "historical_odds",  # 680 MB, a free re-download from football-data
+        "match_results",  # 53 MB, the same
+        "raw_payloads",  # reconstruction material; not needed to resume
+    }
+
+    unaccounted = in_schema - copied - deliberately_not
+    assert not unaccounted, (
+        f"table(s) in schema.sql that the migration neither copies nor "
+        f"excludes: {sorted(unaccounted)}. Add to PLAN, or to the exclusion "
+        f"set with the reason."
+    )
