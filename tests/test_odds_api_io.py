@@ -176,3 +176,23 @@ def test_settled_fixtures_are_not_queried_for_odds():
     odds_calls = [c for c in calls if "/odds" in c]
     assert len(odds_calls) == 1
     assert "eventId=2" in odds_calls[0]
+
+
+def test_this_connector_counts_its_skips_too_though_nothing_runs_it():
+    """It is out of `odds_providers` today and one registry line from
+    returning. Adding the counter only to the two connectors that run is
+    exactly how the gap comes back with it - the same reasoning that let
+    `migrate`'s market list ship missing this provider's two spellings.
+    """
+    from collections import Counter
+
+    skipped = Counter()
+    events, quotes = parse_odds_payload(
+        [{"date": "05/09/2026", "home": "Arsenal", "away": "Chelsea"}],
+        league_key="epl",
+        canonical_key="epl",
+        skipped=skipped,
+    )
+
+    assert events == [] and quotes == []
+    assert skipped["unparseable kickoff"] == 1

@@ -26,6 +26,7 @@ rather than discovered by being cut off.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -108,11 +109,13 @@ class OddsApiIoSource(OddsSource):
             {"events": listing, "odds": payloads},
             200,
         )
+        self.last_skipped = Counter()
         return parse_odds_payload(
             payloads,
             league_key=league_key,
             canonical_key=canonical_key,
             team_alias=team_alias,
+            skipped=self.last_skipped,
         )
 
     def _get(self, path: str, params: dict[str, Any]) -> Any:
@@ -157,6 +160,7 @@ def parse_odds_payload(
     canonical_key: str | None = None,
     observed_at: datetime | None = None,
     team_alias: Callable[[str], str] | None = None,
+    skipped: Counter[str] | None = None,
 ) -> tuple[list[Event], list[OddsQuote]]:
     """Pure parser, separated from transport so it is testable against a
     recorded payload rather than against the network."""
@@ -169,11 +173,21 @@ def parse_odds_payload(
 
     for payload in payloads:
         if not isinstance(payload, dict):
+            if skipped is not None:
+                skipped["event was not an object"] += 1
             continue
         commence = _parse_ts(payload.get("date"))
         home, away = payload.get("home"), payload.get("away")
         if commence is None or not home or not away:
-            continue  # cannot identify the fixture; skipping beats guessing
+            # Skipping beats guessing - and counting beats skipping quietly.
+            # This connector is out of `odds_providers` today and one registry
+            # line from returning; adding the counter only to the two that run
+            # is how the gap comes back with it. See `Source.last_skipped`.
+            if skipped is not None:
+                skipped[
+                    "unparseable kickoff" if commence is None else "missing team name"
+                ] += 1
+            continue
         if team_alias is not None:
             home, away = team_alias(home), team_alias(away)
 
