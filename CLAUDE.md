@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-**Phases 0-10 complete. 933 tests, 86% coverage, lint clean (2026-08-29).**
+**Phases 0-10 complete. 940 tests, 86% coverage, lint clean (2026-08-29).**
 The Phase A observation loop is **RUNNING** since 2026-08-25 — nine leagues,
 h2h + totals, every **28 hours**, autopilot ON, supervised by a Startup-folder
 shim that launches `run-service.cmd`.
@@ -41,6 +41,14 @@ session-pooler URI in `.env` as `SUPABASE_URL`, and five GitHub Actions
 secrets — only the user can supply either.** Plan, sizing and the step ORDER
 are in `docs/HOSTING.md`; prove the workflow before stopping the laptop loop,
 because a failed cutover cannot report itself.
+
+**2026-08-29 also fixed the loudest silence left in the system.** All three
+live connectors dropped a fixture whose kickoff would not parse — silently. A
+format change at the-odds-api, which supplies 21 of the 22 books, would have
+emptied the board while the tick recorded `success`, the watchdog read RUNNING
+and `predict` refused every fixture for want of a consensus, *which reads as
+thin coverage rather than a broken parser*. `Source.last_skipped` counts by
+reason and `ingest` prints it. In `docs/FINDINGS.md`.
 
 **What is left is: keep the loop running, and keep reading its output.** Every
 other track is deferred or gated — items 10 (Telegram) and 11 (basketball) by

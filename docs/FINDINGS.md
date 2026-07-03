@@ -3324,3 +3324,58 @@ left out of every migration. 15 tables, 12 copied, 3 excluded with a stated
 reason; a new one now forces a choice. Third time this rule has become a test
 instead of a sentence, after the registry/translator/fetcher trio and the
 single `team_slug` definition.
+
+### The connectors threw records away and told nobody (2026-08-29)
+
+`football_data`, the archive connector, has always returned its skips, and
+`backfill` has always printed them — "Section 4: a refusal to record is
+reported, never absorbed into 'there was nothing there'". **The three
+connectors that feed the live loop did neither.** All three silently
+`continue` past a fixture whose kickoff will not parse or whose team name is
+missing:
+
+```python
+if commence is None or not home or not away:
+    continue  # cannot identify the fixture; skipping beats guessing
+```
+
+Skipping does beat guessing. Skipping *quietly* is the problem.
+
+**What it costs, concretely.** If the-odds-api changed `commence_time`'s
+format tomorrow — it supplies **21 of the 22 books** on the board — every
+event would be dropped. `ingest` prints "stored 0 new quote(s)". The tick is
+recorded `success`. The watchdog reads RUNNING. And `predict` refuses every
+fixture for want of a three-book consensus, **which reads as thin coverage
+rather than as a broken parser** — a misdiagnosis the data would actively
+support, on an unattended loop, with the same shape as the monthly-cap defect
+Phase 10 already found: silence that looks like health.
+
+`Source.last_skipped` is a `Counter`, cleared per fetch, filled by reason:
+
+| reason | means |
+|---|---|
+| `unparseable kickoff` | the format changed, or the provider sent junk |
+| `missing team name` | the fixture cannot be identified at all |
+| `bookmaker with no key` / `market with no key` | structure changed |
+| `outcome missing a name or a price` | an incomplete selection |
+| `quote failed validation` | Section 22's bounds refused it at construction |
+
+**A suspended selection is deliberately not counted.** It is a real market
+state, not a malformed one, and it happens thousands of times a tick — it
+would bury every reason that means something under the one that never does.
+That distinction is the same one `Breaker.tripped` and `Criterion.met` make:
+"there is nothing here" and "I could not tell" are different facts.
+
+`ingest` prints it, because a counter with no reader is a guard nobody has —
+rule 4, which this project has now had to apply to its own new code twice in
+one day.
+
+**All three connectors, including the one that does not run.** `odds_api_io`
+is out of `odds_providers` and CLAUDE.md calls it "one registry line away from
+returning". Fixing only the two that run is exactly how the gap comes back
+with it — and that is not hypothetical: `migrate.CONSUMED_MARKETS` shipped
+that same morning missing this provider's two market spellings, on that same
+reasoning, and had to be corrected an hour later.
+
+The counter argument is optional on every parser, so no existing caller or
+test changed.
