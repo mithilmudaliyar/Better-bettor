@@ -12,6 +12,7 @@ Prices are requested in decimal format at source, satisfying Section 3's
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -106,9 +107,10 @@ class TheOddsApiSource(OddsSource):
             raise SourceUnavailable(f"unparseable JSON: {exc}") from exc
 
         self._record_raw(endpoint, payload, response.status_code)
+        self.last_skipped = Counter()
         return parse_odds_payload(
             payload, league_key=league_key, canonical_key=canonical_key,
-            team_alias=team_alias,
+            team_alias=team_alias, skipped=self.last_skipped,
         )
 
 
@@ -119,6 +121,7 @@ def parse_odds_payload(
     canonical_key: str | None = None,
     observed_at: datetime | None = None,
     team_alias: Callable[[str], str] | None = None,
+    skipped: Counter[str] | None = None,
 ) -> tuple[list[Event], list[OddsQuote]]:
     """Pure parser, separated from transport so it is unit-testable against
     recorded fixtures (Section 23: connector parsing tests are part of delivery).
@@ -147,7 +150,15 @@ def parse_odds_payload(
         commence = _parse_ts(raw_event.get("commence_time"))
         home, away = raw_event.get("home_team"), raw_event.get("away_team")
         if commence is None or not home or not away:
-            continue  # cannot identify the fixture; skipping beats guessing
+            # Skipping beats guessing - and counting beats skipping quietly.
+            # This provider supplies 21 of the 22 books on the board, so a
+            # format change here empties it while every other signal still
+            # reads healthy. See `Source.last_skipped`.
+            if skipped is not None:
+                skipped[
+                    "unparseable kickoff" if commence is None else "missing team name"
+                ] += 1
+            continue
         if team_alias is not None:
             home, away = team_alias(home), team_alias(away)
 
@@ -168,14 +179,18 @@ def parse_odds_payload(
         for book in raw_event.get("bookmakers", []):
             book_key = book.get("key")
             if not book_key:
+                if skipped is not None:
+                    skipped["bookmaker with no key"] += 1
                 continue
             for market in book.get("markets", []):
                 market_key = market.get("key")
                 if not market_key:
+                    if skipped is not None:
+                        skipped["market with no key"] += 1
                     continue
                 updated = _parse_ts(market.get("last_update"))
                 for outcome in market.get("outcomes", []):
-                    quote = _build_quote(
+                    quote, reason = _build_quote(
                         event_key=event_key,
                         market_key=market_key,
                         book_key=book_key,
@@ -186,6 +201,8 @@ def parse_odds_payload(
                     )
                     if quote is not None:
                         quotes.append(quote)
+                    elif reason is not None and skipped is not None:
+                        skipped[reason] += 1
 
     return events, quotes
 
@@ -199,10 +216,11 @@ def _build_quote(
     observed_at: datetime,
     source_updated_at: datetime | None,
     provenance: Provenance,
-) -> OddsQuote | None:
+) -> tuple[OddsQuote | None, str | None]:
+    """The quote, and why there is none."""
     name, price = outcome.get("name"), outcome.get("price")
     if not name or price is None:
-        return None
+        return None, "outcome missing a name or a price"
     try:
         return OddsQuote(
             event_key=event_key,
@@ -214,11 +232,13 @@ def _build_quote(
             source_updated_at=source_updated_at,
             point=outcome.get("point"),
             provenance=provenance,
-        )
+        ), None
     except (ValueError, TypeError):
         # Section 22: a malformed price is rejected, never coerced into
-        # something plausible that would quietly corrupt a feature.
-        return None
+        # something plausible that would quietly corrupt a feature - and
+        # counted, so a provider-side change is not an empty board nobody
+        # queries.
+        return None, "quote failed validation"
 
 
 def _parse_ts(value: Any) -> datetime | None:

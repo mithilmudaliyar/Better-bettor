@@ -460,3 +460,70 @@ def test_a_price_that_fails_the_sanity_bounds_is_counted():
 
     assert quotes == []
     assert skipped["quote failed validation"] == 1
+
+
+def test_the_odds_api_counts_what_it_throws_away_too():
+    """The same defect in the connector that matters most.
+
+    the-odds-api supplies 21 of the 22 books on the live board, so a format
+    change here empties it while every other signal still reads healthy: the
+    tick records `success`, the watchdog reads RUNNING, and `predict` refuses
+    every fixture for want of a consensus - which looks like thin coverage,
+    not like a broken parser.
+    """
+    from collections import Counter
+
+    from better_bettor.sources.the_odds_api import parse_odds_payload
+
+    skipped = Counter()
+    events, quotes = parse_odds_payload(
+        [
+            {
+                "id": "abc",
+                "commence_time": "05/09/2026 14:00",  # not ISO-8601
+                "home_team": "Arsenal",
+                "away_team": "Chelsea",
+            }
+        ],
+        league_key="soccer_epl",
+        canonical_key="epl",
+        skipped=skipped,
+    )
+
+    assert events == [] and quotes == []
+    assert skipped["unparseable kickoff"] == 1
+
+
+def test_a_price_the_sanity_bounds_refuse_is_counted_by_this_parser_as_well():
+    from collections import Counter
+
+    from better_bettor.sources.the_odds_api import parse_odds_payload
+
+    skipped = Counter()
+    _events, quotes = parse_odds_payload(
+        [
+            {
+                "id": "abc",
+                "commence_time": "2026-09-05T14:00:00Z",
+                "home_team": "Arsenal",
+                "away_team": "Chelsea",
+                "bookmakers": [
+                    {
+                        "key": "pinnacle",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                "outcomes": [{"name": "Arsenal", "price": 0.5}],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+        league_key="soccer_epl",
+        canonical_key="epl",
+        skipped=skipped,
+    )
+
+    assert quotes == []
+    assert skipped["quote failed validation"] == 1
