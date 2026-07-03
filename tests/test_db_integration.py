@@ -1251,3 +1251,115 @@ def test_quarantine_records_what_it_did_in_the_suspect_log(conn, run_id, tmp_pat
         detail = cur.fetchone()[0]
     assert "quarantined 1 event(s)" in detail
     assert "prediction(s)" in detail, "the stranding has to be stated, not implied"
+
+
+# --------------------------------------------------------------------------
+# The overround bound, at BOTH observations
+# --------------------------------------------------------------------------
+
+
+def _book(run_id, outcome, price, *, minutes_ago, book="betfair_ex_uk"):
+    return make_quote(
+        run_id,
+        outcome_name=outcome,
+        decimal_odds=price,
+        bookmaker_key=book,
+        observed_at=NOW - timedelta(minutes=minutes_ago),
+    )
+
+
+def test_an_incoherent_book_is_refused_even_when_only_the_OLDER_price_is_absurd(
+    conn, run_id
+):
+    """The gap that let all 23 surviving flags through.
+
+    Betfair's Brighton-Leeds h2h summed to 1.7150 with the Draw at 1.08, then
+    1.0507 one observation later. A filter reading only the newest prices
+    calls that book healthy - and the move it then reports, 1.08 -> 3.65, is
+    the ladder filling in rather than a price changing its mind.
+
+    An exchange quotes best-available, so an unmatched selection sits at the
+    far end and the three numbers stop being one market. Comparing against
+    that is comparing against an artefact.
+    """
+    db.upsert_events(conn, [make_event(run_id)])
+    db.insert_quotes(
+        conn,
+        [
+            # THEN: overround 1.7150, an empty Draw at 1.08
+            _book(run_id, "Home", 1.78, minutes_ago=40),
+            _book(run_id, "Draw", 1.08, minutes_ago=40),
+            _book(run_id, "Away", 4.40, minutes_ago=40),
+            # NOW: overround 1.0507, a perfectly normal exchange book
+            _book(run_id, "Home", 1.82, minutes_ago=1),
+            _book(run_id, "Draw", 3.65, minutes_ago=1),
+            _book(run_id, "Away", 4.40, minutes_ago=1),
+        ],
+    )
+    conn.commit()
+
+    changes = [
+        (previous, current)
+        for event_key, *_rest, previous, current in db.consecutive_price_changes(
+            conn, "cloudbet", "epl", since=NOW - timedelta(hours=1)
+        )
+        if event_key == f"ek-{run_id}"
+    ]
+
+    assert changes == [], "the older side was not a book, so this is not a move"
+
+
+def test_a_coherent_book_at_both_ends_is_still_reported(conn, run_id):
+    """The guard must not refuse the thing it is guarding. A real move at a
+    real book is exactly what Section 4's gate exists to surface."""
+    db.upsert_events(conn, [make_event(run_id)])
+    db.insert_quotes(
+        conn,
+        [
+            _book(run_id, "Home", 2.05, minutes_ago=40, book="williamhill"),
+            _book(run_id, "Draw", 3.60, minutes_ago=40, book="williamhill"),
+            _book(run_id, "Away", 3.30, minutes_ago=40, book="williamhill"),
+            _book(run_id, "Home", 3.40, minutes_ago=1, book="williamhill"),
+            _book(run_id, "Draw", 3.50, minutes_ago=1, book="williamhill"),
+            _book(run_id, "Away", 2.10, minutes_ago=1, book="williamhill"),
+        ],
+    )
+    conn.commit()
+
+    moved = {
+        (outcome, previous, current)
+        for event_key, _m, outcome, *_rest, previous, current in (
+            db.consecutive_price_changes(
+                conn, "cloudbet", "epl", since=NOW - timedelta(hours=1)
+            )
+        )
+        if event_key == f"ek-{run_id}"
+    }
+
+    assert ("Home", 2.05, 3.40) in moved
+    assert ("Away", 3.30, 2.10) in moved
+
+
+def test_a_half_seen_book_sums_low_and_is_kept(conn, run_id):
+    """An incomplete book sums LOW, and that is the safe direction: this
+    excludes prices that cannot be read, and must not exclude ones we simply
+    have not seen all of - which is most boards, early."""
+    db.upsert_events(conn, [make_event(run_id)])
+    db.insert_quotes(
+        conn,
+        [
+            _book(run_id, "Home", 2.05, minutes_ago=40, book="williamhill"),
+            _book(run_id, "Home", 3.40, minutes_ago=1, book="williamhill"),
+        ],
+    )
+    conn.commit()
+
+    changes = [
+        (previous, current)
+        for event_key, *_rest, previous, current in db.consecutive_price_changes(
+            conn, "cloudbet", "epl", since=NOW - timedelta(hours=1)
+        )
+        if event_key == f"ek-{run_id}"
+    ]
+
+    assert changes == [(2.05, 3.40)]

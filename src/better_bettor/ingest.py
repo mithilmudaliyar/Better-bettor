@@ -13,7 +13,6 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from collections import defaultdict
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,7 +20,6 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from better_bettor.canonical import is_modelled_selection
-from better_bettor.features import MAX_PLAUSIBLE_OVERROUND
 from better_bettor.models import OddsQuote
 from better_bettor.registry import load_registry
 from better_bettor.sources.base import OddsSource, OddsSourcePool, SourceUnavailable
@@ -90,35 +88,6 @@ def consumed_quotes(quotes: list[OddsQuote]) -> list[OddsQuote]:
     2.5 is modelled and Over 3.5 is a different market.
     """
     return [q for q in quotes if is_modelled_selection(q.market_key, q.point)]
-
-
-def _incoherent_books(quotes: list[OddsQuote]) -> set[tuple[str, str, str]]:
-    """(event, market, book) triples whose own prices are not one market.
-
-    The same rule `features._fair_probabilities` applies before de-vigging, at
-    the one other place that has to answer "is this a price we can read": an
-    exchange quotes best-available, so an unmatched selection sits at the far
-    end of the ladder and the numbers stop being a book. Section 4's outlier
-    gate was comparing those against their own previous ladder top and
-    reporting 318% "price moves".
-
-    Only meaningful once the caller has narrowed to modelled markets, where
-    the outcome count is known - a 20-outcome correct-score market overrounds
-    far past this bound legitimately.
-
-    An incomplete book sums LOW and is kept, which is the safe direction: this
-    excludes prices we cannot read, and must not exclude ones we simply have
-    not seen all of.
-    """
-    prices: dict[tuple[str, str, str, float | None], list[float]] = defaultdict(list)
-    for quote in quotes:
-        key = (quote.event_key, quote.market_key, quote.bookmaker_key, quote.point)
-        prices[key].append(quote.decimal_odds)
-    return {
-        key[:3]
-        for key, book in prices.items()
-        if sum(1.0 / price for price in book) > MAX_PLAUSIBLE_OVERROUND
-    }
 
 
 def ingest(league_key: str, providers: list[str] | None = None) -> int:
@@ -222,7 +191,6 @@ def ingest(league_key: str, providers: list[str] | None = None) -> int:
             # filters - a big genuine move is exactly what a real injury does,
             # and the quote is already stored by the time this runs.
             shifts = []
-            incoherent = _incoherent_books(qt.accepted)
             for event_key, market, outcome, book, point, previous, current in (
                 db.consecutive_price_changes(
                     conn, source.provider, league_key, since=started
@@ -245,21 +213,23 @@ def ingest(league_key: str, providers: list[str] | None = None) -> int:
                 # 2.5 and which were 4.5. That is the same defect one level
                 # down, and it is why the line is in `detail` below.
                 #
-                # A third clause is upstream, in the SQL: pre-match only.
-                # 71 of the 94 flags that survived the two below, measured
-                # over a week of stored quotes, were on fixtures that had
-                # already kicked off - an in-play price collapsing to 1.01 is
-                # the match happening, not an anomaly.
+                # Two more clauses are upstream, in the SQL, because both need
+                # data this loop does not hold. Pre-match only: 71 of the 94
+                # flags that survived the market filter were on fixtures that
+                # had already kicked off, and 2.10 -> 1.01 in play is the match
+                # happening. And a plausible overround at BOTH observations:
+                # the incoherent side is usually the OLDER one, so a filter
+                # reading only the current tick called the book healthy and
+                # passed the artefact through - which was all 23 of the flags
+                # that used to survive everything else.
                 #
-                # Both clauses here are needed. The 5pp bar was calibrated on "52
+                # This clause is needed. The 5pp bar was calibrated on "52
                 # of 52 flags on markets this system models" - and h2h_lay is
                 # not a modelled market, so 41 of those 52 were the exchange
                 # lay ladder, where an empty book is not a price that moved.
                 # Dropping only the micro-markets would leave exactly the
                 # rows the calibration got wrong, looking cleaned.
                 if not is_modelled_selection(market, point):
-                    continue
-                if (event_key, market, book) in incoherent:
                     continue
                 issue = check_price_shift(previous, current)
                 if issue is None:

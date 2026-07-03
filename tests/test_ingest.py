@@ -231,50 +231,10 @@ def _priced(book: str, outcome: str, price: float, *, market="h2h") -> OddsQuote
     )
 
 
-def test_an_exchange_ladder_is_not_a_book_the_gate_can_read():
-    """A real betfair ladder from the working database, 2026-08-28.
-
-    An exchange quotes best-available, so a selection nobody is offering sits
-    at the far end of the ladder and the three numbers stop being one market:
-    every one of these is 1.06-1.08, an overround of 2.81 where a book runs
-    1.03-1.14. `features._fair_probabilities` already refuses them; the
-    outlier gate was comparing them against their own previous ladder top and
-    reporting the swing as a price move.
-    """
-    # 1/1.08 + 1/1.06 + 1/1.06 = 2.8127, the worst of 218 measured betfair
-    # events. The worst traditional book on the same board is 1.1413.
-    incoherent = ingest_module._incoherent_books(
-        [
-            _priced("betfair_ex_uk", "Home", 1.08),
-            _priced("betfair_ex_uk", "Draw", 1.06),
-            _priced("betfair_ex_uk", "Away", 1.06),
-        ]
-    )
-    assert ("epl:2026-08-29:arsenal:chelsea", "h2h", "betfair_ex_uk") in incoherent
-
-
-def test_a_traditional_book_is_read_normally():
-    # williamhill on Brentford v Tottenham, overround 1.0686. A real margin
-    # must not be mistaken for an unreadable one, or the gate goes blind.
-    assert ingest_module._incoherent_books(
-        [
-            _priced("williamhill", "Home", 2.05),
-            _priced("williamhill", "Draw", 3.60),
-            _priced("williamhill", "Away", 3.30),
-        ]
-    ) == set()
-
-
-def test_a_half_seen_book_is_kept_rather_than_excluded():
-    """An incomplete book sums LOW, and that is the safe direction.
-
-    This filter excludes prices that cannot be read. A book we have simply
-    not seen all of is a different thing, and dropping it would silence the
-    gate on partial boards - which is most of them, early.
-    """
-    assert ingest_module._incoherent_books(
-        [_priced("williamhill", "Home", 2.05), _priced("williamhill", "Draw", 3.60)]
-    ) == set()
+# The overround bound these three used to test moved into
+# `db.consecutive_price_changes`, where both observations are available - see
+# test_db_integration.py. It could not stay here: the incoherent side is
+# usually the OLDER price, and this module only ever holds the current tick.
 
 
 @pytest.mark.parametrize(

@@ -27,7 +27,7 @@ from typing import Any
 
 import psycopg
 
-from better_bettor.features import MARKETS, MATCH_ODDS
+from better_bettor.features import MARKETS, MATCH_ODDS, MAX_PLAUSIBLE_OVERROUND
 from better_bettor.models import (
     Event,
     HistoricalOdds,
@@ -173,7 +173,12 @@ def insert_quotes(conn: psycopg.Connection, quotes: Iterable[OddsQuote]) -> int:
 
 
 def consecutive_price_changes(
-    conn: psycopg.Connection, provider: str, league_key: str, *, since: datetime
+    conn: psycopg.Connection,
+    provider: str,
+    league_key: str,
+    *,
+    since: datetime,
+    max_overround: float = MAX_PLAUSIBLE_OVERROUND,
 ) -> list[tuple[str, str, str, str, float | None, float, float]]:
     """Each selection's newest price and the one before it, where they differ.
 
@@ -192,6 +197,12 @@ def consecutive_price_changes(
 
     Restricted to fixtures that have not kicked off, for the same reason: an
     in-play price is not an anomaly, and nothing downstream reads one.
+
+    And to books whose own prices sum to a plausible overround at BOTH
+    observations - see `max_overround`. An exchange quotes best-available, so
+    an unmatched selection sits at the far end of the ladder and the numbers
+    stop being one market; comparing against that is comparing against an
+    artefact rather than a price.
     """
     with conn.cursor() as cur:
         cur.execute(
@@ -226,11 +237,28 @@ def consecutive_price_changes(
                   -- anything either.
                   AND e.commence_time > now()
             )
+            , priced AS (
+                -- The book's own overround at each observation, over the
+                -- outcomes it priced at that rank. `_fair_probabilities`
+                -- applies this bound before de-vigging; the gate has to apply
+                -- it at BOTH ends, because the incoherent side is usually the
+                -- OLDER one - an exchange ladder that has since filled in.
+                -- Measured: betfair's Brighton-Leeds h2h was 1.7150 when the
+                -- Draw sat at 1.08 and 1.0507 one observation later, so a
+                -- filter looking only at the newest prices called the book
+                -- healthy and passed the artefact through. All 23 flags that
+                -- survived the other two clauses were this.
+                SELECT *, sum(1.0 / decimal_odds) OVER (
+                             PARTITION BY event_key, market_key,
+                                          bookmaker_key, point, rn
+                         ) AS overround
+                FROM ranked
+            )
             SELECT curr.event_key, curr.market_key, curr.outcome_name,
                    curr.bookmaker_key, curr.point,
                    prev.decimal_odds, curr.decimal_odds
-            FROM ranked curr
-            JOIN ranked prev
+            FROM priced curr
+            JOIN priced prev
               ON prev.event_key = curr.event_key
              AND prev.market_key = curr.market_key
              AND prev.outcome_name = curr.outcome_name
@@ -240,8 +268,13 @@ def consecutive_price_changes(
             WHERE curr.rn = 1
               AND curr.observed_at >= %s
               AND curr.decimal_odds <> prev.decimal_odds
+              -- An INCOMPLETE book sums low and is kept, which is the safe
+              -- direction: this excludes prices that cannot be read, and must
+              -- not exclude ones we simply have not seen all of.
+              AND curr.overround <= %s
+              AND prev.overround <= %s
             """,
-            (provider, league_key, since),
+            (provider, league_key, since, max_overround, max_overround),
         )
         return [
             (
