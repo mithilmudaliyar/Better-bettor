@@ -21,6 +21,7 @@ arm step, and is not reachable from here.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -98,12 +99,14 @@ class CloudbetSource(OddsSource):
             raise SourceUnavailable(f"unparseable JSON: {exc}") from exc
 
         self._record_raw(endpoint, payload, response.status_code)
+        self.last_skipped = Counter()
         return parse_competition_payload(
             payload,
             league_key=league_key,
             canonical_key=canonical_key,
             allowed_markets=self._markets,
             team_alias=team_alias,
+            skipped=self.last_skipped,
         )
 
 
@@ -115,6 +118,7 @@ def parse_competition_payload(
     observed_at: datetime | None = None,
     allowed_markets: tuple[str, ...] | None = None,
     team_alias: Callable[[str], str] | None = None,
+    skipped: Counter[str] | None = None,
 ) -> tuple[list[Event], list[OddsQuote]]:
     """Pure parser over Cloudbet's nested shape, testable against fixtures.
 
@@ -137,6 +141,13 @@ def parse_competition_payload(
         home = _team_name(raw_event.get("home"))
         away = _team_name(raw_event.get("away"))
         if commence is None or not home or not away:
+            # Counted, never silent. This `continue` is the whole fixture, so
+            # a provider changing one field's format empties the board while
+            # the tick still records `success` - see `Source.last_skipped`.
+            if skipped is not None:
+                skipped[
+                    "unparseable kickoff" if commence is None else "missing team name"
+                ] += 1
             continue
         if team_alias is not None:
             home, away = team_alias(home), team_alias(away)
@@ -168,7 +179,7 @@ def parse_competition_payload(
                 continue
             for submarket_key, submarket in (market.get("submarkets") or {}).items():
                 for selection in submarket.get("selections") or []:
-                    quote = _build_quote(
+                    quote, reason = _build_quote(
                         event_key=event_key,
                         market_key=f"{market_key}/{submarket_key}",
                         selection=selection,
@@ -177,6 +188,8 @@ def parse_competition_payload(
                     )
                     if quote is not None:
                         quotes.append(quote)
+                    elif reason is not None and skipped is not None:
+                        skipped[reason] += 1
 
     return events, quotes
 
@@ -201,12 +214,17 @@ def _build_quote(
     selection: dict[str, Any],
     observed_at: datetime,
     provenance: Provenance,
-) -> OddsQuote | None:
+) -> tuple[OddsQuote | None, str | None]:
+    """The quote, and why there is none. `(None, None)` is a real market
+    state (suspended); `(None, reason)` is something that should be counted."""
     if selection.get("status") != _TRADEABLE:
-        return None
+        # A suspended selection is a real market state, not a malformed one.
+        # Counting it would bury the reasons that mean something under the one
+        # that happens thousands of times a tick.
+        return None, None
     outcome, price = selection.get("outcome"), selection.get("price")
     if not outcome or price is None:
-        return None
+        return None, "selection missing an outcome or a price"
     # Lay prices are a different instrument from back prices and must not be
     # blended with them; the side is kept in the market key.
     side = selection.get("side")
@@ -222,9 +240,12 @@ def _build_quote(
             observed_at=observed_at,
             point=_extract_point(selection.get("params")),
             provenance=provenance,
-        )
+        ), None
     except (ValueError, TypeError):
-        return None
+        # A price that fails `OddsQuote`'s Section 22 sanity bounds - odds <=
+        # 1.0, a naive timestamp. Dropping it is right; dropping it silently
+        # is how a provider-side change becomes an empty board nobody queries.
+        return None, "quote failed validation"
 
 
 def _extract_point(params: Any) -> float | None:

@@ -12,6 +12,7 @@ one provider is exhausted, the pool routes to another that still has budget.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -81,6 +82,18 @@ class Source(ABC):
         # persist it. Cleared at the start of each call so a stale payload can
         # never be stored against a later, failed fetch.
         self.last_raw: RawResponse | None = None
+        # What the parser threw away, by reason. Section 4's governing rule is
+        # that a failure to observe never collapses into an observation of
+        # nothing - and every live connector was silently `continue`-ing past a
+        # fixture with an unparseable kickoff or a missing team name. If a
+        # provider changed one field's format, every event would vanish, the
+        # tick would record `success`, and the watchdog would read RUNNING.
+        # Silence that looks like health.
+        #
+        # `football_data` has always returned its skips and `backfill` has
+        # always printed them. This is that lesson reaching the siblings it
+        # never travelled to.
+        self.last_skipped: Counter[str] = Counter()
 
     def _record_raw(self, endpoint: str, payload: Any, http_status: int | None = None) -> None:
         self.last_raw = RawResponse(endpoint=endpoint, payload=payload, http_status=http_status)

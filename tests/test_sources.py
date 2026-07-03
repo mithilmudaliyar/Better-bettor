@@ -346,3 +346,117 @@ def tmp_registry(body):
     path = Path(tempfile.mkdtemp()) / "registry.yaml"
     path.write_text(textwrap.dedent(body), encoding="utf-8")
     return path
+
+
+# --------------------------------------------------------------------------
+# What the parser throws away (Section 4)
+# --------------------------------------------------------------------------
+
+
+def _cloudbet_payload(**event_over):
+    event = {
+        "id": 1,
+        "cutoffTime": "2026-09-05T14:00:00Z",
+        "home": {"name": "Arsenal"},
+        "away": {"name": "Chelsea"},
+        "markets": {
+            "soccer.match_odds": {
+                "submarkets": {
+                    "period=ft": {
+                        "selections": [
+                            {"outcome": "home", "price": 2.1, "status": "SELECTION_ENABLED"}
+                        ]
+                    }
+                }
+            }
+        },
+    }
+    event.update(event_over)
+    return {"events": [event]}
+
+
+def test_a_fixture_with_an_unparseable_kickoff_is_counted_not_dropped_quietly():
+    """The failure this counter exists for looks exactly like a quiet day.
+
+    If Cloudbet changed `cutoffTime`'s format, every event would vanish, the
+    tick would still record `success`, and the watchdog would still read
+    RUNNING - silence that looks like health. `football_data` has always
+    returned its skips and `backfill` has always printed them; this is that
+    lesson reaching the sibling it never travelled to.
+    """
+    from collections import Counter
+
+    from better_bettor.sources.cloudbet import parse_competition_payload
+
+    skipped = Counter()
+    events, quotes = parse_competition_payload(
+        _cloudbet_payload(cutoffTime="05/09/2026 14:00"),
+        league_key="soccer-england-premier-league",
+        canonical_key="epl",
+        skipped=skipped,
+    )
+
+    assert events == [] and quotes == []
+    assert skipped["unparseable kickoff"] == 1
+
+
+def test_a_fixture_with_no_team_name_is_counted_under_its_own_reason():
+    from collections import Counter
+
+    from better_bettor.sources.cloudbet import parse_competition_payload
+
+    skipped = Counter()
+    parse_competition_payload(
+        _cloudbet_payload(home={}),
+        league_key="soccer-england-premier-league",
+        canonical_key="epl",
+        skipped=skipped,
+    )
+
+    assert skipped["missing team name"] == 1
+    assert "unparseable kickoff" not in skipped, "two failures, two reasons"
+
+
+def test_a_suspended_selection_is_a_market_state_and_is_not_counted():
+    """It happens thousands of times a tick. Counting it would bury the
+    reasons that mean something under the one that never does."""
+    from collections import Counter
+
+    from better_bettor.sources.cloudbet import parse_competition_payload
+
+    payload = _cloudbet_payload()
+    selection = payload["events"][0]["markets"]["soccer.match_odds"]["submarkets"][
+        "period=ft"
+    ]["selections"][0]
+    selection["status"] = "SELECTION_SUSPENDED"
+
+    skipped = Counter()
+    events, quotes = parse_competition_payload(
+        payload, league_key="x", canonical_key="epl", skipped=skipped
+    )
+
+    assert len(events) == 1, "the fixture is real; only the price is unavailable"
+    assert quotes == []
+    assert skipped == Counter(), "a suspended market is not a malformed one"
+
+
+def test_a_price_that_fails_the_sanity_bounds_is_counted():
+    """Section 22 refuses odds <= 1.0 at construction. Dropping such a quote is
+    right; dropping it silently is how a provider-side change becomes an empty
+    board nobody queries."""
+    from collections import Counter
+
+    from better_bettor.sources.cloudbet import parse_competition_payload
+
+    payload = _cloudbet_payload()
+    payload["events"][0]["markets"]["soccer.match_odds"]["submarkets"]["period=ft"][
+        "selections"
+    ][0]["price"] = 0.5
+
+    skipped = Counter()
+    _events, quotes = parse_competition_payload(
+        payload, league_key="x", canonical_key="epl", skipped=skipped
+    )
+
+    assert quotes == []
+    assert skipped["quote failed validation"] == 1

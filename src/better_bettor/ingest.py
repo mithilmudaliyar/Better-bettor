@@ -177,6 +177,12 @@ def ingest(league_key: str, providers: list[str] | None = None) -> int:
         # missing rows that are all present.
         rejected = (len(events) - len(ev.accepted)) + (len(quotes) - len(qt.accepted))
         flagged = len(ev.issues) + len(qt.issues) - rejected
+        # What the PARSER threw away, which `validate_*` never sees: a fixture
+        # with an unparseable kickoff never becomes an Event to be validated.
+        # Reported here because a counter with no reader is a guard nobody has,
+        # and the failure it exists for looks exactly like a quiet day.
+        for reason, count in sorted(source.last_skipped.items()):
+            print(f"   parser skipped {count} record(s): {reason}")
         if rejected:
             print(f"   held back {rejected} record(s) for review")
         if flagged:
