@@ -3278,3 +3278,49 @@ a problem that machine does not have, would be the trade this project keeps
 refusing. The workflow sets it; nothing else does. `raw_payloads` keeps the
 provider's original response either way, and the dropped count prints on every
 tick.
+
+#### 5. Three defects in the migration work, found by auditing it an hour after writing it
+
+The same reading pass, turned on the code from earlier the same day. All three
+are this project's existing rules, re-broken by the person quoting them.
+
+**`migrate.CONSUMED_MARKETS` was hand-copied, and was already wrong.** It
+listed four keys; `canonical.MARKET_ALIASES` has six — `ML` and `Totals` are
+odds-api.io's spellings. That connector is dropped from `odds_providers` today
+and CLAUDE.md records it as "one registry line away from returning", at which
+point the migration would have silently dropped every quote it produced: no
+error, just a `market_key IN (...)` that does not name them. Derived from the
+alias table now, with a test that fails if they drift.
+
+*Rule 3, committed by a file that quotes rule 3 in its own docstring, on the
+day the rule was re-learned from `_slug` living in three modules. It is not a
+rule you learn once.*
+
+**The scheduled deployment was the only configuration the quota guard
+skipped.** `--once` bypasses the budget check, correctly: a human asking for
+one tick is not a rate. But `--once --if-due` is a scheduler firing six times
+a day forever — a rate by any definition, and the only configuration nobody
+watches. Add a tenth league or a third market and the-odds-api's 500/month
+would be blown with no refusal, in the one place no human reads the output.
+
+*Phase 10's lesson, in the module that learned it: a guard that passes the
+case its own documentation warns about is worse than no guard, because it is
+trusted.*
+
+**The CI readout was also the verdict.** `service status` exits non-zero when
+the watchdog is unhappy — right for a supervisor, wrong as a job's last step.
+It put "the tick failed" and "the watchdog is unhappy" under one red X, and it
+would have gone red on its very first run: against a database where autopilot
+has never been toggled, `NEVER_STARTED` is not healthy, so a workflow whose
+tick worked perfectly would fail on its debut and teach the reader to ignore
+the colour.
+
+*One signal answering two questions is stable only while nothing forces them
+apart — and a scheduled run forces them apart on its first execution.*
+
+**And one guard added rather than fixed:** `PLAN` is hand-written while
+`schema.sql` is the source of truth, so a table added later would be silently
+left out of every migration. 15 tables, 12 copied, 3 excluded with a stated
+reason; a new one now forces a choice. Third time this rule has become a test
+instead of a sentence, after the registry/translator/fetcher trio and the
+single `team_slug` definition.
