@@ -18,6 +18,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from better_bettor.canonical import is_modelled_selection
+from better_bettor.ingest import store_unmodelled_quotes
 from better_bettor.registry import load_registry
 from better_bettor.sources import football_data
 from better_bettor.sources.base import SourceUnavailable
@@ -131,7 +133,20 @@ def backfill(
                 conn.commit()
             continue
 
-        print(f"   parsed {len(archive.results)} results / {len(archive.odds)} price rows")
+        odds = archive.odds
+        if not store_unmodelled_quotes():
+            # The same switch `ingest` honours, on the same question, because
+            # the archive refills what the live path stops recording. The
+            # hosted loop backfills the current season every tick, so a filter
+            # applied only to live quotes leaves asian_handicap growing on a
+            # 500 MB tier forever - and HOSTING.md's sizing already assumed it
+            # was gone. Section 4: the refusal is printed, never absorbed.
+            odds = [o for o in odds if is_modelled_selection(o.market_key, o.point)]
+            dropped = len(archive.odds) - len(odds)
+            if dropped:
+                print(f"   dropped {dropped} price row(s) for markets nothing models")
+
+        print(f"   parsed {len(archive.results)} results / {len(odds)} price rows")
         for reason in archive.skipped:
             # Section 4: a refusal to record is reported, never absorbed into
             # "there was nothing there".
@@ -142,10 +157,10 @@ def backfill(
                 conn, provider=PROVIDER, endpoint=url, payload=raw_csv, league_key=league_key,
             )
             db.upsert_match_results(conn, archive.results, source_file=url)
-            db.upsert_historical_odds(conn, archive.odds, source_file=url)
+            db.upsert_historical_odds(conn, odds, source_file=url)
             db.record_run(
                 conn, provider=PROVIDER, outcome="success", trigger_reason=trigger_reason,
-                league_key=league_key, quotes_written=len(archive.odds), started_at=started,
+                league_key=league_key, quotes_written=len(odds), started_at=started,
                 detail=f"season {season}, {len(archive.skipped)} row(s) skipped",
             )
             conn.commit()

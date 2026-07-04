@@ -159,3 +159,61 @@ def test_an_automatic_backfill_does_not_claim_a_person_ran_it(runs, monkeypatch)
     backfill_module.backfill("bundesliga", ["2526"], trigger_reason="scheduled")
 
     assert [r["trigger_reason"] for r in runs] == ["scheduled"]
+
+
+def test_the_trim_switch_reaches_the_archive_and_not_only_the_live_board(monkeypatch, capsys):
+    """`BB_STORE_UNMODELLED=0` stops `ingest` normalising markets nothing reads.
+    The archive refills the same rows: the hosted loop backfills the current
+    season EVERY tick, so a filter on the live path alone leaves
+    asian_handicap growing forever on a 500 MB tier - and HOSTING.md's sizing
+    already assumed it was gone. What is written must be what is counted, so
+    the run row is asserted too."""
+
+    class _Row:
+        def __init__(self, market_key, point):
+            self.market_key, self.point = market_key, point
+
+    kept, priced = [], (
+        _Row("h2h", None),
+        _Row("totals", 2.5),
+        _Row("totals", 3.5),          # a modelled market at a line we do not model
+        _Row("asian_handicap", -0.5),
+    )
+
+    class _Arch:
+        results, skipped = (), ()
+        odds = priced
+
+    recorded: list[dict] = []
+
+    class _Conn:
+        def commit(self):
+            pass
+
+    @contextmanager
+    def _connect():
+        yield _Conn()
+
+    monkeypatch.setattr(backfill_module.db, "connect", _connect)
+    monkeypatch.setattr(backfill_module.db, "record_run", lambda conn, **kw: recorded.append(kw))
+    monkeypatch.setattr(backfill_module.db, "store_raw_payload", lambda *a, **k: 0)
+    monkeypatch.setattr(backfill_module.db, "upsert_match_results", lambda *a, **k: 0)
+    monkeypatch.setattr(
+        backfill_module.db, "upsert_historical_odds",
+        lambda conn, rows, **k: kept.extend(rows),
+    )
+    monkeypatch.setattr(football_data, "fetch_season", lambda *a, **k: (_Arch(), "csv"))
+
+    monkeypatch.setenv("BB_STORE_UNMODELLED", "0")
+    backfill_module.backfill("epl", ["2425"])
+
+    assert [(r.market_key, r.point) for r in kept] == [("h2h", None), ("totals", 2.5)]
+    assert recorded[-1]["quotes_written"] == 2, "the run row must count what was written"
+    assert "dropped 2" in capsys.readouterr().out, "a refusal to record is reported"
+
+    kept.clear()
+    recorded.clear()
+    monkeypatch.delenv("BB_STORE_UNMODELLED")
+    backfill_module.backfill("epl", ["2425"])
+
+    assert len(kept) == 4, "the default still records everything, for this laptop"
