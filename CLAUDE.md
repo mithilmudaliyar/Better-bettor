@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-**Phases 0-10 complete. 940 tests, 86% coverage, lint clean (2026-08-29).**
+**Phases 0-10 complete. 943 tests, 86% coverage, lint clean (2026-08-29).**
 The Phase A observation loop is **RUNNING** since 2026-08-25 — nine leagues,
 h2h + totals, every **28 hours**, autopilot ON, supervised by a Startup-folder
 shim that launches `run-service.cmd`.
@@ -50,15 +50,18 @@ and `predict` refused every fixture for want of a consensus, *which reads as
 thin coverage rather than a broken parser*. `Source.last_skipped` counts by
 reason and `ingest` prints it. In `docs/FINDINGS.md`.
 
-**OPEN, and new on 2026-08-29: Section 4's outlier gate now fires ZERO times
-a week.** Three clauses took it from 206 flags to 23 to none — every row it
-ever produced was noise, including all 23 survivors, which were exchange
-ladders whose *older* price was the incoherent one. The gate is not dead (a
-test fails if a real move at a readable book stops being reported), but its
-thresholds are calibrated on a population that no longer exists: 41 of the 52
-flags the 5pp bar was tuned to keep were the exchange lay ladder. Choosing a
-new bar is a judgement about what a human wants to review, so it is recorded
-rather than guessed. `docs/FINDINGS.md`.
+**Section 4's outlier gate was structurally dead, and 2026-08-29 measured it
+rather than guessing.** Scoping it to what the pipeline consumes took it from
+206 flags a week to 23 to **zero** — and zero was the finding, not the fix. The
+bar was 40% relative AND 5pp, while the largest relative move in a week of the
+real population (3,128 changes, modelled markets, pre-match, readable books) is
+**33.7%**. Both bars must clear, so it could not fire at all. Its calibration
+set had been 52 flags of which **41 were the exchange lay ladder** — a market
+this system does not model — so the bound it produced sat above the maximum of
+the population it was meant to guard. Now **20% / 2pp**, the ~99.9th percentile
+of each, yielding **3 flags a week**, all real pre-match moves at readable
+books. The percentile table is in the constant's comment so the next
+recalibration is a re-run rather than a guess. `docs/FINDINGS.md`.
 
 **What is left is: keep the loop running, and keep reading its output.** Every
 other track is deferred or gated — items 10 (Telegram) and 11 (basketball) by

@@ -3426,3 +3426,44 @@ The gate is not dead — `test_a_coherent_book_at_both_ends_is_still_reported`
 fails if a real move at a real book stops being surfaced. It is specific, and
 its calibration is now known to be stale. **Recorded as an open question for
 whoever next wants that log to say something.**
+
+#### 7. Zero was not the answer — the bar was above the maximum
+
+The open question above got measured the same evening rather than left. Over
+**3,128** consecutive price changes on the cleaned population — modelled
+markets, pre-match, books whose own prices sum to a plausible overround:
+
+| percentile | probability shift | relative move |
+|---|---|---|
+| 50% | 0.79pp | 2.3% |
+| 90% | 2.01pp | 6.2% |
+| 99% | 4.23pp | 12.8% |
+| 99.9% | 5.91pp | 20.0% |
+| **max** | 12.85pp | **33.7%** |
+
+**The bar was 40%. The largest move that has ever happened is 33.7%.** Both
+bars must clear, so the gate was not quiet — it was *structurally unable to
+fire*, which is worse than no guard because it is trusted.
+
+And the mechanism is the one already written down: the pair was calibrated
+against 52 flags of which **41 were the exchange lay ladder**, a market this
+system does not model. Four fifths of the calibration set was artefact, and
+the bound it produced sat above the maximum of the real distribution. The
+comment on the constant had said since Phase 1 that 40% was "a deliberately
+loose starting bound — tuned once there is history". It was not loose. It was
+unreachable, and the history to see that only existed once the population was
+cleaned.
+
+**20% / 2pp** — the ~99.9th percentile of each — gives 3 flags a week:
+
+```
+smarkets       Hull City    3.95 -> 2.62    (25.3% -> 38.2% implied)
+betfair_ex_uk  Atalanta BC  3.25 -> 4.30
+smarkets       AC Milan     3.20 -> 3.90
+```
+
+Real, pre-match, at readable books, on markets we model — and a review load a
+human can carry. The percentile table lives in the constant's comment so the
+next recalibration is a re-run rather than a guess, and the Hull City move is
+now a test: **the gate being ABLE to fire is the property that was silently
+lost**, and nothing had been watching it.
