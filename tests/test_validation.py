@@ -147,3 +147,39 @@ def test_a_small_relative_move_is_still_not_an_outlier_however_short_the_price()
     """Both bars, not either. A 2% move on a 1.02 shot is 1.9pp of probability
     and clears the new floor, but it is not the anomaly this gate looks for."""
     assert check_price_shift(1.02, 1.00001) is None
+
+
+# --------------------------------------------------------------------------
+# The bars, against the population they are now calibrated on
+# --------------------------------------------------------------------------
+
+
+def test_the_gate_can_actually_fire_on_a_real_move():
+    """The defect the recalibration fixed, pinned with a real observation.
+
+    The bars were 40% and 5pp, and the largest relative move in a week of the
+    real population - modelled markets, pre-match, at books whose own prices
+    sum to a plausible overround - was 33.7%. Both bars must clear, so the
+    gate could not fire at all: not quiet, structurally dead, which is worse
+    than no guard because it is trusted.
+
+    smarkets on Hull City v Aston Villa, 2026-09-05: 3.95 -> 2.62, which is
+    25.3% -> 38.2% implied. That is exactly what Section 4 wants a human to
+    look at.
+    """
+    assert check_price_shift(3.95, 2.62) is not None
+
+
+def test_an_ordinary_move_is_still_not_an_outlier():
+    """The median real move is 2.3% and 0.79pp. A gate that flagged those
+    would produce ~1,500 rows a week and be read by nobody - which is how the
+    204 rows it had accumulated came to mean nothing."""
+    assert check_price_shift(3.50, 3.42) is None
+
+
+def test_both_bars_are_still_required_together():
+    """A large RELATIVE move on a longshot means almost nothing: 20% off a
+    26.0 line is 0.3pp of implied probability. The paired bound is why the
+    micro-markets never dominated the log on merit."""
+    assert check_price_shift(26.0, 20.0) is None, "relative only, no probability mass"
+    assert check_price_shift(1.90, 1.83) is None, "probability only, small relative"

@@ -65,9 +65,35 @@ class ValidationResult:
 DEFAULT_MAX_STALENESS = timedelta(minutes=10)
 
 # Section 4: hold an update for review when it moves the price far more than
-# comparable past updates have. 40% is a deliberately loose starting bound —
-# real markets move hard on real news — tuned once there is history.
-DEFAULT_MAX_PRICE_SHIFT = 0.40
+# comparable past updates have.
+#
+# This was 0.40, described here as "a deliberately loose starting bound, tuned
+# once there is history". There is history now, and the bound turned out to be
+# not loose but UNREACHABLE. Measured 2026-08-29 over 3,128 consecutive price
+# changes on modelled markets, pre-match, at books whose own prices sum to a
+# plausible overround - i.e. the population the gate actually sees now that it
+# is scoped to what the pipeline consumes:
+#
+#   percentile   probability shift   relative move
+#          50%              0.79pp            2.3%
+#          90%              2.01pp            6.2%
+#          99%              4.23pp           12.8%
+#        99.9%              5.91pp           20.0%
+#          MAX             12.85pp           33.7%
+#
+# The largest relative move in a week is 33.7%. Both bars must be cleared, so
+# a 40% bar could not fire on this data at all - not "quiet", structurally
+# dead, which is worse than no guard because it is trusted.
+#
+# The old pair was calibrated against 52 flags of which 41 were the exchange
+# LAY ladder, a market this system does not model. Four fifths of the
+# calibration set was artefact, and the bound it produced sat above the
+# maximum of the real population.
+#
+# 20% / 2pp is the ~99.9th percentile of each, and yields 3 flags a week - a
+# review load a human can actually carry. Recomputed by re-running the
+# measurement above; it is a threshold, so it is expected to move again.
+DEFAULT_MAX_PRICE_SHIFT = 0.20
 
 # ...and the same move expressed as the thing a price actually means. Both
 # bars must be cleared, because a proportional bound alone is mis-scaled for
@@ -94,7 +120,12 @@ DEFAULT_MAX_PRICE_SHIFT = 0.40
 # The proportional bar is kept rather than replaced: a huge relative move at
 # long odds is still worth flagging when it is also a real probability move,
 # and requiring both is what leaves that case in.
-DEFAULT_MIN_PROBABILITY_SHIFT = 0.05
+# 2pp, from the same 2026-08-29 measurement: the 99.9th percentile of the real
+# population is 5.91pp, so the old 5pp bar kept only the extreme tail of a
+# distribution whose bulk sits under 1.3pp. Paired bars, so this one guards
+# against a large RELATIVE move on a longshot meaning almost nothing - 20% of
+# a 26.0 line is 0.3pp - exactly as before.
+DEFAULT_MIN_PROBABILITY_SHIFT = 0.02
 
 
 def validate_quotes(
