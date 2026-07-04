@@ -3379,3 +3379,50 @@ reasoning, and had to be corrected an hour later.
 
 The counter argument is optional on every parser, so no existing caller or
 test changed.
+
+#### 6. And then the outlier gate fired zero times, which is its own finding
+
+The three clauses added earlier took Section 4's gate from 206 flags a week to
+23. All 23 were exchanges — 19 betfair, 4 smarkets, **zero traditional books**
+— which is the shape of a filter that has not finished.
+
+**The incoherent side of a price move is usually the OLDER one.** Betfair's
+Brighton–Leeds h2h:
+
+| observation | overround | prices |
+|---|---|---|
+| previous | **1.7150** | Home 1.78, **Draw 1.08**, Away 4.40 |
+| current | 1.0507 | Home 1.82, Draw 3.65, Away 4.40 |
+
+A Draw at 1.08 implies a 93% chance of a draw. It is an unmatched ladder, not
+a book. `_incoherent_books` checked the CURRENT tick, saw 1.0507, called the
+book healthy, and passed through a "1.08 → 3.65 price move" that is the ladder
+filling in.
+
+The Python filter could never have been right: `ingest` only ever holds the
+current tick. The bound belongs in `consecutive_price_changes`, where both
+observations exist — a window sum over each book's prices at each rank, and it
+*replaces* the in-memory version rather than joining it. Net less code.
+
+**Then the gate fired zero times in a week, against 204 over its life.** Every
+row it has ever produced was noise. That deserves stating plainly rather than
+being reported as success, because a guard that never fires is a guard nobody
+has. Two readings, and they are not the same thing:
+
+1. A 40% **and** 5pp move, pre-match, at a readable book, on a market we
+   model, is genuinely rare — in which case zero is correct and the gate is
+   simply specific.
+2. **The bars are calibrated on a population that no longer exists.**
+   `DEFAULT_MIN_PROBABILITY_SHIFT` was chosen because 5pp "keeps EVERY flag on
+   a market this system models" — 52 of 52. **41 of those 52 were the exchange
+   lay ladder**, which is not a modelled market at all. The calibration set was
+   four-fifths artefact.
+
+The second is more likely, and it is deliberately **not** fixed here: what a
+human wants to review is a judgement, not a measurement, and picking a new
+threshold to make the log non-empty is how a guard becomes decoration.
+
+The gate is not dead — `test_a_coherent_book_at_both_ends_is_still_reported`
+fails if a real move at a real book stops being surfaced. It is specific, and
+its calibration is now known to be stale. **Recorded as an open question for
+whoever next wants that log to say something.**

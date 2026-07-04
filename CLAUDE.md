@@ -50,6 +50,16 @@ and `predict` refused every fixture for want of a consensus, *which reads as
 thin coverage rather than a broken parser*. `Source.last_skipped` counts by
 reason and `ingest` prints it. In `docs/FINDINGS.md`.
 
+**OPEN, and new on 2026-08-29: Section 4's outlier gate now fires ZERO times
+a week.** Three clauses took it from 206 flags to 23 to none — every row it
+ever produced was noise, including all 23 survivors, which were exchange
+ladders whose *older* price was the incoherent one. The gate is not dead (a
+test fails if a real move at a readable book stops being reported), but its
+thresholds are calibrated on a population that no longer exists: 41 of the 52
+flags the 5pp bar was tuned to keep were the exchange lay ladder. Choosing a
+new bar is a judgement about what a human wants to review, so it is recorded
+rather than guessed. `docs/FINDINGS.md`.
+
 **What is left is: keep the loop running, and keep reading its output.** Every
 other track is deferred or gated — items 10 (Telegram) and 11 (basketball) by
 the user's standing decisions below, item 12 (real money) by the spec behind
