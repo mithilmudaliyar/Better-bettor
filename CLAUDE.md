@@ -4,10 +4,20 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-**Phases 0-10 complete. 943 tests, 86% coverage, lint clean (2026-08-29).**
+**Phases 0-10 complete. 945 tests, 86% coverage, lint clean (2026-09-01).**
 The Phase A observation loop is **RUNNING** since 2026-08-25 — nine leagues,
 h2h + totals, every **28 hours**, autopilot ON, supervised by a Startup-folder
 shim that launches `run-service.cmd`.
+
+**Read this first if the loop looks fine: it was dead for 24 hours on
+2026-08-31 and nothing said so.** `.env`'s `DATABASE_URL` was overwritten with
+Supabase's *Prisma* block — transaction pooler, port 6543, `?pgbouncer=true` —
+which psycopg cannot parse, so every tick died before opening a connection and
+the watchdog crashed with the same error instead of reporting DEAD, because
+the heartbeat is a row in the database that was unreachable. `DATABASE_URL` is
+the LOCAL container; `SUPABASE_URL` is the migration target; they are two
+different variables on purpose. `db.reject_transaction_pooler` now refuses
+port 6543 on both. Full write-up in `docs/FINDINGS.md`.
 
 **Two standing operating instructions.**
 
@@ -36,11 +46,33 @@ a bare `postgres:17-alpine`: schema applies, 38/38 DB tests, zero extensions),
 so a managed Postgres is now possible. The migration itself is **one command** —
 `uv run python -m better_bettor.migrate [--apply]` — rehearsed end to end
 against a throwaway plain Postgres: 144,853 rows in 12.6 s, sums identical
-both sides, idempotent on re-run. **What is outstanding is a Supabase
-session-pooler URI in `.env` as `SUPABASE_URL`, and five GitHub Actions
-secrets — only the user can supply either.** Plan, sizing and the step ORDER
-are in `docs/HOSTING.md`; prove the workflow before stopping the laptop loop,
-because a failed cutover cannot report itself.
+both sides, idempotent on re-run.
+
+**The migration is APPLIED as of 2026-09-01 and the database half is done.**
+`SUPABASE_URL` is in `.env` (session pooler, port 5432) and the target now
+holds every live table in sync with this laptop (predictions 1,756,
+settlements 1,126, odds_quotes 187,486) plus the 2019+ archive for **all nine
+leagues** — 24,875 matches, h2h and totals only. **441 MB of the 500 MB free
+tier.**
+
+**What is outstanding is the five GitHub Actions secrets — only the user can
+add them**, and `gh secret list` returns empty: `DATABASE_URL` (the
+`SUPABASE_URL` value), `ODDS_API_KEY`, `CLOUDBET_AFFILIATE_KEY`,
+`ODDSAPI_ALT_KEY`, `API_FOOTBALL_KEY`. Then **run the workflow manually and
+prove it end to end BEFORE stopping the laptop loop** — 4 before 5, always,
+because a failed cutover cannot report itself. Plan and step ORDER are in
+`docs/HOSTING.md`.
+
+**And the free tier's runway is about two weeks, measured not estimated.**
+~105 MB/month of `odds_quotes` (confirmed against the live loop: ~9,500
+consumed-market rows a tick x ~26 ticks) plus **~50 MB/month of
+`raw_payloads`**, which the sizing never counted — and it matters precisely
+because `BB_STORE_UNMODELLED=0` is safe *only* while the raw response is kept.
+`pg_total_relation_size('raw_payloads')` reports 24 kB and is not lying; the
+payloads are TOASTed out of line. ~155 MB/month against 59 MB of headroom.
+**A decision is needed before mid-September** — retention on `odds_quotes`,
+or Supabase Pro — and retention means deleting from an append-only audit
+trail, which Section 2 does not permit casually. In `docs/FINDINGS.md`.
 
 **2026-08-29 also fixed the loudest silence left in the system.** All three
 live connectors dropped a fixture whose kickoff would not parse — silently. A

@@ -3467,3 +3467,185 @@ human can carry. The percentile table lives in the constant's comment so the
 next recalibration is a re-run rather than a guess, and the Hull City move is
 now a test: **the gate being ABLE to fire is the property that was silently
 lost**, and nothing had been watching it.
+
+### The loop was dead for 24 hours and every indicator said nothing (2026-09-01)
+
+`service status` opened with a stack trace rather than a readout:
+
+```
+psycopg.ProgrammingError: invalid URI query parameter: "pgbouncer"
+```
+
+`.env` had been updated with Supabase's connection block, and the version the
+dashboard hands you under **Prisma** sets two variables:
+
+```
+DATABASE_URL="postgresql://...@...pooler.supabase.com:6543/postgres?pgbouncer=true"
+DIRECT_URL="postgresql://...@...pooler.supabase.com:5432/postgres"
+```
+
+`SUPABASE_URL` — the migration target this project actually asked for, and the
+correct session-pooler URI — was added alongside and is fine. But
+`DATABASE_URL` is the *source*: the local container the laptop loop runs
+against. Overwriting it pointed the loop at a pooler it cannot speak to, and
+`?pgbouncer=true` is a Prisma parameter psycopg refuses to parse at all.
+
+**The loop had been dead since 2026-08-31, roughly 24 hours.** `logs/service.log`
+holds ~1,400 identical lines at 60-second intervals:
+
+```
+[2026-08-31 22:32:26] failed   no tick: ProgrammingError('invalid URI query parameter: "pgbouncer"')
+...
+[2026-09-01 04:52:46] failed   no tick: ProgrammingError('invalid URI query parameter: "pgbouncer"')
+```
+
+Every layer behaved exactly as designed and the result was silence:
+
+- Phase 10's fourth defect fix retries the connection every 60s rather than
+  sleeping the interval, because the usual cause is a container seconds from
+  ready. Here the cause was permanent, so the patience became a treadmill.
+- The heartbeat could not report it, for the reason this file has recorded
+  twice already: **the heartbeat is a row in the database that is down.**
+- `service status` reads that same database, so the watchdog could not run
+  either. It did not report DEAD; it crashed with the identical error.
+- The last row anything had written was a `skipped` tick from before the edit,
+  so the newest state in the store was a healthy one.
+
+The only witness was a log file, which is rule 4 — *a log nobody reads is a
+guard nobody has* — with a new twist: this log was not merely unread, it was
+**the only remaining channel**, because the layer that exists to be read had
+been taken out by the same fault.
+
+**The guard covers the half that has no error message at all.** `pgbouncer=true`
+at least fails loudly. Strip that one parameter and port 6543 connects
+**fine**, then breaks psycopg's automatic prepared statements later, per
+query, intermittently — the failure mode `migrate.target_dsn` already warns
+about in prose:
+
+```python
+raise SystemExit(
+    f"{env_name} is not set. Put the Supabase SESSION POOLER URI in .env as..."
+    "The session pooler, not the transaction pooler: psycopg promotes a "
+    "repeated query to a prepared statement and transaction-mode pooling "
+    "cannot carry those across connections."
+)
+```
+
+Read the branch that message lives in: it fires when the variable is **not
+set**. A variable that is set to the wrong thing walks straight past it. That
+is rule 1 at its most literal — *a guard that is described but not invoked is
+indistinguishable from a guard that found nothing* — and the description here
+is unusually good, which is rule 2: **a comment is not a guard, and this
+codebase's comments are good enough to be mistaken for one.**
+
+`db.reject_transaction_pooler` now checks the value, and both DSN readers —
+`connection_string()` and `target_dsn()` — route through it. It matches on the
+string rather than on parsed conninfo, deliberately: the `pgbouncer` form does
+not survive parsing, and it has to catch that one too.
+
+### Finishing the migration found the trim had one writer, not two (2026-09-01)
+
+With `SUPABASE_URL` finally supplied, the target turned out to be **half
+migrated already** and stale: 2019+ archive for seven of nine leagues, and
+live tables well behind (predictions 1,066 against 1,756 here, settlements 32
+against 1,126). Topping it up was idempotent and uneventful. What the storage
+audit found on the way was not.
+
+**27% of the target's archive was `asian_handicap`** — 208,002 rows, ~79 MB on
+a 500 MB tier, for a market the loop **cannot use**: not in
+`config/registry.yaml`, no `canonical.py` alias, never predicted live. It is
+deliberately modelled-but-not-registered because it cannot reach the gate's
+sample floor before ~2032.
+
+`docs/HOSTING.md` had already decided this. Its sizing table lists
+`asian_handicap` (268k rows) in the **dropped** column, and the ~380 MB total
+it arrives at depends on that. But the migration's printed backfill command
+carries no market filter, so the archive load put every one of those rows
+back — against a budget computed on the assumption they were gone.
+
+**And the live-path trim had the same hole from the other side.**
+`BB_STORE_UNMODELLED=0` is what makes the hosted tier viable at all —
+570 MB/month down to 105 — and the workflow sets it. `ingest` honoured it;
+`backfill` did not. The loop backfills the current season **on every tick**, so
+on the hosted runner `asian_handicap` would have kept arriving forever through
+the one writer the switch did not reach. A trim on the live board that the
+archive quietly refills is not a trim.
+
+Rule 3, third occurrence: **a fact written in one file is not enforced in
+another** — here the file was `HOSTING.md` and the fact was a sizing decision.
+
+`backfill` now honours the same switch with the same predicate, and the
+archive's own values make the reuse exact rather than approximate: `h2h` is
+stored at `point=None` and `totals` only ever at `2.5`, both modelled;
+`asian_handicap` has no alias and fails. Measured, not assumed:
+
+```
+('h2h', None, 1391088)
+('totals', 2.5, 199698)
+```
+
+**The refresh also exposed how the target had gone stale, which is a fact about
+resuming rather than about markets.** Comparing 2019+ match counts per league,
+source against target:
+
+| league | src | tgt | gap |
+|---|---|---|---|
+| bundesliga | 2,151 | 1,530 | **621** |
+| efl_champ | 3,900 | 3,888 | 12 |
+| efl_league_one | 3,747 | 3,736 | 11 |
+| efl_league_two | 3,788 | 3,776 | 12 |
+| epl | 2,680 | 2,670 | 10 |
+| la_liga | 2,690 | 2,680 | 10 |
+| scottish_prem | 1,566 | 1,560 | 6 |
+
+The 6-to-12 gaps are one matchday each — the seven leagues were loaded in an
+earlier session and football happened since. The 621 is about two Bundesliga
+seasons, and Bundesliga is the league whose 2026/27 file is still unpublished
+(HTTP 300). **A partial archive on the target is silent**: it does not fail,
+it trains on less.
+
+### The free tier's runway is two weeks, and it was measured (2026-09-01)
+
+The finished target sits at **441 MB of 500**. `HOSTING.md` sized the move at
+~380 MB, and the difference is the archive being nine leagues of h2h+totals
+rather than the estimate. That is not the problem. The growth is.
+
+`HOSTING.md` states ~105 MB/month for `odds_quotes` with the trim on. That
+figure **checks out against the live loop**, which is worth recording because
+it was an estimate when written:
+
+```
+consumed-market quotes written per full nine-league tick
+  2026-09-01 04:00   11,534
+  2026-08-30 15:00    9,552
+  2026-08-29 11:00    8,455
+  2026-08-28 07:00    8,817
+```
+
+~9,500 rows a tick x ~26 ticks a month = ~250,000 rows, and `odds_quotes` runs
+about 0.42 KB a row, so **~105 MB/month**, exactly as predicted.
+
+**What the sizing did not count is `raw_payloads`**, and the trim is the reason
+it matters: `BB_STORE_UNMODELLED=0` is safe *because* the raw provider response
+is still stored, so nothing is lost — which means the raw response is now
+load-bearing rather than optional. Measured locally:
+
+| day | payloads | compressed |
+|---|---|---|
+| 2026-09-01 | 27 | 1,928 kB |
+| 2026-08-30 | 26 | 1,462 kB |
+| 2026-08-29 | 26 | 2,015 kB |
+| 2026-08-28 | 26 | 2,108 kB |
+
+~2 MB per tick-day, ~**50 MB/month**. `pg_total_relation_size('raw_payloads')`
+reports **24 kB** and is not wrong — the payloads are TOASTed out of line, so
+the obvious query understates the table by three orders of magnitude. Anything
+sizing this table by the obvious query will conclude it is free.
+
+**~155 MB/month against 59 MB of headroom is about two weeks.** HOSTING.md's
+"the default would spend the entire 500 MB inside a month" is right about the
+default and, once the archive is in and payloads are counted, the trimmed
+configuration buys weeks rather than months. This is a decision for the user —
+retention on `odds_quotes` would be deleting from an append-only audit trail,
+which Section 2 does not permit casually — and it is recorded here as measured
+rather than fixed.
