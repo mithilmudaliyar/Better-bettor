@@ -127,7 +127,7 @@ def target_dsn(env_name: str) -> str:
             "repeated query to a prepared statement and transaction-mode pooling\n"
             "cannot carry those across connections."
         )
-    return dsn
+    return db.reject_transaction_pooler(dsn, var=env_name)
 
 
 def redacted(dsn: str) -> str:

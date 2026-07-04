@@ -11,6 +11,8 @@ the whole argument for rehearsing a migration rather than reasoning about one.
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from better_bettor import migrate
@@ -210,3 +212,25 @@ def test_every_table_in_the_schema_is_either_copied_or_deliberately_not():
         f"excludes: {sorted(unaccounted)}. Add to PLAN, or to the exclusion "
         f"set with the reason."
     )
+
+
+def test_a_transaction_pooler_target_is_refused_before_it_can_connect():
+    """The set-but-wrong case, which the "not set" message could not reach.
+    Port 6543 with the pgbouncer parameter dies on an unactionable parse error;
+    without it, it connects and then breaks prepared statements silently. One
+    paste of the dashboard's Prisma snippet produces both, and it cost the loop
+    24 hours on 2026-08-31."""
+    for dsn in (
+        "postgresql://u:p@aws-0.pooler.supabase.com:6543/postgres?pgbouncer=true",
+        "postgresql://u:p@aws-0.pooler.supabase.com:6543/postgres",
+    ):
+        os.environ["A_POOLER_TEST_VAR"] = dsn
+        try:
+            with pytest.raises(RuntimeError) as raised:
+                migrate.target_dsn("A_POOLER_TEST_VAR")
+        finally:
+            del os.environ["A_POOLER_TEST_VAR"]
+
+        message = str(raised.value)
+        assert "6543" in message and "5432" in message
+        assert "A_POOLER_TEST_VAR" in message, "the message must name the variable to fix"

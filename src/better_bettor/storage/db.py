@@ -38,6 +38,33 @@ from better_bettor.models import (
 from better_bettor.validation import ValidationIssue
 
 
+def reject_transaction_pooler(dsn: str, *, var: str) -> str:
+    """Refuse a Supabase *transaction* pooler DSN, and say which one to use.
+
+    Both halves of the mistake come from one paste of the dashboard's Prisma
+    snippet, and only one of them is loud. `?pgbouncer=true` is a Prisma
+    parameter psycopg cannot parse, so it dies at connect time with
+    `invalid URI query parameter` and names nothing actionable - it cost this
+    loop 24 hours of silence on 2026-08-31, retrying every 60s while the
+    watchdog could not report it because the heartbeat is a row in the database
+    it could not reach. Strip that parameter and port 6543 connects *fine*,
+    then breaks psycopg's automatic prepared statements later, per query.
+    The second is the one worth a guard: it has no error message at all.
+
+    Checked on the string rather than on parsed conninfo because the pgbouncer
+    form does not survive parsing, and this must catch it too.
+    """
+    if "pgbouncer" in dsn or ":6543/" in dsn or "port=6543" in dsn:
+        raise RuntimeError(
+            f"{var} points at Supabase's TRANSACTION pooler (port 6543). Use the\n"
+            "SESSION pooler - same host, port 5432, and no ?pgbouncer=true:\n"
+            f"  {var}=postgresql://...@...pooler.supabase.com:5432/postgres\n"
+            "psycopg promotes a repeated query to a prepared statement and\n"
+            "transaction-mode pooling cannot carry those across connections."
+        )
+    return dsn
+
+
 def connection_string() -> str:
     url = os.environ.get("DATABASE_URL")
     if not url:
@@ -45,7 +72,7 @@ def connection_string() -> str:
             "DATABASE_URL is not set. Secrets live in .env (Section 22); "
             "load it before connecting rather than hardcoding a fallback."
         )
-    return url
+    return reject_transaction_pooler(url, var="DATABASE_URL")
 
 
 # A connection that cannot be established quickly against a local container is
