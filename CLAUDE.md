@@ -52,8 +52,8 @@ both sides, idempotent on re-run.
 `SUPABASE_URL` is in `.env` (session pooler, port 5432) and the target now
 holds every live table in sync with this laptop (predictions 1,756,
 settlements 1,126, odds_quotes 187,486) plus the 2019+ archive for **all nine
-leagues** — 24,875 matches, h2h and totals only. **441 MB of the 500 MB free
-tier.**
+leagues** — matching this laptop's 2019+ count exactly, league by league,
+h2h and totals only. **398 MB of the 500 MB free tier.**
 
 **What is outstanding is the five GitHub Actions secrets — only the user can
 add them**, and `gh secret list` returns empty: `DATABASE_URL` (the
@@ -69,7 +69,7 @@ consumed-market rows a tick x ~26 ticks) plus **~50 MB/month of
 `raw_payloads`**, which the sizing never counted — and it matters precisely
 because `BB_STORE_UNMODELLED=0` is safe *only* while the raw response is kept.
 `pg_total_relation_size('raw_payloads')` reports 24 kB and is not lying; the
-payloads are TOASTed out of line. ~155 MB/month against 59 MB of headroom.
+payloads are TOASTed out of line. ~155 MB/month against 102 MB of headroom.
 **A decision is needed before mid-September** — retention on `odds_quotes`,
 or Supabase Pro — and retention means deleting from an append-only audit
 trail, which Section 2 does not permit casually. In `docs/FINDINGS.md`.

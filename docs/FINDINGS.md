@@ -3606,7 +3606,24 @@ it trains on less.
 
 ### The free tier's runway is two weeks, and it was measured (2026-09-01)
 
-The finished target sits at **441 MB of 500**. `HOSTING.md` sized the move at
+The finished target sits at **398 MB of 500** — after a step that is worth
+recording, because the obvious command does not do it. Dropping the 262,218
+`asian_handicap` rows and reloading the archive left the database at **506 MB,
+over the cap**, with `VACUUM` reporting zero dead tuples. The heap was fine;
+the bloat was entirely in the indexes, and `VACUUM` never returns index space:
+
+```
+before   historical_odds_event_key_bookmaker_key_market_key_outcome__key   163 MB
+         historical_odds_event_idx                                          19 MB
+after    ...outcome__key                                                    66 MB
+         historical_odds_event_idx                                           8 MB
+```
+
+`REINDEX` per index rather than `VACUUM FULL`, deliberately: a full rewrite
+holds the old table while building the new one, which on a 500 MB tier at
+506 MB is how you get a project locked read-only trying to save space.
+Rebuilding one index at a time peaks at the size of the largest index.
+**506 MB to 398 MB, no data touched.** `HOSTING.md` sized the move at
 ~380 MB, and the difference is the archive being nine leagues of h2h+totals
 rather than the estimate. That is not the problem. The growth is.
 
@@ -3642,7 +3659,7 @@ reports **24 kB** and is not wrong — the payloads are TOASTed out of line, so
 the obvious query understates the table by three orders of magnitude. Anything
 sizing this table by the obvious query will conclude it is free.
 
-**~155 MB/month against 59 MB of headroom is about two weeks.** HOSTING.md's
+**~155 MB/month against 102 MB of headroom is about three weeks.** HOSTING.md's
 "the default would spend the entire 500 MB inside a month" is right about the
 default and, once the archive is in and payloads are counted, the trimmed
 configuration buys weeks rather than months. This is a decision for the user —
