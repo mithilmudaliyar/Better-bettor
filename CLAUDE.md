@@ -13,7 +13,14 @@ Done:
 - `odds.py` — Section 3 decimal conversion + Section 8 de-vigging.
 - 42 unit tests passing.
 
-Next, in order: sport/league registry (Section 5) → `sources/base.py` interfaces with quota tracking → `the_odds_api.py` connector → TimescaleDB schema + storage → Section 4 validation layer.
+- `registry.py` + `config/registry.yaml` — Section 5 registry. Carries **per-provider league keys** (`soccer_epl` / `soccer-england-premier-league` / `39` / `E0` are all the EPL); every market must declare `clv_measurable` or loading fails.
+- `sources/` — `OddsSource`/`StatsSource`/`NewsSource` interfaces, `OddsSourcePool` (quota-aware failover), and two working connectors parsed against recorded live payloads.
+- `storage/schema.sql` + `docker-compose.yml` — TimescaleDB, append-only by trigger.
+- 69 tests passing.
+
+⚠️ **Unverified:** `schema.sql` has never been executed. Docker Desktop's daemon was not running, so `docker compose up -d` failed. **Before trusting it, start Docker Desktop and run `docker compose up -d`, then check the logs for init errors.** Most likely issues are the `create_hypertable` calls and the `CREATE OR REPLACE TRIGGER` syntax (needs PG14+).
+
+Next, in order: verify the schema against a live container → `storage/db.py` writer with idempotent upsert → Section 4 validation layer → end-to-end ingest of one EPL snapshot.
 
 Open decision for the user: the second "Odds API" provider (64-char key, parked in `.env` as `ODDSAPI_ALT_KEY`) needs its issuing domain confirmed before a connector can target it. Its quota may relieve the 500/month ceiling.
 
