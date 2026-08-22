@@ -18,9 +18,14 @@ Done:
 - `storage/schema.sql` + `docker-compose.yml` — TimescaleDB, append-only by trigger.
 - 69 tests passing.
 
-⚠️ **Unverified:** `schema.sql` has never been executed. Docker Desktop's daemon was not running, so `docker compose up -d` failed. **Before trusting it, start Docker Desktop and run `docker compose up -d`, then check the logs for init errors.** Most likely issues are the `create_hypertable` calls and the `CREATE OR REPLACE TRIGGER` syntax (needs PG14+).
+- `validation.py` — Section 4 trust layer. Governing rule: a failure to observe never collapses into an observation of nothing.
+- 85 tests passing.
 
-Next, in order: verify the schema against a live container → `storage/db.py` writer with idempotent upsert → Section 4 validation layer → end-to-end ingest of one EPL snapshot.
+✅ **Schema verified against a live TimescaleDB container.** 6 tables, 4 hypertables. Confirmed by execution, not assumption: `decimal_odds <= 1.0` rejected by CHECK; UPDATE and DELETE on `odds_quotes` both blocked by the append-only trigger (which correctly propagates to hypertable *chunks*); `events.status` rejects values outside the void/abandoned/cancelled enum.
+
+Gotcha: `docker compose` fails from the Bash tool (`docker-credential-desktop` not on the MSYS PATH). **Use the PowerShell tool for docker commands.**
+
+Next, in order: `storage/db.py` writer with idempotent insert → wire connectors → validation → storage into one ingest run → end-to-end EPL snapshot into the DB.
 
 Open decision for the user: the second "Odds API" provider (64-char key, parked in `.env` as `ODDSAPI_ALT_KEY`) needs its issuing domain confirmed before a connector can target it. Its quota may relieve the 500/month ceiling.
 

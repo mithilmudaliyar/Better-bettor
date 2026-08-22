@@ -1,0 +1,196 @@
+"""Data validation & trust layer (Section 4).
+
+"Relevant data isn't the same as trustworthy data." A single bad confirmed
+injury report or a stale scrape can quietly corrupt a feature, shift a
+prediction, and get treated as gospel.
+
+The governing rule here is Section 4's scraper-failure clause, generalised:
+a failure to observe is NEVER the same value as an observation of nothing.
+Every function below returns an explicit outcome rather than an empty result
+that a caller could mistake for "all clear".
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from enum import StrEnum
+from typing import Any
+
+from better_bettor.models import Event, OddsQuote
+
+
+class Reason(StrEnum):
+    """Why a record was held back. Mirrors data_validation_log.reason."""
+
+    STRUCTURAL_CHECK_FAILED = "structural_check_failed"
+    NO_CORROBORATION = "no_corroboration"
+    OUTLIER_SHIFT = "outlier_shift"
+    SCRAPE_FAILURE = "scrape_failure"
+    SANITY_BOUND = "sanity_bound"
+    STALE = "stale"
+
+
+@dataclass(frozen=True)
+class ValidationIssue:
+    reason: Reason
+    provider: str
+    detail: str
+    event_key: str | None = None
+    observed: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class ValidationResult:
+    """Accepted records plus the issues that held the rest back.
+
+    Both halves are always returned. A caller that only looks at `accepted`
+    still cannot mistake a rejection for an absence, because `issues` is
+    non-empty and is what gets written to the suspect log.
+    """
+
+    accepted: list[Any] = field(default_factory=list)
+    issues: list[ValidationIssue] = field(default_factory=list)
+
+    @property
+    def has_issues(self) -> bool:
+        return bool(self.issues)
+
+
+# A price observed long before we looked at it is not contemporaneous with the
+# trigger that prompted the fetch (Section 21 freshness check). Simulating a
+# bet against it would mean betting into a price that was no longer available.
+DEFAULT_MAX_STALENESS = timedelta(minutes=10)
+
+# Section 4: hold an update for review when it moves the price far more than
+# comparable past updates have. 40% is a deliberately loose starting bound —
+# real markets move hard on real news — tuned once there is history.
+DEFAULT_MAX_PRICE_SHIFT = 0.40
+
+
+def validate_quotes(
+    quotes: list[OddsQuote],
+    *,
+    now: datetime | None = None,
+    max_staleness: timedelta | None = DEFAULT_MAX_STALENESS,
+) -> ValidationResult:
+    """Sanity-bound and freshness checks on ingested prices.
+
+    The models already reject odds <= 1.0 at construction, so anything arriving
+    here is structurally valid; this layer catches what a type cannot — a price
+    that is real but too old to have been takeable.
+    """
+    at = now or datetime.now(timezone.utc)
+    accepted: list[OddsQuote] = []
+    issues: list[ValidationIssue] = []
+
+    for quote in quotes:
+        if quote.observed_at > at + timedelta(minutes=1):
+            issues.append(
+                ValidationIssue(
+                    reason=Reason.SANITY_BOUND,
+                    provider=quote.provenance.provider,
+                    event_key=quote.event_key,
+                    detail=f"observed_at {quote.observed_at.isoformat()} is in the future",
+                )
+            )
+            continue
+
+        source_time = quote.source_updated_at
+        if max_staleness is not None and source_time is not None:
+            age = at - source_time
+            if age > max_staleness:
+                issues.append(
+                    ValidationIssue(
+                        reason=Reason.STALE,
+                        provider=quote.provenance.provider,
+                        event_key=quote.event_key,
+                        detail=(
+                            f"price for {quote.market_key}/{quote.outcome_name} last moved "
+                            f"{age.total_seconds():.0f}s ago, beyond the "
+                            f"{max_staleness.total_seconds():.0f}s freshness bound"
+                        ),
+                    )
+                )
+                continue
+
+        accepted.append(quote)
+
+    return ValidationResult(accepted=accepted, issues=issues)
+
+
+def validate_events(events: list[Event], *, now: datetime | None = None) -> ValidationResult:
+    """Section 21: reject a market resolving before its event started, and any
+    fixture whose identity we cannot trust."""
+    at = now or datetime.now(timezone.utc)
+    accepted: list[Event] = []
+    issues: list[ValidationIssue] = []
+
+    for event in events:
+        if event.home_team.strip().lower() == event.away_team.strip().lower():
+            issues.append(
+                ValidationIssue(
+                    reason=Reason.STRUCTURAL_CHECK_FAILED,
+                    provider=event.provenance.provider,
+                    event_key=event.event_key,
+                    detail=f"a team cannot play itself: {event.home_team!r}",
+                )
+            )
+            continue
+        # A fixture far in the past arriving as a *new* event usually means a
+        # stale cached page being re-served (Section 4), not a real fixture.
+        if event.commence_time < at - timedelta(days=365):
+            issues.append(
+                ValidationIssue(
+                    reason=Reason.STALE,
+                    provider=event.provenance.provider,
+                    event_key=event.event_key,
+                    detail=f"commence_time {event.commence_time.isoformat()} is over a year old",
+                )
+            )
+            continue
+        accepted.append(event)
+
+    return ValidationResult(accepted=accepted, issues=issues)
+
+
+def check_price_shift(
+    previous: float,
+    current: float,
+    *,
+    max_shift: float = DEFAULT_MAX_PRICE_SHIFT,
+) -> ValidationIssue | None:
+    """Section 4 outlier gate, applied at ingestion rather than at retrain.
+
+    Returns an issue when a price moves more than `max_shift` proportionally.
+    The update is *held for review*, not discarded — a big genuine move is
+    exactly what a real injury does, so this flags rather than filters.
+    """
+    if previous <= 0:
+        raise ValueError(f"previous price must be positive, got {previous!r}")
+    shift = abs(current - previous) / previous
+    if shift <= max_shift:
+        return None
+    return ValidationIssue(
+        reason=Reason.OUTLIER_SHIFT,
+        provider="",
+        detail=(
+            f"price moved {shift:.0%} ({previous:g} -> {current:g}), beyond the "
+            f"{max_shift:.0%} review threshold"
+        ),
+        observed={"previous": previous, "current": current, "shift": shift},
+    )
+
+
+def scrape_failure(provider: str, detail: str, observed: dict | None = None) -> ValidationIssue:
+    """Section 4: an empty, malformed, blocked or captcha'd scrape is an
+    explicit failure state.
+
+    This helper exists so the failure has to be constructed deliberately.
+    Returning `[]` from a broken scraper — and letting a caller read that as
+    "no injuries" or "no change" — is the single most likely way this system
+    ends up confidently wrong about a match.
+    """
+    return ValidationIssue(
+        reason=Reason.SCRAPE_FAILURE, provider=provider, detail=detail, observed=observed
+    )
