@@ -46,6 +46,11 @@ from better_bettor.storage import db
 # open. Available deliberately, never accidentally.
 KICKOFF_ONLY_PREFIXES = ("closing_prob_", "drift_")
 
+# Not a feature at all: the price a bet would settle at. Feeding the payout into
+# the model that decides whether to bet is circular, so it is excluded from the
+# input matrix everywhere and read only when settling simulated bets.
+PAYOUT_PREFIX = "best_price_"
+
 # One season of fixtures. The first fold needs enough history to be worth
 # training on at all; below this the "model" is fitting a handful of matches.
 MIN_TRAIN_ROWS = 380
@@ -74,6 +79,16 @@ class FoldResult:
     model_log_loss_all_rows: float
     calibration_error: float
     uniform_log_loss: float
+    # Flat-stake simulation at the best price on offer. Section 18 is graded on
+    # unit ROI with a confidence interval excluding zero, not on log loss, and a
+    # model can score worse in aggregate while still finding profitable pockets
+    # — or score well and find none.
+    bets: int
+    staked: float
+    returned: float
+    # Sum of squared per-bet profit, carried so the interval below is computed
+    # from the real spread of outcomes rather than from aggregates.
+    profit_sq: float
 
 
 @dataclass(frozen=True)
@@ -102,6 +117,19 @@ class BacktestReport:
         return _weighted(self.folds, "calibration_error")
 
     @property
+    def bets(self) -> int:
+        return sum(f.bets for f in self.folds)
+
+    @property
+    def roi(self) -> float | None:
+        """Profit per unit staked. None when nothing qualified — no bets is a
+        result, not a zero return."""
+        staked = sum(f.staked for f in self.folds)
+        if staked <= 0:
+            return None
+        return (sum(f.returned for f in self.folds) - staked) / staked
+
+    @property
     def market_log_loss(self) -> float | None:
         return _weighted(self.folds, "market_log_loss") if self.folds else None
 
@@ -123,6 +151,7 @@ def walk_forward(
     use_kickoff_only_features: bool = False,
     calibrate: bool = False,
     market: str = MATCH_ODDS,
+    edge_threshold: float = 0.02,
     seed: int = 0,
 ) -> BacktestReport:
     """Expanding-window walk-forward. Fold k trains on everything before its
@@ -142,6 +171,7 @@ def walk_forward(
     x = np.array([[_value(r.features.get(n)) for n in names] for r in ordered], dtype=float)
     y = np.array([labels.index(r.label) for r in ordered])
     prices = np.array([_market_row(r, definition) for r in ordered], dtype=float)
+    payouts = np.array([_payout_row(r, definition) for r in ordered], dtype=float)
 
     if len(ordered) - min_train_rows < n_folds:
         raise ValueError(
@@ -179,6 +209,12 @@ def walk_forward(
                 model_log_loss_all_rows=_log_loss(actual, probs, labels),
                 calibration_error=_calibration_error(actual, probs),
                 uniform_log_loss=math.log(len(labels)),
+                **_simulate(
+                    probs[priced],
+                    actual[priced],
+                    payouts[start:end][priced],
+                    edge_threshold=edge_threshold,
+                ),
             )
         )
 
@@ -229,7 +265,7 @@ def _fit(x: np.ndarray, y: np.ndarray, *, seed: int, calibrate: bool = False):
 
 
 def _feature_names(rows: list[FeatureRow], use_kickoff_only: bool) -> list[str]:
-    names = sorted(rows[0].features)
+    names = [n for n in sorted(rows[0].features) if not n.startswith(PAYOUT_PREFIX)]
     if use_kickoff_only:
         return names
     return [n for n in names if not n.startswith(KICKOFF_ONLY_PREFIXES)]
@@ -239,6 +275,47 @@ def _value(v: float | None) -> float:
     # NaN, not zero. Zero is a measurement; NaN is the absence of one, and the
     # estimator is chosen because it understands the difference.
     return float("nan") if v is None else float(v)
+
+
+def _simulate(
+    probs: np.ndarray, actual: np.ndarray, payouts: np.ndarray, *, edge_threshold: float
+) -> dict[str, float]:
+    """One flat unit on every selection the model thinks is underpriced.
+
+    A selection qualifies when model_probability * best_available_price exceeds
+    1 + edge_threshold. The threshold exists because an edge inside the model's
+    own error bars is not an edge; 2% is a starting point, not a tuned value,
+    and Section 18's gate is what decides whether any of it is real.
+
+    Flat stakes deliberately, not Kelly. Kelly sizes bets by an edge estimate,
+    so a miscalibrated model compounds its own error into the stake — Section 12
+    ramps fractional Kelly in gradually for that reason, and this is a
+    measurement rather than a staking plan.
+    """
+    if len(probs) == 0:
+        return {"bets": 0, "staked": 0.0, "returned": 0.0, "profit_sq": 0.0}
+
+    expected = probs * payouts  # NaN wherever no price was on offer
+    qualifies = np.nan_to_num(expected, nan=0.0) > 1.0 + edge_threshold
+    prices = np.nan_to_num(payouts, nan=0.0)
+    won = np.arange(probs.shape[1])[None, :] == actual[:, None]
+
+    # Profit per unit staked: the price minus the stake on a winner, minus the
+    # stake on a loser. Kept per bet, because the spread between those two
+    # outcomes is the entire uncertainty of the ROI.
+    profit = np.where(won, prices - 1.0, -1.0)[qualifies]
+    return {
+        "bets": int(qualifies.sum()),
+        "staked": float(qualifies.sum()),
+        "returned": float(prices[qualifies & won].sum()),
+        "profit_sq": float(np.sum(profit**2)),
+    }
+
+
+def _payout_row(row: FeatureRow, definition) -> list[float]:
+    return [
+        _value(row.features.get(f"best_price_{name.lower()}")) for name in definition.outcomes
+    ]
 
 
 def _market_row(row: FeatureRow, definition) -> list[float]:
@@ -341,6 +418,7 @@ def render(report: BacktestReport) -> str:
             "   (including matches with no market price — what production faces)"
         ),
     ]
+    lines += ["", _render_roi(report)]
     if report.excluded_rows:
         lines.append(
             f"\n{report.excluded_rows} row(s) had no complete market price. They train "
@@ -348,6 +426,48 @@ def render(report: BacktestReport) -> str:
             "scored on exactly the same matches."
         )
     return "\n".join(lines)
+
+
+def _render_roi(report: BacktestReport) -> str:
+    if report.roi is None:
+        # Section 4: no bets placed is a finding, not a 0% return.
+        return (
+            "simulated betting  no selection cleared the edge threshold in any fold "
+            "— no bets, which is a result rather than a zero return"
+        )
+    low, high = _roi_interval(report)
+    excludes_zero = low > 0 or high < 0
+    verdict = (
+        "the interval excludes zero"
+        if excludes_zero
+        else "the interval includes zero, so this is not evidence of an edge"
+    )
+    return (
+        f"simulated betting  {report.bets} flat unit bets at the best price on offer\n"
+        f"                   ROI {report.roi:+.2%}  95% CI "
+        f"[{low:+.2%}, {high:+.2%}]  — {verdict}"
+    )
+
+
+def _roi_interval(report: BacktestReport, z: float = 1.96) -> tuple[float, float]:
+    """Normal-approximation interval on profit per unit staked.
+
+    Computed from the per-bet profit spread, which is wide: a winner at 4.0
+    returns +3 and a loser returns -1, so even a large sample of small edges
+    carries real uncertainty. Reported with two caveats that Section 18 must not
+    forget — bets on the same match are correlated, so this interval is if
+    anything still too narrow, and a normal approximation to a heavily skewed
+    payout distribution is an approximation. It is a floor on the uncertainty,
+    never a certificate.
+    """
+    n = sum(f.bets for f in report.folds)
+    if n < 2:
+        return float("-inf"), float("inf")
+    total_profit = sum(f.returned - f.staked for f in report.folds)
+    mean = total_profit / n
+    variance = max((sum(f.profit_sq for f in report.folds) - n * mean**2) / (n - 1), 0.0)
+    margin = z * math.sqrt(variance / n)
+    return mean - margin, mean + margin
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -369,6 +489,10 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="wrap the model in isotonic calibration (measurably worse here; see _fit)",
     )
+    parser.add_argument(
+        "--edge-threshold", type=float, default=0.02,
+        help="minimum model edge over the best available price before simulating a bet",
+    )
     args = parser.parse_args(argv)
 
     with db.connect() as conn:
@@ -382,6 +506,7 @@ def main(argv: list[str] | None = None) -> int:
         rows,
         market=args.market,
         n_folds=args.folds,
+        edge_threshold=args.edge_threshold,
         use_kickoff_only_features=args.use_kickoff_only_features,
         calibrate=args.calibrate,
     )

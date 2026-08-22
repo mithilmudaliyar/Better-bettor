@@ -144,3 +144,58 @@ def test_a_model_handed_the_market_price_lands_near_it():
     report = walk_forward(rows(800), n_folds=4, min_train_rows=200)
     assert report.model_log_loss < report.market_log_loss + 0.10
     assert report.calibration_error < 0.15
+
+
+# --------------------------------------------------------------------------
+# Simulated betting (Section 18 is graded on ROI, not on log loss)
+# --------------------------------------------------------------------------
+
+
+def test_the_roi_interval_reflects_the_spread_of_individual_bets():
+    # 400 bets at 4.0 that win a quarter of the time break exactly even. The
+    # interval must be wide, because a winner returns +3 and a loser -1: an
+    # interval computed from aggregates alone looks tight and would wrongly
+    # clear Section 18's "confidence interval excluding zero".
+    import numpy as np
+
+    from better_bettor.backtest import BacktestReport, FoldResult, _roi_interval
+
+    n = 400
+    wins = n // 4
+    profit_sq = wins * 3.0**2 + (n - wins) * 1.0**2
+    fold = FoldResult(
+        train_rows=0, test_rows=n, priced_rows=n, first_kickoff="", last_kickoff="",
+        model_log_loss=0.0, model_brier=0.0, market_log_loss=0.0, market_brier=0.0,
+        model_log_loss_all_rows=0.0, calibration_error=0.0, uniform_log_loss=0.0,
+        bets=n, staked=float(n), returned=float(wins * 4.0), profit_sq=profit_sq,
+    )
+    report = BacktestReport(
+        league_key="epl", market_key="h2h", folds=(fold,),
+        feature_names=(), used_kickoff_only_features=False, excluded_rows=0,
+    )
+    low, high = _roi_interval(report)
+
+    assert report.roi == pytest.approx(0.0, abs=1e-9)
+    assert low < 0 < high
+    assert high - low > 0.15, "an interval this narrow would be a false positive"
+    assert np.isfinite([low, high]).all()
+
+
+def test_no_qualifying_selection_reports_no_bets_rather_than_a_zero_return():
+    from better_bettor.backtest import _render_roi
+
+    # An edge threshold nothing can clear. "We placed no bets" and "we broke
+    # even" are different findings (Section 4).
+    report = walk_forward(rows(), n_folds=3, min_train_rows=200, edge_threshold=10.0)
+    assert report.bets == 0
+    assert report.roi is None
+    assert "no bets" in _render_roi(report)
+
+
+def test_the_payout_price_is_never_fed_to_the_model_as_a_feature():
+    # Handing the model the price it will be paid at, to decide whether to bet,
+    # is circular.
+    from better_bettor.backtest import PAYOUT_PREFIX
+
+    report = walk_forward(rows(), n_folds=3, min_train_rows=200)
+    assert not any(n.startswith(PAYOUT_PREFIX) for n in report.feature_names)

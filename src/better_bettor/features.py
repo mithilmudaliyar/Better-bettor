@@ -282,6 +282,12 @@ def _market_features(
     features["best_price_overround"] = (
         None if best is None else sum(1.0 / p for p in best) - 1.0
     )
+    # The actual decimal price a bet would have been struck at. Kept as a
+    # feature so the backtest can compute expected value and realised return
+    # without going back to the database — Section 18 is graded on unit ROI,
+    # not on log loss.
+    for i, name in enumerate(definition.outcomes):
+        features[f"best_price_{name.lower()}"] = None if best is None else best[i]
     return features
 
 
