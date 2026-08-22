@@ -55,7 +55,16 @@ Action: sign up, provide key.
 
 **Football-Data.co.uk** provides free CSV downloads (no key) with results and multi-bookmaker odds for European football back to the 1990s. This is the most realistic source of a real Phase 2 training set, since Phase A live data will take weeks to accumulate.
 
-**Section 23 flag, stated explicitly rather than assumed:** these historical files carry **closing odds only**. That means (a) CLV cannot be backtested against them — you would be comparing the closing line to itself — and (b) any Phase 2 backtest using them will **overstate achievable edge**, because real bets get placed at pre-close prices that are generally worse. The Phase 2 backtest must be labelled with this limitation in its output rather than quietly reporting a number that looks better than reality. Sources with true intra-day odds *history* (e.g. Oddsmagnet) are worth investigating before Phase 2, but are not a Phase 1 blocker.
+**CORRECTION (verified 2026-08-22).** An earlier draft of this document asserted these files carry *closing odds only* and that CLV therefore could not be backtested. **That was wrong** — corrected here rather than left standing, since the Phase 2 plan depended on it.
+
+Verified by downloading the real file (`mmz4281/2324/E0.csv`, 380 matches, 106 columns):
+
+- **Both opening and closing odds are present.** Unprefixed columns (`B365H`, `PSH`, `AvgH`…) are opening prices; `C`-infixed columns (`B365CH`, `PSCH`, `AvgCH`…) are closing prices. Six books (Bet365, bwin, Interwetten, **Pinnacle**, William Hill, VC) plus `Max`/`Avg` aggregates across the market.
+- **CLV *is* backtestable** at open→close granularity — and Pinnacle's closing line, present here as `PSCH/PSCD/PSCA`, is the sharpest available CLV benchmark.
+- Coverage extends past 1X2 to **Over/Under 2.5** and **Asian Handicap**, opening and closing, so Phase 2 is not restricted to match-winner.
+- Also includes per-match stats usable directly as features: shots, shots on target, corners, fouls, cards, half-time score, referee.
+
+**The remaining limitation, stated precisely:** these are **two snapshots (open and close), not a tick-level price path**. So CLV and a coarse open→close drift delta are available, but the richer "market movement over time" feature from Section 8 is not — that only becomes available once live ingestion starts recording its own tick history. Phase 2 output must state which of the two it used rather than implying full path data.
 
 ### 4. Git remote — ✅ DONE
 
