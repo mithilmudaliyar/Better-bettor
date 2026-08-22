@@ -33,6 +33,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from better_bettor.models import (
+    MIN_DECIMAL_ODDS,
     HistoricalOdds,
     MatchResult,
     Provenance,
@@ -195,7 +196,7 @@ def _odds_for_row(
     """
 
     def emit(market, outcome, book, open_col, close_col, point=None):
-        open_odds, close_odds = _float(row.get(open_col)), _float(row.get(close_col))
+        open_odds, close_odds = _price(row.get(open_col)), _price(row.get(close_col))
         if open_odds is None and close_odds is None:
             return None  # this book did not price this outcome
         return HistoricalOdds(
@@ -241,8 +242,8 @@ def _odds_for_row(
                 if quote is not None:
                     yield quote
                 continue
-            open_odds = _float(row.get(f"{code}AH{letter}"))
-            close_odds = _float(row.get(f"{code}CAH{letter}"))
+            open_odds = _price(row.get(f"{code}AH{letter}"))
+            close_odds = _price(row.get(f"{code}CAH{letter}"))
             if open_odds is not None and open_line is not None:
                 yield HistoricalOdds(
                     event_key=event_key, market_key=MARKET_AH, outcome_name=outcome,
@@ -308,3 +309,16 @@ def _float(value: str | None) -> float | None:
         return float(str(value).strip())
     except (TypeError, ValueError):
         return None
+
+
+def _price(value: str | None) -> float | None:
+    """A decimal price, or None when the publisher did not have one.
+
+    These files use 0 (and occasionally 1) as a "no price" marker in the Max and
+    Avg aggregate columns — a real value in the column, meaning absence. Reading
+    it as a price would break the Section 21 sanity bound; reading it as 0 odds
+    would imply a certainty and an infinite payout. Both are wrong, so it is
+    treated the same as an empty cell.
+    """
+    parsed = _float(value)
+    return parsed if parsed is not None and parsed > MIN_DECIMAL_ODDS else None

@@ -163,3 +163,18 @@ def test_fetch_returns_the_raw_csv_alongside_the_parsed_archive():
     archive, raw = fetch_season("2324", "E0", league_key="epl", client=client)
     assert raw == text
     assert archive.results
+
+
+def test_a_zero_in_an_aggregate_column_is_absence_not_a_price():
+    # The publisher writes 0 in the Max/Avg columns to mean "no price". Read as
+    # a price it breaks the sanity bound; read as 0 odds it implies certainty
+    # and an infinite payout. Encountered live in the 2021/22 E0 file, where it
+    # aborted the whole season's parse.
+    header = "Div,Date,Time,HomeTeam,AwayTeam,FTHG,FTAG,MaxH,MaxD,MaxA,MaxCH,MaxCD,MaxCA"
+    row = "E0,11/08/2023,20:00,Burnley,Man City,0,3,8,5.5,1.33,0,0,0"
+    archive = parse_csv(f"{header}\n{row}\n", league_key="epl")
+
+    assert len(archive.results) == 1, "the row must still parse, not abort the file"
+    home = next(o for o in archive.odds if o.outcome_name == "Home")
+    assert home.open_odds == 8
+    assert home.close_odds is None
