@@ -1,0 +1,19 @@
+# Secrets (Section 21) — never commit
+.env
+.env.*
+!.env.example
+*.session
+*.session-journal
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Data / models — the DB is the system of record, not git
+data/
+models/
+*.db
+*.sqlite3
