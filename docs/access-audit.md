@@ -21,11 +21,11 @@ Not present: `psql` client (not needed — we can exec into the container), git 
 
 ## BLOCKING Phase 1 (data layer + registry + first connectors + validation + hardening basics)
 
-### 1. Odds API key — **the one true blocker**
+### 1. Odds API key — **the one true blocker** · DECIDED: The Odds API
 
-Phase 1 cannot ingest a real market price without at least one `OddsSource`. Recommendation: **The Odds API** (`the-odds-api.com`) — decimal odds native, multi-bookmaker, covers football plus most sports in the Section 3 list, free tier to start (confirm the current request allowance at signup; it is credit-metered, which matters for the Section 21 rate-limit budgeting).
+Phase 1 cannot ingest a real market price without at least one `OddsSource`. **Chosen: The Odds API** (`the-odds-api.com`) — decimal odds native, multi-bookmaker, covers football plus most sports in the Section 3 list, free tier to start (confirm the current request allowance at signup; it is credit-metered, which matters for the Section 21 rate-limit budgeting).
 
-Action: sign up, put the key somewhere I can read it via `.env` (never committed — Section 21).
+**→ Action on you:** sign up, then give me the key. I'll put it in `.env`, which is already gitignored (Section 21). Don't paste it into a file yourself — hand it over and I'll wire it, so it never lands anywhere tracked.
 
 ### 2. Football stats API key
 
@@ -39,13 +39,13 @@ Action: sign up, provide key.
 
 **Section 23 flag, stated explicitly rather than assumed:** these historical files carry **closing odds only**. That means (a) CLV cannot be backtested against them — you would be comparing the closing line to itself — and (b) any Phase 2 backtest using them will **overstate achievable edge**, because real bets get placed at pre-close prices that are generally worse. The Phase 2 backtest must be labelled with this limitation in its output rather than quietly reporting a number that looks better than reality. Sources with true intra-day odds *history* (e.g. Oddsmagnet) are worth investigating before Phase 2, but are not a Phase 1 blocker.
 
-### 4. Git remote
+### 4. Git remote — ✅ DONE
 
-The brief (Section 22) requires pushing every few commits. No remote is configured and the repo has no commits yet. `gh` is authed, so I can create a **private** `Better-bettor` repo and wire the remote — pending your say-so, since it's an outward-facing action.
+Private repo at `github.com/mithilmudaliyar/Better-bettor`, remote wired, initial commit pushed. Kept private for now; can be flipped public later. Section 22's push rhythm is now possible.
 
-### 5. Storage backend
+### 5. Storage backend — DECIDED: TimescaleDB
 
-TimescaleDB (Postgres + time-series extensions) in Docker is the recommendation — Section 3 requires append-only tick-level time-series with point-in-time reconstruction, which is exactly the hypertable/compression case. Plain Postgres also works and is one less moving part. No signup or cost either way; this is purely a "which image do we pull" decision.
+**Chosen: TimescaleDB** (Postgres + time-series extensions) in Docker. Section 3 requires append-only tick-level time-series with point-in-time reconstruction, which is the hypertable/compression case exactly; per-second polling across many markets makes that pay off quickly. No action needed from you — it's a container pull at the start of Phase 1.
 
 ---
 

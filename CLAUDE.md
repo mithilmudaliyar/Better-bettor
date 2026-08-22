@@ -6,8 +6,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **Phase 0 complete; Phase 1 not started (blocked on credentials).**
 
-- Done: Section 22 Phase 0 access audit → `docs/access-audit.md` (living doc, re-run before each phase that adds a dependency).
-- Blocked on: an odds API key and a football stats API key. See the "BLOCKING Phase 1" section of the audit.
+- Done: Section 22 Phase 0 access audit → `docs/access-audit.md` (living doc, re-run before each phase that adds a dependency). Private remote created at `github.com/mithilmudaliyar/Better-bettor`.
+- **Blocked on: two API keys from the user** — The Odds API (`the-odds-api.com`) and API-FOOTBALL. Nothing in Phase 1 can ingest a real market price without the first. See "BLOCKING Phase 1" in the audit.
+- Decisions locked: odds source = The Odds API; storage = TimescaleDB in Docker; repo private for now.
 - Toolchain verified present: Python 3.14.4 (`py` launcher; `python` is not on PATH), uv 0.11.7, Docker 29.6.1, `gh` authed as `mithilmudaliyar`.
 
 No code, dependency manifest, or tests exist yet, so there are no build/lint/test commands to document. **When Phase 1 lands, replace this paragraph with the real commands** — install, run ingestion/training/dashboard, run the full test suite, run a single test.
