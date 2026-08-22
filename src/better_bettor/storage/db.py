@@ -330,14 +330,14 @@ def load_training_matches(
     conn: psycopg.Connection,
     league_key: str,
     *,
-    bookmaker: str = "pinnacle",
     market_key: str = "h2h",
-) -> tuple[list[dict[str, Any]], dict[str, dict[str, dict[str, float | None]]]]:
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, dict[str, dict[str, float | None]]]]]:
     """Read the historical archive into the shape the feature store expects.
 
-    `bookmaker` defaults to Pinnacle because it is the sharpest line available
-    and the CLV benchmark of Section 18. It is a parameter rather than a
-    constant so a market-average comparison is one argument away.
+    Every book is returned, keyed event -> bookmaker -> outcome -> open/close,
+    rather than one chosen line. Section 8 wants cross-bookmaker consensus and
+    outlier pricing as features, and both need the spread across books; picking
+    a single book here would throw that away before the feature store sees it.
     """
     with conn.cursor() as cur:
         cur.execute(
@@ -355,16 +355,16 @@ def load_training_matches(
 
         cur.execute(
             """
-            SELECT o.event_key, o.outcome_name, o.open_odds, o.close_odds
+            SELECT o.event_key, o.bookmaker_key, o.outcome_name, o.open_odds, o.close_odds
             FROM historical_odds o
             JOIN match_results r USING (event_key)
-            WHERE r.league_key = %s AND o.bookmaker_key = %s AND o.market_key = %s
+            WHERE r.league_key = %s AND o.market_key = %s
             """,
-            (league_key, bookmaker, market_key),
+            (league_key, market_key),
         )
-        odds: dict[str, dict[str, dict[str, float | None]]] = {}
-        for event_key, outcome, open_odds, close_odds in cur.fetchall():
-            odds.setdefault(event_key, {})[outcome] = {
+        odds: dict[str, dict[str, dict[str, dict[str, float | None]]]] = {}
+        for event_key, book, outcome, open_odds, close_odds in cur.fetchall():
+            odds.setdefault(event_key, {}).setdefault(book, {})[outcome] = {
                 "open": open_odds,
                 "close": close_odds,
             }

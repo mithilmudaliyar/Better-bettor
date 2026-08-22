@@ -103,7 +103,8 @@ def test_a_team_with_no_history_starts_from_the_baseline_rating():
 # --------------------------------------------------------------------------
 
 
-def _odds(event_key, opening, closing=None):
+def _odds(event_key, opening, closing=None, book="pinnacle", extra_books=None):
+    """event -> bookmaker -> outcome -> {open, close}, as the loader returns it."""
     prices = {
         name: {"open": price, "close": None}
         for name, price in zip(("Home", "Draw", "Away"), opening, strict=True)
@@ -111,7 +112,13 @@ def _odds(event_key, opening, closing=None):
     if closing:
         for name, price in zip(("Home", "Draw", "Away"), closing, strict=True):
             prices[name]["close"] = price
-    return {event_key: prices}
+    books = {book: prices}
+    for other, other_opening in (extra_books or {}).items():
+        books[other] = {
+            name: {"open": price, "close": None}
+            for name, price in zip(("Home", "Draw", "Away"), other_opening, strict=True)
+        }
+    return {event_key: books}
 
 
 def _row_for(matches, odds):
@@ -188,10 +195,12 @@ def test_the_totals_market_reads_its_own_prices_not_the_match_odds():
     event = matches[-1]["event_key"]
     prices = {
         event: {
-            "Over": {"open": 1.9, "close": None},
-            "Under": {"open": 2.0, "close": None},
-            # A 1X2 price sitting in the same payload must not be picked up.
-            "Home": {"open": 1.2, "close": None},
+            "pinnacle": {
+                "Over": {"open": 1.9, "close": None},
+                "Under": {"open": 2.0, "close": None},
+                # A 1X2 price sitting in the same payload must not be picked up.
+                "Home": {"open": 1.2, "close": None},
+            }
         }
     }
     rows = build_features(matches, prices, min_history=0, market=TOTALS)
@@ -205,3 +214,60 @@ def test_the_totals_market_reads_its_own_prices_not_the_match_odds():
 def test_an_unknown_market_raises_rather_than_defaulting_to_match_odds():
     with pytest.raises(KeyError):
         build_features(series([(1, 0)] * 8), market="corners")
+
+
+# --------------------------------------------------------------------------
+# Cross-book consensus and outlier pricing (Section 8)
+# --------------------------------------------------------------------------
+
+
+def test_consensus_is_the_average_across_books_and_spread_measures_disagreement():
+    matches = series([(1, 0)] * 8)
+    event = matches[-1]["event_key"]
+    odds = _odds(
+        event,
+        (1.9, 3.8, 3.8),
+        extra_books={"bet365": (2.1, 3.6, 3.7), "williamhill": (1.8, 3.9, 4.0)},
+    )
+    row = _row_for(matches, odds)
+
+    assert row.features["books_priced"] == 3.0
+    assert row.features["consensus_spread_home"] > 0
+    # Pinnacle rates Home higher than the field here, and the deviation is the
+    # outlier signal rather than the price itself.
+    assert row.features["benchmark_vs_consensus_home"] == pytest.approx(
+        row.features["market_prob_home"] - row.features["consensus_prob_home"]
+    )
+
+
+def test_a_single_book_has_no_spread_which_is_not_the_same_as_agreement():
+    matches = series([(1, 0)] * 8)
+    row = _row_for(matches, _odds(matches[-1]["event_key"], (1.9, 3.8, 3.8)))
+    assert row.features["books_priced"] == 1.0
+    assert row.features["consensus_spread_home"] is None
+
+
+def test_the_publishers_aggregate_columns_are_not_counted_as_books():
+    # Max/Avg are computed FROM the real books; counting them would double-weight
+    # the consensus being measured.
+    matches = series([(1, 0)] * 8)
+    odds = _odds(
+        matches[-1]["event_key"],
+        (1.9, 3.8, 3.8),
+        extra_books={"market_avg": (1.9, 3.8, 3.8), "market_max": (2.0, 4.0, 4.1)},
+    )
+    row = _row_for(matches, odds)
+    assert row.features["books_priced"] == 1.0
+
+
+def test_the_best_available_price_beats_any_single_book_on_margin():
+    # A bet is placed at the best price on offer, not the average. Taking the
+    # best of several books strips much of the margin on its own.
+    matches = series([(1, 0)] * 8)
+    odds = _odds(
+        matches[-1]["event_key"],
+        (1.9, 3.8, 3.8),
+        extra_books={"bet365": (2.1, 3.6, 3.7), "williamhill": (1.8, 4.1, 4.0)},
+    )
+    row = _row_for(matches, odds)
+    assert row.features["best_price_overround"] < row.features["market_overround_open"]

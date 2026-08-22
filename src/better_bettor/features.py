@@ -75,6 +75,14 @@ MARKETS = {
 # Kept for callers that predate the market parameter.
 OUTCOMES = MARKETS[MATCH_ODDS].outcomes
 
+# The sharpest line in this archive and the Section 18 CLV reference, so it is
+# the benchmark the model is measured against rather than just another book.
+BENCHMARK_BOOK = "pinnacle"
+
+# football-data.co.uk ships Max/Avg columns that are aggregates over the real
+# books. Treating them as books would double-weight the consensus they compute.
+AGGREGATE_BOOK_PREFIX = "market_"
+
 # Elo constants. K is deliberately modest: a league season is ~38 matches, so a
 # large K makes the rating chase single results. HOME_ADVANTAGE is in Elo points
 # and is roughly the historical home edge in English league football.
@@ -132,6 +140,7 @@ def build_features(
     *,
     min_history: int = FORM_WINDOW,
     market: str = MATCH_ODDS,
+    benchmark: str = BENCHMARK_BOOK,
 ) -> list[FeatureRow]:
     """Turn match records into point-in-time feature rows.
 
@@ -166,7 +175,7 @@ def build_features(
                     features={
                         **_team_features(home, away, match["kickoff"]),
                         **_market_features(
-                            odds_by_event.get(match["event_key"], {}), definition
+                            odds_by_event.get(match["event_key"], {}), definition, benchmark
                         ),
                     },
                     label=definition.label_for(
@@ -204,20 +213,45 @@ def _team_features(
 
 
 def _market_features(
-    prices: dict[str, dict[str, float | None]], definition: MarketDefinition
+    by_book: dict[str, dict[str, dict[str, float | None]]],
+    definition: MarketDefinition,
+    benchmark: str = BENCHMARK_BOOK,
 ) -> dict[str, float | None]:
-    """De-vigged opening probabilities, with the closing-price ones kept apart.
+    """Everything the odds themselves say, at three levels (Section 8).
 
-    The vig is removed because a raw implied probability is inflated by the
-    book's margin, and by how much varies between books and matches — feeding
-    the raw number in teaches the model the margin as if it were information.
+    1. The benchmark book's de-vigged opening price. Pinnacle by default, being
+       the sharpest line in this archive and the Section 18 CLV reference.
+    2. The consensus and dispersion across the real books. Where books disagree
+       a lot, the price is less informative than its precision suggests; where
+       they agree, it is more.
+    3. The benchmark's deviation from that consensus, and the best price anyone
+       offered — because a bet is placed at the best available price, not at the
+       average, and the gap between the two is where an edge would live.
+
+    The vig is removed at every level: a raw implied probability is inflated by
+    the book's margin, and by how much varies between books and matches, so
+    feeding raw numbers in teaches the model the margin as if it were signal.
     """
-    opening = [prices.get(name, {}).get("open") for name in definition.outcomes]
-    closing = [prices.get(name, {}).get("close") for name in definition.outcomes]
-
     features: dict[str, float | None] = {}
+
+    reference = by_book.get(benchmark, {})
+    opening = [reference.get(name, {}).get("open") for name in definition.outcomes]
+    closing = [reference.get(name, {}).get("close") for name in definition.outcomes]
     open_fair = _fair_probabilities(opening)
     close_fair = _fair_probabilities(closing)
+
+    # One de-vigged opening set per real book. The publisher's Max/Avg columns
+    # are aggregates of these, so counting them as books would double-weight the
+    # very consensus being measured.
+    peers = [
+        fair
+        for book, prices in by_book.items()
+        if not book.startswith(AGGREGATE_BOOK_PREFIX)
+        and (fair := _fair_probabilities(
+            [prices.get(name, {}).get("open") for name in definition.outcomes]
+        ))
+        is not None
+    ]
 
     for i, name in enumerate(definition.outcomes):
         key = name.lower()
@@ -228,8 +262,58 @@ def _market_features(
         features[f"drift_{key}_open_to_close"] = (
             None if open_fair is None or close_fair is None else close_fair[i] - open_fair[i]
         )
+
+        column = [fair[i] for fair in peers]
+        consensus = _mean_of(column)
+        features[f"consensus_prob_{key}"] = consensus
+        features[f"consensus_spread_{key}"] = _spread(column)
+        # Positive means the benchmark rates this outcome higher than the field
+        # does. That disagreement is the outlier signal, not the price itself.
+        features[f"benchmark_vs_consensus_{key}"] = (
+            None if consensus is None or open_fair is None else open_fair[i] - consensus
+        )
+
     features["market_overround_open"] = _overround(opening)
+    features["books_priced"] = float(len(peers)) if peers else INSUFFICIENT
+    # What the best price on offer implies, before de-vigging: taking the best
+    # of several books strips much of the margin on its own, which is why the
+    # sum across outcomes can fall below one.
+    best = _best_prices(by_book, definition)
+    features["best_price_overround"] = (
+        None if best is None else sum(1.0 / p for p in best) - 1.0
+    )
     return features
+
+
+def _best_prices(
+    by_book: dict[str, dict[str, dict[str, float | None]]], definition: MarketDefinition
+) -> list[float] | None:
+    best: list[float] = []
+    for name in definition.outcomes:
+        prices = [
+            price
+            for book, outcomes in by_book.items()
+            if not book.startswith(AGGREGATE_BOOK_PREFIX)
+            and (price := outcomes.get(name, {}).get("open")) is not None
+            and price > 1.0
+        ]
+        if not prices:
+            return None
+        best.append(max(prices))
+    return best
+
+
+def _mean_of(values: list[float]) -> float | None:
+    return sum(values) / len(values) if values else INSUFFICIENT
+
+
+def _spread(values: list[float]) -> float | None:
+    """Population standard deviation across books. A single book has no spread,
+    which is not the same as books agreeing perfectly."""
+    if len(values) < 2:
+        return INSUFFICIENT
+    mean = sum(values) / len(values)
+    return (sum((v - mean) ** 2 for v in values) / len(values)) ** 0.5
 
 
 def _fair_probabilities(prices: list[float | None]) -> list[float] | None:
