@@ -12,6 +12,7 @@ Prices are requested in decimal format at source, satisfying Section 3's
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -52,7 +53,11 @@ class TheOddsApiSource(OddsSource):
         self._client = client or httpx.Client(timeout=timeout)
 
     def fetch_odds(
-        self, league_key: str, *, canonical_key: str | None = None
+        self,
+        league_key: str,
+        *,
+        canonical_key: str | None = None,
+        team_alias: Callable[[str], str] | None = None,
     ) -> tuple[list[Event], list[OddsQuote]]:
         self.last_raw = None
         endpoint = f"{BASE_URL}/sports/{league_key}/odds/"
@@ -89,7 +94,8 @@ class TheOddsApiSource(OddsSource):
 
         self._record_raw(endpoint, payload, response.status_code)
         return parse_odds_payload(
-            payload, league_key=league_key, canonical_key=canonical_key
+            payload, league_key=league_key, canonical_key=canonical_key,
+            team_alias=team_alias,
         )
 
 
@@ -99,6 +105,7 @@ def parse_odds_payload(
     league_key: str,
     canonical_key: str | None = None,
     observed_at: datetime | None = None,
+    team_alias: Callable[[str], str] | None = None,
 ) -> tuple[list[Event], list[OddsQuote]]:
     """Pure parser, separated from transport so it is unit-testable against
     recorded fixtures (Section 22: connector parsing tests are part of delivery).
@@ -128,6 +135,8 @@ def parse_odds_payload(
         home, away = raw_event.get("home_team"), raw_event.get("away_team")
         if commence is None or not home or not away:
             continue  # cannot identify the fixture; skipping beats guessing
+        if team_alias is not None:
+            home, away = team_alias(home), team_alias(away)
 
         event_key = build_event_key(canonical, home, away, commence)
         events.append(

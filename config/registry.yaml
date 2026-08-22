@@ -17,12 +17,39 @@
 # substitute a stricter evidentiary bar (larger sample, higher ROI significance)
 # rather than waiving the criterion. "CLV unavailable" is never "CLV passed".
 
+# team_aliases is not cosmetic. event_key is built from the team names, so two
+# providers spelling one club differently ("Bournemouth" / "AFC Bournemouth")
+# split a single fixture into two events, and every cross-provider comparison
+# downstream — consensus, line movement, CLV — silently loses that match.
+# Observed between our own two live providers on the first EPL snapshot, so
+# this is a fix for a real split, not a precaution. The canonical name is the
+# map key; matching ignores case, spaces and punctuation, so only genuinely
+# different names need listing.
+
 sports:
   soccer:
     display_name: Soccer
     leagues:
       epl:
         display_name: English Premier League
+        team_aliases:
+          AFC Bournemouth: [Bournemouth]
+          Brighton and Hove Albion: [Brighton & Hove Albion, Brighton]
+          Sunderland: [Sunderland AFC]
+          Tottenham Hotspur: [Tottenham, Spurs]
+          Manchester United: [Man United, Man Utd]
+          Manchester City: [Man City]
+          Newcastle United: [Newcastle]
+          Nottingham Forest: ["Nott'm Forest", Nottm Forest]
+          West Ham United: [West Ham]
+          Wolverhampton Wanderers: [Wolves]
+          Leeds United: [Leeds]
+          Leicester City: [Leicester]
+          Ipswich Town: [Ipswich]
+          Hull City: [Hull]
+          Sheffield United: [Sheffield Utd]
+          West Bromwich Albion: [West Brom]
+          Queens Park Rangers: [QPR]
         provider_keys:
           the_odds_api: soccer_epl
           cloudbet: soccer-england-premier-league

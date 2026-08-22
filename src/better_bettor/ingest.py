@@ -74,7 +74,9 @@ def ingest(league_key: str, providers: list[str] | None = None) -> int:
         try:
             # provider_league addresses the API; league.key is what event_key is
             # built from, so both providers reconcile to one event.
-            events, quotes = source.fetch_odds(provider_league, canonical_key=league.key)
+            events, quotes = source.fetch_odds(
+                provider_league, canonical_key=league.key, team_alias=league.canonical_team,
+            )
         except SourceUnavailable as exc:
             print(f"   unavailable: {exc}")
             with db.connect() as conn:

@@ -266,3 +266,83 @@ def test_a_failed_fetch_leaves_no_stale_raw_payload_behind():
     # Otherwise the second run would store the first run's payload against the
     # second run's timestamp — fabricated point-in-time history.
     assert source.last_raw is None
+
+
+# --------------------------------------------------------------------------
+# Team-name reconciliation. These three splits were observed in the database
+# from the first live EPL snapshot across our own two providers, so they are
+# regression cases, not hypotheticals.
+# --------------------------------------------------------------------------
+
+SPLIT_NAMES = [
+    ("Bournemouth", "AFC Bournemouth"),
+    ("Sunderland", "Sunderland AFC"),
+    ("Brighton and Hove Albion", "Brighton & Hove Albion"),
+]
+
+
+@pytest.mark.parametrize(("name_a", "name_b"), SPLIT_NAMES)
+def test_alias_layer_collapses_provider_spellings_to_one_event(name_a, name_b):
+    from better_bettor.models import build_event_key
+    from better_bettor.registry import load_registry
+
+    league = load_registry().league("epl")
+    kickoff = datetime(2026, 8, 29, 14, 0, tzinfo=UTC)
+    key_a = build_event_key("epl", league.canonical_team(name_a), "Everton", kickoff)
+    key_b = build_event_key("epl", league.canonical_team(name_b), "Everton", kickoff)
+    assert key_a == key_b, f"{name_a!r} and {name_b!r} still split into two events"
+
+
+def test_unknown_club_is_passed_through_rather_than_dropped():
+    from better_bettor.registry import load_registry
+
+    # A newly promoted club has no alias entry yet; ingesting it under its own
+    # name beats discarding the fixture.
+    assert load_registry().league("epl").canonical_team("Luton Town") == "Luton Town"
+
+
+def test_connectors_apply_the_alias_before_building_the_event_key():
+    from better_bettor.registry import load_registry
+
+    league = load_registry().league("epl")
+    events, _ = parse_odds_payload(
+        load("the_odds_api_epl_h2h.json"),
+        league_key="soccer_epl",
+        canonical_key="epl",
+        observed_at=SEEN,
+        team_alias=league.canonical_team,
+    )
+    for event in events:
+        assert event.home_team == league.canonical_team(event.home_team)
+        assert event.event_key.startswith("epl:")
+
+
+def test_an_alias_claimed_by_two_clubs_is_rejected():
+    from better_bettor.registry import load_registry
+
+    bad = tmp_registry(
+        """
+        sports:
+          soccer:
+            leagues:
+              epl:
+                team_aliases:
+                  Manchester United: [United]
+                  Newcastle United: [United]
+                provider_keys: {cloudbet: x}
+                markets:
+                  - {key: h2h, clv_measurable: true}
+        """
+    )
+    # Last-one-wins would merge two clubs' fixtures into one event.
+    with pytest.raises(ValueError, match="one club per alias"):
+        load_registry(bad)
+
+
+def tmp_registry(body):
+    import tempfile
+    import textwrap
+
+    path = Path(tempfile.mkdtemp()) / "registry.yaml"
+    path.write_text(textwrap.dedent(body), encoding="utf-8")
+    return path

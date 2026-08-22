@@ -21,6 +21,7 @@ arm step, and is not reachable from here.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -59,7 +60,11 @@ class CloudbetSource(OddsSource):
         self._client = client or httpx.Client(timeout=timeout)
 
     def fetch_odds(
-        self, league_key: str, *, canonical_key: str | None = None
+        self,
+        league_key: str,
+        *,
+        canonical_key: str | None = None,
+        team_alias: Callable[[str], str] | None = None,
     ) -> tuple[list[Event], list[OddsQuote]]:
         self.last_raw = None
         endpoint = f"{BASE_URL}/competitions/{league_key}"
@@ -90,6 +95,7 @@ class CloudbetSource(OddsSource):
             league_key=league_key,
             canonical_key=canonical_key,
             allowed_markets=self._markets,
+            team_alias=team_alias,
         )
 
 
@@ -100,6 +106,7 @@ def parse_competition_payload(
     canonical_key: str | None = None,
     observed_at: datetime | None = None,
     allowed_markets: tuple[str, ...] | None = None,
+    team_alias: Callable[[str], str] | None = None,
 ) -> tuple[list[Event], list[OddsQuote]]:
     """Pure parser over Cloudbet's nested shape, testable against fixtures.
 
@@ -123,6 +130,8 @@ def parse_competition_payload(
         away = _team_name(raw_event.get("away"))
         if commence is None or not home or not away:
             continue
+        if team_alias is not None:
+            home, away = team_alias(home), team_alias(away)
 
         event_key = build_event_key(canonical, home, away, commence)
         events.append(

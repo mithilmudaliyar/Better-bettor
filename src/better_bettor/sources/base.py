@@ -12,6 +12,7 @@ one provider is exhausted, the pool routes to another that still has budget.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
@@ -103,7 +104,11 @@ class OddsSource(Source):
 
     @abstractmethod
     def fetch_odds(
-        self, league_key: str, *, canonical_key: str | None = None
+        self,
+        league_key: str,
+        *,
+        canonical_key: str | None = None,
+        team_alias: Callable[[str], str] | None = None,
     ) -> tuple[list[Event], list[OddsQuote]]:
         """Return normalized events and their current quotes.
 
@@ -111,6 +116,11 @@ class OddsSource(Source):
         is the registry's. Implementations must build event_key from the
         canonical one — keying on the provider's own name splits a single match
         into one event per provider and silently defeats reconciliation.
+
+        `team_alias` resolves this provider's club names to the registry's
+        canonical ones (registry.League.canonical_team) and must be applied
+        before event_key is built, for the same reason: "Bournemouth" and
+        "AFC Bournemouth" are one fixture, and without it they are two.
 
         Raises SourceUnavailable rather than returning empty lists when the
         provider could not be queried — an empty result means "this league has

@@ -15,7 +15,7 @@ Two rules are enforced here rather than left to callers:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
@@ -46,6 +46,19 @@ class League:
     display_name: str
     provider_keys: dict[str, str]
     markets: tuple[MarketSpec, ...]
+    # slug(alias) -> canonical club name. Keyed on the slug so a provider's
+    # punctuation and spacing ("Nott'm Forest") never has to be anticipated.
+    team_aliases: dict[str, str] = field(default_factory=dict)
+
+    def canonical_team(self, name: str) -> str:
+        """Resolve a provider's spelling to the league's canonical club name.
+
+        An unknown name is returned unchanged, not rejected: a newly promoted
+        club must still be ingested. The cost of that is a possible split
+        event_key, which `unresolved_team_names` is there to surface — as a
+        review item rather than as dropped data (Section 4).
+        """
+        return self.team_aliases.get(_slug(name), name)
 
     def provider_key(self, provider: str) -> str:
         try:
@@ -98,6 +111,7 @@ def load_registry(path: Path | str | None = None) -> Registry:
                 display_name=league.get("display_name", league_key),
                 provider_keys={k: str(v) for k, v in (league.get("provider_keys") or {}).items()},
                 markets=tuple(_market(m, league_key) for m in league.get("markets") or []),
+                team_aliases=_team_aliases(league.get("team_aliases") or {}, league_key),
             )
 
     return Registry(
@@ -127,3 +141,35 @@ def _market(raw: dict, league_key: str) -> MarketSpec:
         clv_measurable=bool(raw["clv_measurable"]),
         in_play=bool(raw.get("in_play", False)),
     )
+
+
+def _team_aliases(raw: dict, league_key: str) -> dict[str, str]:
+    """Flatten {canonical: [alias, ...]} into {slug: canonical}.
+
+    The canonical name maps to itself so a provider that already uses it needs
+    no entry. A slug claimed by two different clubs is an error rather than a
+    last-one-wins overwrite — that would quietly merge two teams' fixtures.
+    """
+    resolved: dict[str, str] = {}
+
+    def claim(name: str, canonical: str) -> None:
+        slug = _slug(name)
+        existing = resolved.get(slug)
+        if existing is not None and existing != canonical:
+            raise ValueError(
+                f"team alias {name!r} in league {league_key!r} maps to both "
+                f"{existing!r} and {canonical!r}; one club per alias"
+            )
+        resolved[slug] = canonical
+
+    for canonical, aliases in raw.items():
+        claim(canonical, canonical)
+        for alias in aliases or ():
+            claim(alias, canonical)
+    return resolved
+
+
+def _slug(name: str) -> str:
+    """Same normalization build_event_key uses, so an alias that differs only
+    in punctuation or spacing needs no entry at all."""
+    return "".join(ch for ch in name.lower() if ch.isalnum())

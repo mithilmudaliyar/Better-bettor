@@ -26,13 +26,43 @@ psycopg = pytest.importorskip("psycopg")
 NOW = datetime.now(UTC)
 
 
+# These tests write rows that are indistinguishable from real observations, and
+# the store is append-only by design — so anything they insert into the working
+# database is permanent, un-deletable, and will later be read by feature
+# engineering and model training as if it were a genuine market price. They
+# therefore run against a dedicated database, built from schema.sql on demand,
+# which has the side benefit of exercising the schema file itself rather than
+# assuming a hand-applied one.
+TEST_DB_SUFFIX = "_test"
+SCHEMA_PATH = Path(db.__file__).parent / "schema.sql"
+
+
+def _test_database_dsn(dsn):
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    info = conninfo_to_dict(dsn)
+    target = (info.get("dbname") or "postgres") + TEST_DB_SUFFIX
+    admin = make_conninfo(**{**info, "dbname": "postgres"})
+    with psycopg.connect(admin, connect_timeout=3, autocommit=True) as conn:
+        exists = conn.execute(
+            "SELECT 1 FROM pg_database WHERE datname = %s", (target,)
+        ).fetchone()
+        if not exists:
+            # Identifier, not a value, so it cannot be a bound parameter.
+            conn.execute(f'CREATE DATABASE "{target}"')
+    return make_conninfo(**{**info, "dbname": target})
+
+
 @pytest.fixture(scope="module")
 def conn():
     try:
-        connection = psycopg.connect(db.connection_string(), connect_timeout=3)
+        dsn = _test_database_dsn(db.connection_string())
+        connection = psycopg.connect(dsn, connect_timeout=3)
     except Exception as exc:  # noqa: BLE001 - any connection failure means skip
         pytest.skip(f"TimescaleDB not reachable ({exc}); run `docker compose up -d`")
     with connection:
+        connection.execute(SCHEMA_PATH.read_text(encoding="utf-8"))
+        connection.commit()
         yield connection
 
 
