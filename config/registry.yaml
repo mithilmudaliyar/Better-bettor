@@ -1,0 +1,85 @@
+# Sport / league registry — Section 5.
+#
+# The single source of truth for what the system currently supports. Adding a
+# sport is: (1) implement a connector against the existing interfaces,
+# (2) add an entry here, (3) everything downstream picks it up, because the
+# rest of the system is written against this registry rather than against
+# specific sports.
+#
+# A league or market with no connector simply does not appear here, and
+# therefore produces no picks (Section 5: "no phantom picks").
+#
+# provider_keys matters more than it looks: every provider names the same
+# league differently. Getting this wrong silently ingests the wrong league.
+#
+# clv_measurable (Section 18): markets that open and settle within minutes have
+# no meaningful closing line. Where this is false the promotion gate must
+# substitute a stricter evidentiary bar (larger sample, higher ROI significance)
+# rather than waiving the criterion. "CLV unavailable" is never "CLV passed".
+
+sports:
+  soccer:
+    display_name: Soccer
+    leagues:
+      epl:
+        display_name: English Premier League
+        provider_keys:
+          the_odds_api: soccer_epl
+          cloudbet: soccer-england-premier-league
+          api_football: "39"
+          football_data_couk: E0
+        markets:
+          - key: h2h
+            display_name: Match Odds (1X2)
+            clv_measurable: true
+            in_play: false
+          - key: soccer.match_odds/period=ft
+            display_name: Match Odds (Cloudbet, full time)
+            clv_measurable: true
+            in_play: false
+          - key: soccer.asian_handicap/period=ft
+            display_name: Asian Handicap (full time)
+            clv_measurable: true
+            in_play: false
+          - key: soccer.both_teams_to_score/period=ft
+            display_name: Both Teams To Score
+            clv_measurable: true
+            in_play: false
+          # Player props resolve late but the line is quoted well in advance,
+          # so a closing price does exist for them.
+          - key: soccer.anytime_goalscorer/period=ft
+            display_name: Anytime Goalscorer
+            clv_measurable: true
+            in_play: false
+
+      efl_champ:
+        display_name: EFL Championship
+        provider_keys:
+          the_odds_api: soccer_efl_champ
+          cloudbet: soccer-england-championship
+          api_football: "40"
+          football_data_couk: E1
+        markets:
+          - key: h2h
+            display_name: Match Odds (1X2)
+            clv_measurable: true
+            in_play: false
+
+# Providers, in the priority order the OddsSourcePool tries them.
+#
+# Order is deliberate and reflects role, not just preference:
+#   cloudbet      - deep market coverage + live status, no advertised quota
+#   the_odds_api  - cross-book consensus, but only 500 requests/month, so it is
+#                   a fallback for breadth rather than a polling workhorse
+odds_providers:
+  - cloudbet
+  - the_odds_api
+
+# Non-odds sources. Kept separate per Section 3 — a stats feed's implied
+# probability is not a market price and must never be treated as one.
+stats_providers:
+  - api_football
+  - football_data_couk
+
+news_providers:
+  - api_football
