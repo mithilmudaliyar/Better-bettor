@@ -2,7 +2,7 @@
 
 Living document. Per Section 22 this is **re-run before each phase that introduces a new dependency** — not front-loaded. Items are grouped by the phase that actually needs them, so nothing here needs action until its phase is next.
 
-Last updated: 2026-08-22 · Current phase: **0 (audit) → 1 (data layer)**
+Last updated: 2026-08-22 · Current phase: **1 (data layer) → 2 (features + first model)**
 
 ---
 
@@ -78,7 +78,7 @@ Recommendation: **API-FOOTBALL** (`api-football.com`, or the same API via RapidA
 
 Action: sign up, provide key.
 
-### 3. Historical odds + results for Phase 2 backtesting — needs a decision, not a key
+### 3. Historical odds + results for Phase 2 backtesting — ✅ DONE, connector live
 
 **Football-Data.co.uk** provides free CSV downloads (no key) with results and multi-bookmaker odds for European football back to the 1990s. This is the most realistic source of a real Phase 2 training set, since Phase A live data will take weeks to accumulate.
 
@@ -92,6 +92,10 @@ Verified by downloading the real file (`mmz4281/2324/E0.csv`, 380 matches, 106 c
 - Also includes per-match stats usable directly as features: shots, shots on target, corners, fouls, cards, half-time score, referee.
 
 **The remaining limitation, stated precisely:** these are **two snapshots (open and close), not a tick-level price path**. So CLV and a coarse open→close drift delta are available, but the richer "market movement over time" feature from Section 8 is not — that only becomes available once live ingestion starts recording its own tick history. Phase 2 output must state which of the two it used rather than implying full path data.
+
+**Built (2026-08-22):** `sources/football_data.py` + `backfill.py`. EPL 2022/23 and 2023/24 are loaded — 760 matches, 32,000 priced outcomes across 1X2, Over/Under 2.5 and Asian handicap, from six books plus Max/Avg. Deliberately stored in `match_results` / `historical_odds` rather than the append-only tick series, because these rows have no honest `observed_at`; see the note at the foot of `schema.sql`. Further seasons are one command each.
+
+**New dependency added for it:** `tzdata` (PyPI, maintained by the CPython release team). Windows ships no system zoneinfo database, and these files publish UK local wall-clock times with no zone marker — without it, `ZoneInfo("Europe/London")` fails and every summer fixture would have to be read as UTC, an hour early.
 
 ### 4. Git remote — ✅ DONE
 
@@ -107,6 +111,7 @@ Private repo at `github.com/mithilmudaliyar/Better-bettor`, remote wired, initia
 
 | Item | Needed for | Notes |
 |---|---|---|
+| API-FOOTBALL connector | Phase 2 training context (`StatsSource`/`NewsSource`) | Key verified, free plan covers seasons 2022–2024 at 100 req/day. Not yet built — the football-data.co.uk archive already covers results and odds, so this adds injuries/lineups rather than labels. |
 | Scrapling install | First `NewsSource` scraper (late Phase 1 / Phase 2) | You said you'd install and provide it. **Possibly skippable** if API-FOOTBALL's injuries/lineups endpoints cover it — decide once that connector is live. |
 | Scrapling allowlist sources (Section 4) | Same as above | Which official team/league sites and sports-news outlets go on the pre-approved list, and whether any need a login/subscription. |
 | Additional odds sources (Cloudbet, TheRundown, PropLine, Lumify, etc.) | Phase 8 (micro-markets), Phase 11 (extensibility proof) | PropLine-style player-prop feeds specifically determine how much of the Section 6 micro-market catalog is realistic — general aggregators mostly won't carry "batsman runs" style markets. |

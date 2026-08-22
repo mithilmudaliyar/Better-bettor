@@ -4,38 +4,56 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-**Phase 0 complete. Phase 1 in progress — foundation landed, connectors next.**
+**Phase 0 complete. Phase 1 substantially complete — data layer, registry, three connectors, validation and storage are running end to end against live sources and a live database.**
 
 Done:
 - Section 22 Phase 0 access audit → `docs/access-audit.md` (living doc; re-run before each phase that adds a dependency).
-- Both credentials verified against live endpoints. **The Odds API free tier is 500 req/month** — measured, not assumed — which cannot support Section 3's per-second polling. Decision deferred to Phase 3; see the audit.
-- `models.py` — Section 3 normalized schema with Section 21 guards enforced at construction (decimal odds > 1.0, tz-aware UTC only, frozen/immutable, idempotency key).
+- `models.py` — Section 3 normalized schema with Section 21 guards enforced at construction (decimal odds > 1.0, tz-aware UTC only, frozen). Now also `MatchResult` (label; `result` derived from the score so it cannot contradict it) and `HistoricalOdds` (archive prices, deliberately not `OddsQuote`).
 - `odds.py` — Section 3 decimal conversion + Section 8 de-vigging.
-- 42 unit tests passing.
-
-- `registry.py` + `config/registry.yaml` — Section 5 registry. Carries **per-provider league keys** (`soccer_epl` / `soccer-england-premier-league` / `39` / `E0` are all the EPL); every market must declare `clv_measurable` or loading fails.
-- `sources/` — `OddsSource`/`StatsSource`/`NewsSource` interfaces, `OddsSourcePool` (quota-aware failover), and two working connectors parsed against recorded live payloads.
-- `storage/schema.sql` + `docker-compose.yml` — TimescaleDB, append-only by trigger.
-- 69 tests passing.
-
+- `registry.py` + `config/registry.yaml` — Section 5 registry: per-provider league keys, per-league **team aliases**, every market must declare `clv_measurable`.
+- `sources/` — `OddsSource`/`StatsSource`/`NewsSource` interfaces, `OddsSourcePool` (quota-aware failover), and **three** connectors: `cloudbet` (deep markets, live), `the_odds_api` (cross-book consensus, 500/month), `football_data` (free historical archive, no key).
 - `validation.py` — Section 4 trust layer. Governing rule: a failure to observe never collapses into an observation of nothing.
-- 85 tests passing.
+- `storage/schema.sql` + `storage/db.py` + `docker-compose.yml` — TimescaleDB, append-only by trigger, batched idempotent writes.
+- `ingest.py` (live snapshot) and `backfill.py` (historical seasons).
+- **132 tests passing**, lint clean.
 
-✅ **Schema verified against a live TimescaleDB container.** 6 tables, 4 hypertables. Confirmed by execution, not assumption: `decimal_odds <= 1.0` rejected by CHECK; UPDATE and DELETE on `odds_quotes` both blocked by the append-only trigger (which correctly propagates to hypertable *chunks*); `events.status` rejects values outside the void/abandoned/cancelled enum.
+Verified by execution, not assumption:
+- Schema against a live TimescaleDB: 8 tables, 4 hypertables. `decimal_odds <= 1.0` rejected by CHECK; UPDATE and DELETE on `odds_quotes` blocked by the append-only trigger (which correctly propagates to hypertable *chunks*); `events.status` rejects values outside the enum.
+- Live EPL ingest from both odds providers into the DB, with raw payloads stored alongside normalized rows.
+- Historical backfill of EPL 2022/23 + 2023/24: 760 matches, 32,000 priced outcomes, labels joining to prices on `event_key`. Re-running a season changes neither count.
+- Cross-provider reconciliation: 11 of the current EPL fixtures resolve to one `event_key` from both live providers (was 8 before the alias layer).
+
+### Known issues / open decisions for the user
+
+1. **Fabricated rows sit in the working database.** An earlier insert benchmark wrote ~3,200 rows under `provider='bench'` into `odds_quotes`, and integration tests wrote `ek-*` events before they were isolated. The table is append-only by trigger, so removing them means either temporarily disabling that trigger or recreating the volume (losing genuine observations). **Nothing is deleted without your say-so.** They are identifiable: `provider='bench'`, and `events.event_key` starting `ek-`/`e1`/matching `hullcity<hex>`. Integration tests now run against `betterbettor_test`, so no new pollution is being created.
+2. **Legacy event keys** from before the canonical-league fix (`soccer_epl:...`, `soccer-england-premier-league:...`) also remain in `events`. Same call as above.
+3. The second "Odds API" provider (64-char key, parked as `ODDSAPI_ALT_KEY`) still needs its issuing domain confirmed before a connector can target it. Its quota may relieve the 500/month ceiling.
+
+### Next, in order
+
+- Phase 2: feature store over `match_results` + `historical_odds`, first calibrated model, walk-forward backtest, headline markets only. The training set now exists.
+- Backfill more seasons (`uv run python -m better_bettor.backfill epl 1819 1920 2021 2122`) and the Championship (`efl_champ`, division `E1`).
+- API-FOOTBALL connector as the first `StatsSource`/`NewsSource` (free tier: seasons 2022–2024 only, 100 req/day — usable for Phase 2 training context, not for live Phase A/B).
 
 Gotcha: `docker compose` fails from the Bash tool (`docker-credential-desktop` not on the MSYS PATH). **Use the PowerShell tool for docker commands.**
-
-Next, in order: `storage/db.py` writer with idempotent insert → wire connectors → validation → storage into one ingest run → end-to-end EPL snapshot into the DB.
-
-Open decision for the user: the second "Odds API" provider (64-char key, parked in `.env` as `ODDSAPI_ALT_KEY`) needs its issuing domain confirmed before a connector can target it. Its quota may relieve the 500/month ceiling.
 
 ## Commands
 
 ```bash
 uv sync                        # install (creates .venv, pins Python >=3.13)
-uv run pytest                  # full test suite
+uv run pytest                  # full test suite (DB tests skip if the container is down)
 uv run pytest tests/test_odds.py::test_devig_of_a_fair_market_is_a_noop   # single test
 uv run ruff check .            # lint
+
+uv run python -m better_bettor.ingest epl              # one live snapshot -> DB
+uv run python -m better_bettor.backfill epl 2223 2324  # historical seasons -> DB
+```
+
+Docker (PowerShell, not Bash — see gotcha above):
+
+```powershell
+docker compose up -d
+docker exec betterbettor-db psql -U betterbettor -d betterbettor -c "\dt"
 ```
 
 Note: `python` is not on PATH on this machine — use `py` or `uv run python`.
