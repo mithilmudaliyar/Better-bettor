@@ -143,4 +143,15 @@ Build and check in after each phase — don't build silently across many phases 
 
 ## Session continuity (Section 22)
 
-This build spans many sessions. Commit small and often; **push every few commits**, not just at session end — a local-only commit is still lost if the machine fails. Keep this file's "Project status" and phase-progress notes current *during* the session (what's done, what's in-progress and its exact state, open questions for the user, known issues) so a new session can resume from this file plus the remote repo state without re-explanation.
+This build spans many sessions. Commit small and often. Keep this file's "Project status" and phase-progress notes current *during* the session (what's done, what's in-progress and its exact state, open questions for the user, known issues) so a new session can resume from this file plus the repo state without re-explanation.
+
+**Pushing is paused (set 2026-08-22, by the user).** Do **not** run `git push`. Commits accumulate locally as a backlog and the user pushes them in batches, roughly one per day, to spread the history out over time. This overrides Section 22's "push every few commits": that guidance assumed the remote was the resume point, so while pushing is paused the *local* repo plus this file is the resume point instead — and the machine is a single point of failure until the backlog is pushed.
+
+At the end of a session, report the backlog instead of pushing it:
+
+```bash
+git rev-list --count origin/master..HEAD    # how many are waiting
+git log --oneline origin/master..HEAD       # what they are
+```
+
+Baseline: everything up to and including `61dc916` is already on the remote.
