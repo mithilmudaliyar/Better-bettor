@@ -259,12 +259,15 @@ def upsert_match_results(
     with conn.cursor() as cur:
         cur.executemany(
             """
-            INSERT INTO match_results (event_key, league_key, kickoff, kickoff_is_exact,
+            INSERT INTO match_results (event_key, league_key, home_team, away_team,
+                                       kickoff, kickoff_is_exact,
                                        home_goals, away_goals, ht_home_goals, ht_away_goals,
                                        result, stats, provider, source_file)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (event_key) DO UPDATE
-                SET home_goals    = EXCLUDED.home_goals,
+                SET home_team     = EXCLUDED.home_team,
+                    away_team     = EXCLUDED.away_team,
+                    home_goals    = EXCLUDED.home_goals,
                     away_goals    = EXCLUDED.away_goals,
                     ht_home_goals = EXCLUDED.ht_home_goals,
                     ht_away_goals = EXCLUDED.ht_away_goals,
@@ -274,7 +277,8 @@ def upsert_match_results(
             """,
             [
                 (
-                    r.event_key, r.league_key, r.kickoff, r.kickoff_is_exact,
+                    r.event_key, r.league_key, r.home_team, r.away_team,
+                    r.kickoff, r.kickoff_is_exact,
                     r.home_goals, r.away_goals, r.ht_home_goals, r.ht_away_goals,
                     r.result, json.dumps(r.stats), r.provenance.provider, source_file,
                 )
@@ -320,3 +324,45 @@ def upsert_historical_odds(
                 params,
             )
     return len(rows)
+
+
+def load_training_matches(
+    conn: psycopg.Connection, league_key: str, *, bookmaker: str = "pinnacle"
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, dict[str, float | None]]]]:
+    """Read the historical archive into the shape the feature store expects.
+
+    `bookmaker` defaults to Pinnacle because it is the sharpest line available
+    and the CLV benchmark of Section 18. It is a parameter rather than a
+    constant so a market-average comparison is one argument away.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT event_key, league_key, kickoff, home_team, away_team,
+                   home_goals, away_goals
+            FROM match_results
+            WHERE league_key = %s
+            ORDER BY kickoff, event_key
+            """,
+            (league_key,),
+        )
+        columns = [d.name for d in cur.description]
+        matches = [dict(zip(columns, row, strict=True)) for row in cur.fetchall()]
+
+        cur.execute(
+            """
+            SELECT o.event_key, o.outcome_name, o.open_odds, o.close_odds
+            FROM historical_odds o
+            JOIN match_results r USING (event_key)
+            WHERE r.league_key = %s AND o.bookmaker_key = %s AND o.market_key = 'h2h'
+            """,
+            (league_key, bookmaker),
+        )
+        odds: dict[str, dict[str, dict[str, float | None]]] = {}
+        for event_key, outcome, open_odds, close_odds in cur.fetchall():
+            odds.setdefault(event_key, {})[outcome] = {
+                "open": open_odds,
+                "close": close_odds,
+            }
+
+    return matches, odds

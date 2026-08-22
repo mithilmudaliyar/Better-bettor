@@ -186,6 +186,10 @@ CREATE INDEX IF NOT EXISTS data_validation_pending_idx
 CREATE TABLE IF NOT EXISTS match_results (
     event_key        TEXT PRIMARY KEY,
     league_key       TEXT NOT NULL,
+    -- Stored as names, not only as the slugs inside event_key: the feature
+    -- store keys per-team state on them, and un-slugging is lossy.
+    home_team        TEXT NOT NULL,
+    away_team        TEXT NOT NULL,
     kickoff          TIMESTAMPTZ NOT NULL,
     -- False when the source gave only a date. The kickoff is then the start of
     -- that local day, and any "hours before kickoff" feature built from it is
@@ -205,6 +209,11 @@ CREATE TABLE IF NOT EXISTS match_results (
     source_file      TEXT,
     recorded_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- For databases created before these columns existed. There is no migration
+-- tool yet; when there is, this moves into it.
+ALTER TABLE match_results ADD COLUMN IF NOT EXISTS home_team TEXT;
+ALTER TABLE match_results ADD COLUMN IF NOT EXISTS away_team TEXT;
 
 CREATE INDEX IF NOT EXISTS match_results_league_kickoff_idx
     ON match_results (league_key, kickoff DESC);

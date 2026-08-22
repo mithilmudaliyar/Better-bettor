@@ -1,0 +1,169 @@
+"""Feature store, with the look-ahead guarantee as the headline (Section 8).
+
+Everything downstream — the backtest, the promotion gate, eventually real money
+— rests on a feature row containing only what was knowable before kickoff. So
+these tests are mostly about what a row must NOT contain.
+"""
+
+from datetime import UTC, datetime, timedelta
+
+from better_bettor.features import ELO_START, FORM_WINDOW, build_features
+
+START = datetime(2024, 8, 1, 15, 0, tzinfo=UTC)
+
+
+def match(day, home, away, home_goals, away_goals):
+    kickoff = START + timedelta(days=day)
+    return {
+        "event_key": f"epl:{kickoff:%Y-%m-%d}:{home}:{away}".lower(),
+        "league_key": "epl",
+        "kickoff": kickoff,
+        "home_team": home,
+        "away_team": away,
+        "home_goals": home_goals,
+        "away_goals": away_goals,
+    }
+
+
+def series(scores, home="A", away="B"):
+    """One match a week between the same two teams, with the given scores."""
+    return [match(7 * i, home, away, hg, ag) for i, (hg, ag) in enumerate(scores)]
+
+
+# --------------------------------------------------------------------------
+# The guarantee
+# --------------------------------------------------------------------------
+
+
+def test_appending_future_matches_cannot_change_an_earlier_feature_row():
+    # The whole point of the module. If later matches shift an earlier row, the
+    # backtest is scoring a model that saw the answer.
+    early = build_features(series([(1, 0)] * 12))
+    late = build_features(series([(1, 0)] * 12 + [(5, 0)] * 6))
+
+    for before, after in zip(early, late[: len(early)], strict=True):
+        assert before.event_key == after.event_key
+        assert before.features == after.features
+
+
+def test_a_matchs_own_score_does_not_appear_in_its_own_feature_row():
+    # A 6-0 and a 0-6 are the same match from the feature store's point of view,
+    # because neither has happened yet when the row is written.
+    thrashing = build_features(series([(1, 0)] * 8 + [(6, 0)]))
+    reverse = build_features(series([(1, 0)] * 8 + [(0, 6)]))
+
+    assert thrashing[-1].event_key == reverse[-1].event_key
+    assert thrashing[-1].features == reverse[-1].features
+    # ...and the label, which is the answer, does differ.
+    assert thrashing[-1].label != reverse[-1].label
+
+
+def test_form_reflects_only_matches_already_played():
+    rows = build_features(series([(3, 0)] * 8))
+    # A has won every prior match, B has lost every prior match, and neither
+    # tally includes the match the row describes.
+    assert rows[0].features["form_points_home"] == 3.0
+    assert rows[0].features["form_points_away"] == 0.0
+
+
+def test_elo_moves_only_between_rows_never_within_one():
+    rows = build_features(series([(3, 0)] * 8))
+    elos = [r.features["elo_home"] for r in rows]
+    assert elos == sorted(elos), "a winning team's rating should rise across rows"
+    assert elos[0] > ELO_START
+
+
+# --------------------------------------------------------------------------
+# Insufficient data is reported, not filled in
+# --------------------------------------------------------------------------
+
+
+def test_no_row_is_emitted_before_a_team_has_enough_history():
+    rows = build_features(series([(1, 0)] * 10), min_history=FORM_WINDOW)
+    assert len(rows) == 10 - FORM_WINDOW
+
+
+def test_a_team_with_no_prior_fixture_reports_unknown_rest_days_not_zero():
+    # Zero rest days would assert the team played yesterday, which is a claim.
+    rows = build_features(series([(1, 0)] * 8), min_history=0)
+    assert rows[0].features["rest_days_home"] is None
+    assert rows[1].features["rest_days_home"] == 7.0
+
+
+def test_a_team_with_no_history_starts_from_the_baseline_rating():
+    rows = build_features(series([(1, 0)] * 8), min_history=0)
+    assert rows[0].features["elo_home"] == ELO_START
+    assert rows[0].features["form_points_home"] is None
+
+
+# --------------------------------------------------------------------------
+# Market features
+# --------------------------------------------------------------------------
+
+
+def _odds(event_key, opening, closing=None):
+    prices = {
+        name: {"open": price, "close": None}
+        for name, price in zip(("Home", "Draw", "Away"), opening, strict=True)
+    }
+    if closing:
+        for name, price in zip(("Home", "Draw", "Away"), closing, strict=True):
+            prices[name]["close"] = price
+    return {event_key: prices}
+
+
+def _row_for(matches, odds):
+    target = matches[-1]["event_key"]
+    rows = build_features(matches, odds, min_history=0)
+    return next(r for r in rows if r.event_key == target)
+
+
+def test_market_probabilities_have_the_vig_removed():
+    matches = series([(1, 0)] * 8)
+    # 1.9 / 3.8 / 3.8 is a ~5% overround: the raw implied probabilities sum to
+    # more than one, and feeding that in teaches the model the book's margin.
+    row = _row_for(matches, _odds(matches[-1]["event_key"], (1.9, 3.8, 3.8)))
+    probs = [row.features[f"market_prob_{k}"] for k in ("home", "draw", "away")]
+
+    assert abs(sum(probs) - 1.0) < 1e-9
+    assert all(0.0 < p < 1.0 for p in probs)
+    assert row.features["market_overround_open"] > 0.05
+    assert probs[0] < 1.0 / 1.9, "the de-vigged price must be below the raw implied one"
+
+
+def test_a_partially_priced_market_is_left_unknown_rather_than_normalized():
+    # Normalizing over two of three outcomes invents a probability: the missing
+    # leg's share has to go somewhere, and it goes into the other two.
+    matches = series([(1, 0)] * 8)
+    row = _row_for(matches, _odds(matches[-1]["event_key"], (1.9, None, 3.8)))
+    assert row.features["market_prob_home"] is None
+    assert row.features["market_overround_open"] is None
+
+
+def test_closing_price_features_are_named_so_they_cannot_be_used_by_accident():
+    matches = series([(1, 0)] * 8)
+    row = _row_for(
+        matches, _odds(matches[-1]["event_key"], (1.9, 3.8, 3.8), closing=(1.8, 3.9, 4.2))
+    )
+    # Known only at kickoff, so the name says so: a bet placed at the open could
+    # not have seen it, and a backtest has to opt in deliberately.
+    assert row.features["closing_prob_home_at_kickoff"] is not None
+    assert row.features["drift_home_open_to_close"] is not None
+    assert row.features["market_prob_home"] != row.features["closing_prob_home_at_kickoff"]
+
+
+def test_a_match_with_no_odds_still_produces_a_row():
+    rows = build_features(series([(1, 0)] * 8), {}, min_history=0)
+    assert rows
+    assert rows[0].features["market_prob_home"] is None
+    assert rows[0].features["elo_home"] is not None
+
+
+# --------------------------------------------------------------------------
+# Labels
+# --------------------------------------------------------------------------
+
+
+def test_labels_follow_the_score():
+    rows = build_features(series([(2, 1), (1, 1), (0, 2)]), min_history=0)
+    assert [r.label for r in rows] == ["H", "D", "A"]

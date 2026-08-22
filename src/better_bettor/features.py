@@ -1,0 +1,236 @@
+"""Feature store for the 1X2 market (Section 8).
+
+The one property this module exists to guarantee is **no look-ahead**. Section 3
+calls point-in-time honesty the thing that separates a backtest from a fantasy,
+and the usual way it is lost is subtle: a rolling average computed over the
+whole frame, an Elo table built from the finished season, a "team strength"
+column fitted on data that includes the match being predicted.
+
+So the construction is structural rather than careful. `build_features` walks
+matches in kickoff order and, for each one, emits a row from state accumulated
+*only* from matches that had already finished — then updates that state with the
+result. A future match cannot influence an earlier row because it has not been
+seen yet when that row is written. Reordering the loop is the only way to break
+it, and that is a visible change rather than a silent one.
+
+Two odds-derived features need their timing stated explicitly, because they are
+easy to misuse:
+
+  - `market_prob_*` comes from the **opening** price. Available to anyone before
+    the match, so it is a legitimate feature.
+  - `closing_prob_*` / `drift_*` involve the closing price, known only at
+    kickoff. Legitimate for a bet placed *at* the close, look-ahead for a bet
+    placed at the open. Which a backtest may use is the backtest's decision, so
+    they are emitted under names that say so and never blended into the rest.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from better_bettor.odds import remove_vig
+
+OUTCOMES = ("Home", "Draw", "Away")
+
+# Elo constants. K is deliberately modest: a league season is ~38 matches, so a
+# large K makes the rating chase single results. HOME_ADVANTAGE is in Elo points
+# and is roughly the historical home edge in English league football.
+ELO_START = 1500.0
+ELO_K = 20.0
+ELO_HOME_ADVANTAGE = 60.0
+
+# How many recent matches feed the form window. Five is about a month of
+# fixtures — long enough to mean something, short enough to still be "current".
+FORM_WINDOW = 5
+
+# A team with no history has no form. Reporting that as zero would be
+# indistinguishable from a team that genuinely drew every match (Section 2:
+# insufficient data is reported as insufficient, never proxied).
+INSUFFICIENT = None
+
+
+@dataclass
+class _TeamState:
+    """What we knew about a team immediately before its next match."""
+
+    elo: float = ELO_START
+    played: int = 0
+    recent_points: deque[int] = field(default_factory=lambda: deque(maxlen=FORM_WINDOW))
+    recent_scored: deque[int] = field(default_factory=lambda: deque(maxlen=FORM_WINDOW))
+    recent_conceded: deque[int] = field(default_factory=lambda: deque(maxlen=FORM_WINDOW))
+    last_kickoff: datetime | None = None
+
+
+@dataclass(frozen=True)
+class FeatureRow:
+    """One match, as it looked before kickoff, plus the outcome it settled to."""
+
+    event_key: str
+    league_key: str
+    kickoff: datetime
+    home_team: str
+    away_team: str
+    features: dict[str, float | None]
+    label: str  # 'H' | 'D' | 'A'
+
+
+def build_features(
+    matches: list[dict[str, Any]],
+    odds_by_event: dict[str, dict[str, dict[str, float | None]]] | None = None,
+    *,
+    min_history: int = FORM_WINDOW,
+) -> list[FeatureRow]:
+    """Turn match records into point-in-time feature rows.
+
+    `matches` must carry event_key, league_key, kickoff, home_team, away_team,
+    home_goals, away_goals. `odds_by_event` maps event_key -> outcome ->
+    {"open": price, "close": price}; a match with no odds still produces a row,
+    with the market features absent rather than filled in.
+
+    Matches played before both teams have `min_history` prior results still build
+    state but are not emitted — a form feature over two matches is noise wearing
+    a feature's clothes.
+    """
+    odds_by_event = odds_by_event or {}
+    state: dict[str, _TeamState] = defaultdict(_TeamState)
+    rows: list[FeatureRow] = []
+
+    # Sorted here rather than trusted from the caller: the whole guarantee below
+    # rests on this order, so it is established where it can be seen.
+    for match in sorted(matches, key=lambda m: (m["kickoff"], m["event_key"])):
+        home_key, away_key = match["home_team"], match["away_team"]
+        home, away = state[home_key], state[away_key]
+
+        if home.played >= min_history and away.played >= min_history:
+            rows.append(
+                FeatureRow(
+                    event_key=match["event_key"],
+                    league_key=match["league_key"],
+                    kickoff=match["kickoff"],
+                    home_team=home_key,
+                    away_team=away_key,
+                    features={
+                        **_team_features(home, away, match["kickoff"]),
+                        **_market_features(odds_by_event.get(match["event_key"], {})),
+                    },
+                    label=_label(match["home_goals"], match["away_goals"]),
+                )
+            )
+
+        # State is updated only after the row is written. This ordering IS the
+        # no-look-ahead guarantee.
+        _apply_result(home, away, match)
+
+    return rows
+
+
+def _team_features(
+    home: _TeamState, away: _TeamState, kickoff: datetime
+) -> dict[str, float | None]:
+    return {
+        "elo_home": home.elo,
+        "elo_away": away.elo,
+        "elo_diff": home.elo + ELO_HOME_ADVANTAGE - away.elo,
+        "elo_expectation_home": _elo_expectation(home.elo + ELO_HOME_ADVANTAGE, away.elo),
+        "form_points_home": _mean(home.recent_points),
+        "form_points_away": _mean(away.recent_points),
+        "form_goals_scored_home": _mean(home.recent_scored),
+        "form_goals_scored_away": _mean(away.recent_scored),
+        "form_goals_conceded_home": _mean(home.recent_conceded),
+        "form_goals_conceded_away": _mean(away.recent_conceded),
+        "rest_days_home": _rest_days(home.last_kickoff, kickoff),
+        "rest_days_away": _rest_days(away.last_kickoff, kickoff),
+        "matches_played_home": float(home.played),
+        "matches_played_away": float(away.played),
+    }
+
+
+def _market_features(prices: dict[str, dict[str, float | None]]) -> dict[str, float | None]:
+    """De-vigged opening probabilities, with the closing-price ones kept apart.
+
+    The vig is removed because a raw implied probability is inflated by the
+    book's margin, and by how much varies between books and matches — feeding
+    the raw number in teaches the model the margin as if it were information.
+    """
+    opening = [prices.get(name, {}).get("open") for name in OUTCOMES]
+    closing = [prices.get(name, {}).get("close") for name in OUTCOMES]
+
+    features: dict[str, float | None] = {}
+    open_fair = _fair_probabilities(opening)
+    close_fair = _fair_probabilities(closing)
+
+    for i, name in enumerate(OUTCOMES):
+        key = name.lower()
+        features[f"market_prob_{key}"] = None if open_fair is None else open_fair[i]
+        features[f"closing_prob_{key}_at_kickoff"] = (
+            None if close_fair is None else close_fair[i]
+        )
+        features[f"drift_{key}_open_to_close"] = (
+            None if open_fair is None or close_fair is None else close_fair[i] - open_fair[i]
+        )
+    features["market_overround_open"] = _overround(opening)
+    return features
+
+
+def _fair_probabilities(prices: list[float | None]) -> list[float] | None:
+    """None unless every outcome was priced. A partially priced market cannot be
+    de-vigged: the margin is a property of the complete book, and normalizing
+    over two of three outcomes invents a probability."""
+    if any(p is None or p <= 1.0 for p in prices):
+        return None
+    return remove_vig([float(p) for p in prices])
+
+
+def _overround(prices: list[float | None]) -> float | None:
+    if any(p is None or p <= 1.0 for p in prices):
+        return None
+    return sum(1.0 / float(p) for p in prices) - 1.0
+
+
+def _apply_result(home: _TeamState, away: _TeamState, match: dict[str, Any]) -> None:
+    home_goals, away_goals = int(match["home_goals"]), int(match["away_goals"])
+    expected_home = _elo_expectation(home.elo + ELO_HOME_ADVANTAGE, away.elo)
+    scored_home = 1.0 if home_goals > away_goals else (0.5 if home_goals == away_goals else 0.0)
+    delta = ELO_K * (scored_home - expected_home)
+    home.elo += delta
+    away.elo -= delta
+
+    if home_goals > away_goals:
+        home_points, away_points = 3, 0
+    elif home_goals < away_goals:
+        home_points, away_points = 0, 3
+    else:
+        home_points, away_points = 1, 1
+    home.recent_points.append(home_points)
+    away.recent_points.append(away_points)
+    home.recent_scored.append(home_goals)
+    away.recent_scored.append(away_goals)
+    home.recent_conceded.append(away_goals)
+    away.recent_conceded.append(home_goals)
+
+    home.played += 1
+    away.played += 1
+    home.last_kickoff = away.last_kickoff = match["kickoff"]
+
+
+def _elo_expectation(rating: float, opponent: float) -> float:
+    return 1.0 / (1.0 + 10.0 ** ((opponent - rating) / 400.0))
+
+
+def _mean(values: deque[int]) -> float | None:
+    return sum(values) / len(values) if values else INSUFFICIENT
+
+
+def _rest_days(last: datetime | None, kickoff: datetime) -> float | None:
+    # A team's first match in our history has no previous fixture. Filling in a
+    # typical gap would be a guess dressed as an observation.
+    return INSUFFICIENT if last is None else (kickoff - last).total_seconds() / 86400.0
+
+
+def _label(home_goals: int, away_goals: int) -> str:
+    if home_goals > away_goals:
+        return "H"
+    return "A" if away_goals > home_goals else "D"
