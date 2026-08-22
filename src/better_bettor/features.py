@@ -91,6 +91,15 @@ FORM_WINDOW = 5
 # insufficient data is reported as insufficient, never proxied).
 INSUFFICIENT = None
 
+# Tried and rejected, recorded so it is not re-derived: rolling shot, shot-on-
+# target and corner form from match_results.stats. As ten separate columns it
+# scored 0.9946 on EPL h2h against a 0.9837 baseline; collapsed to four
+# for/against differentials, 0.9865. On totals, 0.7109 against 0.7103. So shot
+# volume adds nothing over Elo, goal form and the opening price at this sample
+# size — the market has already priced it, and the extra correlated inputs buy
+# variance. Worth revisiting only with materially more history, or as a fitted
+# goal-expectation model rather than raw counts.
+
 
 @dataclass
 class _TeamState:
