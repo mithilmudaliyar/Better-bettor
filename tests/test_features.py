@@ -7,7 +7,9 @@ these tests are mostly about what a row must NOT contain.
 
 from datetime import UTC, datetime, timedelta
 
-from better_bettor.features import ELO_START, FORM_WINDOW, build_features
+import pytest
+
+from better_bettor.features import ELO_START, FORM_WINDOW, TOTALS, build_features
 
 START = datetime(2024, 8, 1, 15, 0, tzinfo=UTC)
 
@@ -167,3 +169,39 @@ def test_a_match_with_no_odds_still_produces_a_row():
 def test_labels_follow_the_score():
     rows = build_features(series([(2, 1), (1, 1), (0, 2)]), min_history=0)
     assert [r.label for r in rows] == ["H", "D", "A"]
+
+
+# --------------------------------------------------------------------------
+# A second market, through the same pipeline (Section 6 model factory)
+# --------------------------------------------------------------------------
+
+
+def test_totals_labels_are_derived_from_the_combined_score():
+    rows = build_features(series([(2, 1), (1, 1), (3, 3)]), min_history=0, market=TOTALS)
+    # 3 goals is over 2.5; 2 is under; 6 is over. The 2.5 line cannot push, so
+    # there is no third state to get wrong.
+    assert [r.label for r in rows] == ["O", "U", "O"]
+
+
+def test_the_totals_market_reads_its_own_prices_not_the_match_odds():
+    matches = series([(1, 0)] * 8)
+    event = matches[-1]["event_key"]
+    prices = {
+        event: {
+            "Over": {"open": 1.9, "close": None},
+            "Under": {"open": 2.0, "close": None},
+            # A 1X2 price sitting in the same payload must not be picked up.
+            "Home": {"open": 1.2, "close": None},
+        }
+    }
+    rows = build_features(matches, prices, min_history=0, market=TOTALS)
+    row = next(r for r in rows if r.event_key == event)
+    assert row.features["market_prob_over"] is not None
+    assert row.features["market_prob_under"] is not None
+    assert "market_prob_home" not in row.features
+    assert abs(row.features["market_prob_over"] + row.features["market_prob_under"] - 1.0) < 1e-9
+
+
+def test_an_unknown_market_raises_rather_than_defaulting_to_match_odds():
+    with pytest.raises(KeyError):
+        build_features(series([(1, 0)] * 8), market="corners")

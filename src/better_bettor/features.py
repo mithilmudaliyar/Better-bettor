@@ -33,7 +33,47 @@ from typing import Any
 
 from better_bettor.odds import remove_vig
 
-OUTCOMES = ("Home", "Draw", "Away")
+
+@dataclass(frozen=True)
+class MarketDefinition:
+    """What a market is, as data (Section 6's model-factory pattern).
+
+    Two markets is where hand-building each one starts to duplicate itself, so
+    the difference between them lives here rather than in branches through the
+    pipeline. Adding Both Teams To Score or Asian handicap is another entry,
+    not another copy of the feature store.
+    """
+
+    key: str  # the market_key as stored in historical_odds
+    outcomes: tuple[str, ...]  # the publisher's outcome names, in order
+    labels: tuple[str, ...]  # our label alphabet, aligned to `outcomes`
+    point: float | None = None  # the line, where the market has one
+
+    def label_for(self, home_goals: int, away_goals: int) -> str:
+        if self.key == MATCH_ODDS:
+            if home_goals > away_goals:
+                return "H"
+            return "A" if away_goals > home_goals else "D"
+        if self.key == TOTALS:
+            # The publisher's 2.5 lines cannot push, so there is no third state.
+            return "O" if home_goals + away_goals > self.point else "U"
+        raise ValueError(f"no label rule for market {self.key!r}")
+
+
+MATCH_ODDS = "h2h"
+TOTALS = "totals"
+
+MARKETS = {
+    MATCH_ODDS: MarketDefinition(
+        key=MATCH_ODDS, outcomes=("Home", "Draw", "Away"), labels=("H", "D", "A")
+    ),
+    TOTALS: MarketDefinition(
+        key=TOTALS, outcomes=("Over", "Under"), labels=("O", "U"), point=2.5
+    ),
+}
+
+# Kept for callers that predate the market parameter.
+OUTCOMES = MARKETS[MATCH_ODDS].outcomes
 
 # Elo constants. K is deliberately modest: a league season is ~38 matches, so a
 # large K makes the rating chase single results. HOME_ADVANTAGE is in Elo points
@@ -82,6 +122,7 @@ def build_features(
     odds_by_event: dict[str, dict[str, dict[str, float | None]]] | None = None,
     *,
     min_history: int = FORM_WINDOW,
+    market: str = MATCH_ODDS,
 ) -> list[FeatureRow]:
     """Turn match records into point-in-time feature rows.
 
@@ -95,6 +136,7 @@ def build_features(
     a feature's clothes.
     """
     odds_by_event = odds_by_event or {}
+    definition = MARKETS[market]
     state: dict[str, _TeamState] = defaultdict(_TeamState)
     rows: list[FeatureRow] = []
 
@@ -114,9 +156,13 @@ def build_features(
                     away_team=away_key,
                     features={
                         **_team_features(home, away, match["kickoff"]),
-                        **_market_features(odds_by_event.get(match["event_key"], {})),
+                        **_market_features(
+                            odds_by_event.get(match["event_key"], {}), definition
+                        ),
                     },
-                    label=_label(match["home_goals"], match["away_goals"]),
+                    label=definition.label_for(
+                        int(match["home_goals"]), int(match["away_goals"])
+                    ),
                 )
             )
 
@@ -148,21 +194,23 @@ def _team_features(
     }
 
 
-def _market_features(prices: dict[str, dict[str, float | None]]) -> dict[str, float | None]:
+def _market_features(
+    prices: dict[str, dict[str, float | None]], definition: MarketDefinition
+) -> dict[str, float | None]:
     """De-vigged opening probabilities, with the closing-price ones kept apart.
 
     The vig is removed because a raw implied probability is inflated by the
     book's margin, and by how much varies between books and matches — feeding
     the raw number in teaches the model the margin as if it were information.
     """
-    opening = [prices.get(name, {}).get("open") for name in OUTCOMES]
-    closing = [prices.get(name, {}).get("close") for name in OUTCOMES]
+    opening = [prices.get(name, {}).get("open") for name in definition.outcomes]
+    closing = [prices.get(name, {}).get("close") for name in definition.outcomes]
 
     features: dict[str, float | None] = {}
     open_fair = _fair_probabilities(opening)
     close_fair = _fair_probabilities(closing)
 
-    for i, name in enumerate(OUTCOMES):
+    for i, name in enumerate(definition.outcomes):
         key = name.lower()
         features[f"market_prob_{key}"] = None if open_fair is None else open_fair[i]
         features[f"closing_prob_{key}_at_kickoff"] = (
@@ -229,8 +277,3 @@ def _rest_days(last: datetime | None, kickoff: datetime) -> float | None:
     # typical gap would be a guess dressed as an observation.
     return INSUFFICIENT if last is None else (kickoff - last).total_seconds() / 86400.0
 
-
-def _label(home_goals: int, away_goals: int) -> str:
-    if home_goals > away_goals:
-        return "H"
-    return "A" if away_goals > home_goals else "D"

@@ -38,10 +38,8 @@ from sklearn.metrics import log_loss
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from better_bettor.features import OUTCOMES, FeatureRow, build_features
+from better_bettor.features import MARKETS, MATCH_ODDS, FeatureRow, build_features
 from better_bettor.storage import db
-
-LABELS = ("H", "D", "A")
 
 # Features whose value is only known at kickoff. Excluded by default: including
 # them scores a model that saw the closing line while claiming to bet at the
@@ -81,6 +79,7 @@ class FoldResult:
 @dataclass(frozen=True)
 class BacktestReport:
     league_key: str
+    market_key: str
     folds: tuple[FoldResult, ...]
     feature_names: tuple[str, ...]
     used_kickoff_only_features: bool
@@ -123,6 +122,7 @@ def walk_forward(
     min_train_rows: int = MIN_TRAIN_ROWS,
     use_kickoff_only_features: bool = False,
     calibrate: bool = False,
+    market: str = MATCH_ODDS,
     seed: int = 0,
 ) -> BacktestReport:
     """Expanding-window walk-forward. Fold k trains on everything before its
@@ -135,11 +135,13 @@ def walk_forward(
     if not rows:
         raise ValueError("no feature rows to backtest")
 
+    definition = MARKETS[market]
+    labels = definition.labels
     ordered = sorted(rows, key=lambda r: (r.kickoff, r.event_key))
     names = _feature_names(ordered, use_kickoff_only_features)
     x = np.array([[_value(r.features.get(n)) for n in names] for r in ordered], dtype=float)
-    y = np.array([LABELS.index(r.label) for r in ordered])
-    market = np.array([_market_row(r) for r in ordered], dtype=float)
+    y = np.array([labels.index(r.label) for r in ordered])
+    prices = np.array([_market_row(r, definition) for r in ordered], dtype=float)
 
     if len(ordered) - min_train_rows < n_folds:
         raise ValueError(
@@ -156,7 +158,7 @@ def walk_forward(
         model = _fit(x[:start], y[:start], seed=seed, calibrate=calibrate)
         probs = model.predict_proba(x[start:end])
         actual = y[start:end]
-        priced = ~np.isnan(market[start:end]).any(axis=1)
+        priced = ~np.isnan(prices[start:end]).any(axis=1)
         if not priced.any():
             # No baseline to compare against in this block. Dropped and counted,
             # never scored on a different row set and presented as if it were
@@ -170,22 +172,23 @@ def walk_forward(
                 priced_rows=int(priced.sum()),
                 first_kickoff=ordered[start].kickoff.date().isoformat(),
                 last_kickoff=ordered[end - 1].kickoff.date().isoformat(),
-                model_log_loss=_log_loss(actual[priced], probs[priced]),
+                model_log_loss=_log_loss(actual[priced], probs[priced], labels),
                 model_brier=_brier(actual[priced], probs[priced]),
-                market_log_loss=_log_loss(actual[priced], market[start:end][priced]),
-                market_brier=_brier(actual[priced], market[start:end][priced]),
-                model_log_loss_all_rows=_log_loss(actual, probs),
+                market_log_loss=_log_loss(actual[priced], prices[start:end][priced], labels),
+                market_brier=_brier(actual[priced], prices[start:end][priced]),
+                model_log_loss_all_rows=_log_loss(actual, probs, labels),
                 calibration_error=_calibration_error(actual, probs),
-                uniform_log_loss=math.log(len(LABELS)),
+                uniform_log_loss=math.log(len(labels)),
             )
         )
 
     return BacktestReport(
         league_key=ordered[0].league_key,
+        market_key=market,
         folds=tuple(folds),
         feature_names=tuple(names),
         used_kickoff_only_features=use_kickoff_only_features,
-        excluded_rows=int(np.isnan(market).any(axis=1).sum()),
+        excluded_rows=int(np.isnan(prices).any(axis=1).sum()),
     )
 
 
@@ -238,12 +241,15 @@ def _value(v: float | None) -> float:
     return float("nan") if v is None else float(v)
 
 
-def _market_row(row: FeatureRow) -> list[float]:
-    return [_value(row.features.get(f"market_prob_{name.lower()}")) for name in OUTCOMES]
+def _market_row(row: FeatureRow, definition) -> list[float]:
+    return [
+        _value(row.features.get(f"market_prob_{name.lower()}"))
+        for name in definition.outcomes
+    ]
 
 
-def _log_loss(actual: np.ndarray, probs: np.ndarray) -> float:
-    return float(log_loss(actual, probs, labels=list(range(len(LABELS)))))
+def _log_loss(actual: np.ndarray, probs: np.ndarray, labels) -> float:
+    return float(log_loss(actual, probs, labels=list(range(len(labels)))))
 
 
 def _brier(actual: np.ndarray, probs: np.ndarray) -> float:
@@ -287,7 +293,7 @@ def _weighted(folds, attribute: str) -> float:
 def render(report: BacktestReport) -> str:
     """Log loss, both sides scored on the same priced rows."""
     lines = [
-        f"Walk-forward backtest — {report.league_key}, 1X2",
+        f"Walk-forward backtest — {report.league_key}, {report.market_key}",
         f"{len(report.feature_names)} features"
         + ("  (including kickoff-only)" if report.used_kickoff_only_features else ""),
         "",
@@ -346,9 +352,13 @@ def render(report: BacktestReport) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     load_dotenv(Path(__file__).resolve().parents[2] / ".env")
-    parser = argparse.ArgumentParser(description="Walk-forward backtest, 1X2.")
+    parser = argparse.ArgumentParser(description="Walk-forward backtest.")
     parser.add_argument("league", help="registry league key, e.g. 'epl'")
     parser.add_argument("--folds", type=int, default=5)
+    parser.add_argument(
+        "--market", default=MATCH_ODDS, choices=sorted(MARKETS),
+        help="which market to model (default: match odds)",
+    )
     parser.add_argument(
         "--use-kickoff-only-features",
         action="store_true",
@@ -362,14 +372,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     with db.connect() as conn:
-        matches, odds = db.load_training_matches(conn, args.league)
+        matches, odds = db.load_training_matches(conn, args.league, market_key=args.market)
     if not matches:
         print(f"No historical matches for {args.league!r}. Run backfill first.")
         return 1
 
-    rows = build_features(matches, odds)
+    rows = build_features(matches, odds, market=args.market)
     report = walk_forward(
         rows,
+        market=args.market,
         n_folds=args.folds,
         use_kickoff_only_features=args.use_kickoff_only_features,
         calibrate=args.calibrate,

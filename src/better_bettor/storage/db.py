@@ -327,7 +327,11 @@ def upsert_historical_odds(
 
 
 def load_training_matches(
-    conn: psycopg.Connection, league_key: str, *, bookmaker: str = "pinnacle"
+    conn: psycopg.Connection,
+    league_key: str,
+    *,
+    bookmaker: str = "pinnacle",
+    market_key: str = "h2h",
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, dict[str, float | None]]]]:
     """Read the historical archive into the shape the feature store expects.
 
@@ -354,9 +358,9 @@ def load_training_matches(
             SELECT o.event_key, o.outcome_name, o.open_odds, o.close_odds
             FROM historical_odds o
             JOIN match_results r USING (event_key)
-            WHERE r.league_key = %s AND o.bookmaker_key = %s AND o.market_key = 'h2h'
+            WHERE r.league_key = %s AND o.bookmaker_key = %s AND o.market_key = %s
             """,
-            (league_key, bookmaker),
+            (league_key, bookmaker, market_key),
         )
         odds: dict[str, dict[str, dict[str, float | None]]] = {}
         for event_key, outcome, open_odds, close_odds in cur.fetchall():
