@@ -238,3 +238,129 @@ CREATE TABLE IF NOT EXISTS historical_odds (
 
 CREATE INDEX IF NOT EXISTS historical_odds_event_idx
     ON historical_odds (event_key, market_key);
+
+-- --------------------------------------------------------------------------
+-- Phase A/B/C lifecycle and paper trading (Sections 11, 12, 13).
+--
+-- One table for predictions and bets, not two. Section 11 is explicit: a Phase
+-- A shadow prediction is structurally a settled bet with a stake of zero, and
+-- keeping them in one place is what lets the same calibration, bucketing and
+-- CLV machinery run across both phases without special-casing.
+--
+-- Predictions and settlements are separate tables because settling is not a
+-- correction to what was predicted. Folding the result back into the
+-- prediction row would mean UPDATEing the audit trail, and Section 21 wants
+-- that trail unalterable "whether by a bug or otherwise".
+-- --------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS predictions (
+    id                    BIGSERIAL,
+    predicted_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    event_key             TEXT NOT NULL,
+    league_key            TEXT NOT NULL,
+    market_key            TEXT NOT NULL,
+    outcome_name          TEXT NOT NULL,
+    -- Which model said this. Section 12 keeps the bankroll continuous across
+    -- versions but still attributes each bet, so per-version performance stays
+    -- analyzable after a promotion.
+    model_version         TEXT NOT NULL,
+    phase                 TEXT NOT NULL CHECK (phase IN ('A','B','C')),
+    predicted_probability DOUBLE PRECISION NOT NULL
+                          CHECK (predicted_probability > 0
+                                 AND predicted_probability < 1),
+    -- The live price as it stood at prediction time (Section 11). Without this
+    -- a Phase A prediction has nothing to bucket or compute CLV against, and
+    -- the Phase A exit check becomes impossible to evaluate.
+    odds_at_prediction    DOUBLE PRECISION NOT NULL CHECK (odds_at_prediction > 1.0),
+    bookmaker_key         TEXT NOT NULL,
+    -- Zero in Phase A by definition. A stake here is a simulated stake; real
+    -- money never reaches this table (Section 2).
+    stake                 DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (stake >= 0),
+    idempotency_key       TEXT NOT NULL,
+    PRIMARY KEY (id, predicted_at),
+    UNIQUE (idempotency_key, predicted_at)
+);
+
+SELECT create_hypertable('predictions', 'predicted_at', if_not_exists => TRUE);
+
+CREATE INDEX IF NOT EXISTS predictions_market_idx
+    ON predictions (league_key, market_key, predicted_at DESC);
+CREATE INDEX IF NOT EXISTS predictions_event_idx ON predictions (event_key);
+
+CREATE OR REPLACE TRIGGER predictions_append_only
+    BEFORE UPDATE OR DELETE ON predictions
+    FOR EACH ROW EXECUTE FUNCTION refuse_mutation();
+
+CREATE TABLE IF NOT EXISTS settlements (
+    settled_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    prediction_id BIGINT NOT NULL,
+    -- Section 12/21: void is a distinct state, not a win and not a loss. A
+    -- voided bet returns the stake and must not count as either in the
+    -- win-rate statistics.
+    result        TEXT NOT NULL CHECK (result IN ('won','lost','void')),
+    -- Total returned including stake: price x stake on a winner, 0 on a loser,
+    -- the stake back on a void. Zero-stake Phase A rows return zero and still
+    -- carry a result, which is the whole point of recording them.
+    returned      DOUBLE PRECISION NOT NULL CHECK (returned >= 0),
+    -- The closing price for this selection, where one exists. Section 18 grades
+    -- on CLV where measurable; NULL means not measurable, never "no CLV".
+    closing_odds  DOUBLE PRECISION CHECK (closing_odds > 1.0),
+    PRIMARY KEY (prediction_id, settled_at)
+);
+
+SELECT create_hypertable('settlements', 'settled_at', if_not_exists => TRUE);
+
+CREATE OR REPLACE TRIGGER settlements_append_only
+    BEFORE UPDATE OR DELETE ON settlements
+    FOR EACH ROW EXECUTE FUNCTION refuse_mutation();
+
+-- --------------------------------------------------------------------------
+-- Bankroll as an append-only ledger, not a mutable balance (Section 12).
+--
+-- The balance is derived from the ledger rather than stored, so a bankroll
+-- reset is an event in the history instead of an erasure of it. Section 13
+-- requires every performance statistic to be computed from the full bet log
+-- across every reset — a stored balance makes that easy to get wrong and
+-- impossible to audit.
+-- --------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS bankroll_events (
+    id            BIGSERIAL,
+    occurred_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    league_key    TEXT NOT NULL,
+    market_key    TEXT NOT NULL,
+    kind          TEXT NOT NULL CHECK (kind IN ('open','stake','settle','reset')),
+    delta         DOUBLE PRECISION NOT NULL,
+    balance_after DOUBLE PRECISION NOT NULL,
+    prediction_id BIGINT,
+    detail        TEXT,
+    PRIMARY KEY (id, occurred_at)
+);
+
+SELECT create_hypertable('bankroll_events', 'occurred_at', if_not_exists => TRUE);
+
+CREATE INDEX IF NOT EXISTS bankroll_events_market_idx
+    ON bankroll_events (league_key, market_key, occurred_at DESC);
+
+CREATE OR REPLACE TRIGGER bankroll_events_append_only
+    BEFORE UPDATE OR DELETE ON bankroll_events
+    FOR EACH ROW EXECUTE FUNCTION refuse_mutation();
+
+-- --------------------------------------------------------------------------
+-- Lifecycle phase per market/league (Section 11), as a history rather than a
+-- current value. Section 18 demotes a market automatically when it stops
+-- meeting the gate, so "what phase is this market in" has to be answerable for
+-- any point in the past, not just now.
+-- --------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS market_phase (
+    league_key  TEXT NOT NULL,
+    market_key  TEXT NOT NULL,
+    phase       TEXT NOT NULL CHECK (phase IN ('A','B','C')),
+    entered_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- Why it moved. A phase change with no stated reason is not auditable, and
+    -- Section 11 makes both entry and demotion criteria explicit.
+    reason      TEXT NOT NULL,
+    PRIMARY KEY (league_key, market_key, entered_at)
+);
+
+CREATE OR REPLACE TRIGGER market_phase_append_only
+    BEFORE UPDATE OR DELETE ON market_phase
+    FOR EACH ROW EXECUTE FUNCTION refuse_mutation();

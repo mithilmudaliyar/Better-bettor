@@ -1,0 +1,295 @@
+"""Paper-trading engine: staking, settlement, bankroll, Phase A exit (Sections 11-13).
+
+Pure functions over plain values, deliberately. Every rule here is one that gets
+a real number wrong if it is subtly off — a stake too large, a void counted as a
+loss, a bankroll reset that erases the track record the promotion gate depends
+on — and pure functions can be tested exhaustively without a database.
+
+The rules that are easy to state and easy to get wrong:
+
+  - **Kelly is ramped into, never started at.** Kelly sizes by an edge estimate,
+    so a model that has just cleared Phase A would stake most aggressively at
+    exactly the moment it knows least (Section 12). New markets bet flat.
+  - **Correlated exposure is capped per event, not per bet.** Match winner,
+    totals and player props on one game share an underlying result, so Kelly's
+    independence assumption over-stakes a correlated set systematically
+    (Section 13). Stakes within a group scale down together.
+  - **Void is neither a win nor a loss.** It returns the stake and must not
+    enter the win rate as either (Section 12).
+  - **A depleted paper bankroll is replenished and logged, never a halt.** Paper
+    mode optimizes for uninterrupted learning, and the statistics are computed
+    from the full bet log across every reset (Section 13).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from enum import StrEnum
+
+# Section 13: fractional Kelly, capped as a share of the current bankroll.
+# Quarter Kelly is the usual compromise — full Kelly is optimal only if the
+# probability estimate is exactly right, and it never is.
+DEFAULT_KELLY_FRACTION = 0.25
+MAX_STAKE_FRACTION = 0.02
+
+# Section 12's ramp. Below this many settled bets a market stakes flat; above
+# the second threshold, full fractional Kelly; between, a linear blend.
+FLAT_UNTIL_SETTLED = 50
+FULL_KELLY_AFTER_SETTLED = 250
+FLAT_STAKE_FRACTION = 0.005
+
+# Section 13: aggregate exposure to one event, across every correlated market on
+# it. Deliberately not much larger than the per-bet cap — the point is that ten
+# bets on one match are closer to one bet than to ten.
+MAX_EVENT_EXPOSURE_FRACTION = 0.05
+
+# Section 13: when the virtual bankroll falls to this share of its starting
+# value it is topped back up, and the reset is logged.
+BANKROLL_FLOOR_FRACTION = 0.1
+DEFAULT_BANKROLL = 1000.0
+
+
+class Result(StrEnum):
+    WON = "won"
+    LOST = "lost"
+    VOID = "void"
+
+
+class Phase(StrEnum):
+    """Section 11. Phase C is not terminal: a market drops back to B
+    automatically if it stops meeting the Section 18 gate."""
+
+    OBSERVE = "A"
+    PAPER = "B"
+    HANDOFF = "C"
+
+
+@dataclass(frozen=True)
+class Selection:
+    """One thing the model wants to back, before sizing."""
+
+    event_key: str
+    market_key: str
+    outcome_name: str
+    probability: float
+    price: float  # live decimal odds at decision time
+
+    @property
+    def edge(self) -> float:
+        """Expected profit per unit staked. Negative means the price is worse
+        than the model thinks the outcome is worth."""
+        return self.probability * self.price - 1.0
+
+
+def kelly_fraction(probability: float, price: float) -> float:
+    """The Kelly stake as a share of bankroll, before fractional scaling.
+
+    b = price - 1, the profit per unit staked on a winner. A non-positive edge
+    returns zero rather than a negative stake: laying the other side is a
+    different instrument and is not what this is.
+    """
+    if not 0.0 < probability < 1.0 or price <= 1.0:
+        return 0.0
+    b = price - 1.0
+    return max((probability * b - (1.0 - probability)) / b, 0.0)
+
+
+def ramp_weight(settled_bets: int) -> float:
+    """How much of fractional Kelly a market has earned (Section 12).
+
+    0.0 is flat stakes, 1.0 is the full fraction. Measured in settled bets
+    rather than elapsed time, because what makes Kelly trustworthy is evidence
+    that the probabilities are calibrated, and only settled bets are evidence.
+    """
+    if settled_bets <= FLAT_UNTIL_SETTLED:
+        return 0.0
+    if settled_bets >= FULL_KELLY_AFTER_SETTLED:
+        return 1.0
+    return (settled_bets - FLAT_UNTIL_SETTLED) / (
+        FULL_KELLY_AFTER_SETTLED - FLAT_UNTIL_SETTLED
+    )
+
+
+def stake_for(
+    selection: Selection,
+    *,
+    bankroll: float,
+    settled_bets: int,
+    kelly_fraction_of: float = DEFAULT_KELLY_FRACTION,
+    max_stake_fraction: float = MAX_STAKE_FRACTION,
+) -> float:
+    """Stake for one selection, before correlated-exposure scaling.
+
+    Returns 0.0 on a non-positive edge: a bet the model does not think is worth
+    making is not made, rather than made small.
+    """
+    if bankroll <= 0 or selection.edge <= 0:
+        return 0.0
+
+    weight = ramp_weight(settled_bets)
+    kelly = kelly_fraction(selection.probability, selection.price) * kelly_fraction_of
+    fraction = FLAT_STAKE_FRACTION + weight * (kelly - FLAT_STAKE_FRACTION)
+    return round(bankroll * min(fraction, max_stake_fraction), 2)
+
+
+def scale_for_correlation(
+    stakes: dict[str, float],
+    *,
+    bankroll: float,
+    max_event_fraction: float = MAX_EVENT_EXPOSURE_FRACTION,
+) -> dict[str, float]:
+    """Scale a set of stakes on ONE event down to the aggregate cap (Section 13).
+
+    Scaled proportionally rather than truncated, so the relative sizing the
+    model asked for survives: which selection it rates as the best value is
+    information, and cutting the last bet to zero would discard it.
+    """
+    total = sum(stakes.values())
+    cap = bankroll * max_event_fraction
+    if total <= cap or total <= 0:
+        return dict(stakes)
+    scale = cap / total
+    return {key: round(value * scale, 2) for key, value in stakes.items()}
+
+
+@dataclass(frozen=True)
+class Settlement:
+    result: Result
+    returned: float
+
+
+def settle(*, stake: float, price: float, won: bool, voided: bool = False) -> Settlement:
+    """Settle one simulated bet.
+
+    A void returns the stake and is recorded as neither a win nor a loss. The
+    distinction matters: a run of voids counted as pushes at even money would
+    quietly flatter the win rate (Section 12).
+
+    A zero-stake Phase A shadow prediction settles through the same path and
+    returns zero, which is exactly why it can share this code — the calibration
+    and bucketing machinery never has to special-case it.
+    """
+    if voided:
+        return Settlement(result=Result.VOID, returned=stake)
+    if won:
+        return Settlement(result=Result.WON, returned=stake * price)
+    return Settlement(result=Result.LOST, returned=0.0)
+
+
+def profit_of(settlement: Settlement, stake: float) -> float:
+    """Realised profit. A void is exactly zero, never a rounding artefact."""
+    if settlement.result is Result.VOID:
+        return 0.0
+    return settlement.returned - stake
+
+
+def needs_reset(
+    balance: float,
+    *,
+    starting: float = DEFAULT_BANKROLL,
+    floor: float = BANKROLL_FLOOR_FRACTION,
+) -> bool:
+    """Section 13: a depleted paper bankroll is topped up and logged, not halted.
+    Pausing would throw away the losing streak, which is the training signal."""
+    return balance <= starting * floor
+
+
+# --------------------------------------------------------------------------
+# Phase A exit (Section 11)
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PhaseCriteria:
+    """Per market/league, never global. A headline market clears these in weeks;
+    a niche in-play prop on a low-volume league may take far longer, and one
+    shared timetable would either stall the first or promote the second on
+    nothing."""
+
+    min_days: int = 14
+    min_resolved: int = 200
+    # Section 11 requires the stated probabilities to be tracking real outcomes,
+    # not merely that time has passed.
+    max_calibration_error: float = 0.05
+
+
+# Frozen, so one shared instance is safe as a default and the thresholds stay
+# visible in one place rather than repeated at each call site.
+DEFAULT_PHASE_CRITERIA = PhaseCriteria()
+
+
+@dataclass(frozen=True)
+class PhaseAssessment:
+    phase: Phase
+    reason: str
+    days_elapsed: float
+    resolved: int
+    calibration_error: float | None
+
+    @property
+    def ready(self) -> bool:
+        return self.phase is not Phase.OBSERVE
+
+
+def assess_phase_a(
+    *,
+    started_at: datetime,
+    now: datetime,
+    resolved: int,
+    calibration_error: float | None,
+    criteria: PhaseCriteria = DEFAULT_PHASE_CRITERIA,
+) -> PhaseAssessment:
+    """Both bars, whichever takes longer (Section 11).
+
+    `calibration_error is None` means the check could not be run — too few
+    resolved predictions to bucket. That holds the market in Phase A and says
+    so, rather than passing it because nothing failed. Section 4's rule applies
+    to gates as much as to data: a failure to measure is not a measurement of
+    success.
+    """
+    elapsed = (now - started_at).total_seconds() / 86400.0
+    unmet: list[str] = []
+    if elapsed < criteria.min_days:
+        unmet.append(f"{elapsed:.1f}/{criteria.min_days} days elapsed")
+    if resolved < criteria.min_resolved:
+        unmet.append(f"{resolved}/{criteria.min_resolved} resolved predictions")
+    if calibration_error is None:
+        unmet.append("calibration not yet measurable")
+    elif calibration_error > criteria.max_calibration_error:
+        unmet.append(
+            f"calibration error {calibration_error:.3f} > {criteria.max_calibration_error}"
+        )
+
+    if unmet:
+        return PhaseAssessment(
+            phase=Phase.OBSERVE,
+            reason="held in Phase A: " + "; ".join(unmet),
+            days_elapsed=elapsed,
+            resolved=resolved,
+            calibration_error=calibration_error,
+        )
+    return PhaseAssessment(
+        phase=Phase.PAPER,
+        reason=(
+            f"cleared Phase A: {elapsed:.1f} days, {resolved} resolved predictions, "
+            f"calibration error {calibration_error:.3f}"
+        ),
+        days_elapsed=elapsed,
+        resolved=resolved,
+        calibration_error=calibration_error,
+    )
+
+
+def phase_a_progress(
+    *,
+    started_at: datetime,
+    now: datetime,
+    resolved: int,
+    criteria: PhaseCriteria = DEFAULT_PHASE_CRITERIA,
+) -> float:
+    """Section 11's dashboard progress indicator: how far through Phase A a
+    market is, on the slower of the two bars."""
+    elapsed = (now - started_at) / timedelta(days=criteria.min_days)
+    data = resolved / criteria.min_resolved if criteria.min_resolved else 1.0
+    return max(0.0, min(1.0, min(elapsed, data)))
