@@ -19,24 +19,36 @@ Verified by execution: `decimal_odds <= 1.0` rejected by CHECK; UPDATE/DELETE on
 
 ### Phase 2 — features and first model (done)
 
-- `features.py` — point-in-time feature store. Elo, rolling form, rest days, de-vigged market probabilities. **No look-ahead by construction**: matches are walked in kickoff order and each row is written from state accumulated only from matches that had already finished, before that match's own result is applied.
-- `backtest.py` — expanding-window walk-forward, log loss + Brier + expected calibration error, scored against the **de-vigged opening market** (not a uniform baseline).
+- `features.py` — point-in-time feature store. Elo, rolling form, rest days, de-vigged market probabilities, and **cross-book consensus/dispersion/outlier** features across the six books the archive carries. **No look-ahead by construction**: matches are walked in kickoff order and each row is written from state accumulated only from matches that had already finished, before that match's own result is applied.
+- `backtest.py` — expanding-window walk-forward. Log loss + Brier + expected calibration error against the **de-vigged opening market** (not a uniform baseline), plus a flat-stake betting simulation at the best available price, which is what Section 18 actually grades.
 - Two markets through one pipeline via `MarketDefinition` (Section 6 model-factory seed): match odds and Over/Under 2.5.
-- **145 tests passing**, lint clean.
+- **152 tests passing**, lint clean.
 
-**Current honest result — no edge, so no bets.** Weighted log loss, both sides scored on the same priced matches:
+Training data: EPL 2005/06–2025/26 and Championship 2005/06–2025/26 — 19,572 matches, 472k priced outcomes.
 
-| league | market | model | market | uniform |
-|---|---|---|---|---|
-| EPL | h2h | 0.9837 | **0.9618** | 1.0986 |
-| EPL | totals | 0.7103 | **0.6754** | 0.6931 |
-| Championship | h2h | 1.0811 | **1.0342** | 1.0986 |
+**Current honest result — no edge anywhere, so no bets.**
 
-Calibration error 0.025 (EPL h2h) — when the model says 60%, it happens about 57–63% of the time. Section 18 would not promote any of these, which is the correct outcome.
+| league / market | model | market | gap | bets | ROI | 95% CI |
+|---|---|---|---|---|---|---|
+| EPL h2h | 0.9739 | **0.9556** | +0.0183 | 5,901 | −0.12% | [−4.91%, +4.68%] |
+| EPL totals | 0.6866 | **0.6737** | +0.0130 | 1,744 | −5.07% | [−10.30%, +0.16%] |
+| Championship h2h | 1.0501 | **1.0380** | +0.0115 | 7,948 | −2.69% | [−6.07%, +0.69%] |
 
-Two findings worth keeping: a gradient-boosted tree scored *worse* than logistic regression on the market probability alone (trees bin a strong continuous signal and spend capacity on noisy form features), and isotonic calibration on top measurably hurt (logistic regression already optimizes log loss directly). Both are recorded in `backtest._fit` with the numbers.
+Every interval includes zero. Section 18 would promote none of these, which is the correct outcome.
 
-Training data loaded: EPL 2018/19–2025/26, Championship 2022/23–2025/26 — 5,248 matches, ~195k priced outcomes.
+**What was tried, with numbers, so it is not re-derived:**
+
+| change | effect |
+|---|---|
+| Gradient-boosted trees | Worse than logistic regression on the market price alone. Trees bin a strong continuous signal into thresholds and spend capacity on noisy form features. Recorded in `backtest._fit`. |
+| Isotonic calibration on top | Measurably worse (0.9655 vs 0.9593). Logistic regression already optimizes log loss directly. Behind `--calibrate`. |
+| Shot / shot-on-target / corner form | No help on either market, as ten columns or as four differentials. Reverted; numbers in `features.py`. |
+| 4× more history (2005/06 onward) | Closed none of the gap on its own. |
+| **Cross-book consensus + outlier** | **The one thing that worked.** Halved to thirded the gap on all three league/market combinations at once. |
+
+Two bugs worth remembering, both found by measuring rather than by reading:
+- The model was scored on every test row while the market was scored only on the rows it priced. The unpriced matches are systematically harder, so the "gap" measured which rows each side skipped.
+- The ROI confidence interval was computed from aggregate return instead of per-bet profit, and reported EPL h2h as [−0.20%, −0.03%] — an interval excluding zero, exactly the condition Section 18 promotes on. Correctly computed it includes zero.
 
 ### Known issues / open decisions for the user
 
@@ -46,8 +58,8 @@ Training data loaded: EPL 2018/19–2025/26, Championship 2022/23–2025/26 — 
 
 ### Next, in order
 
-- More signal before more machinery: the model is close to the market but not past it. Candidates in rough value order — team-level goal-expectation (xG-ish) from the shots/corners the archive already carries, opponent-adjusted form, promoted/relegated team handling, and market features from more than one book (the archive has six).
-- More history and leagues: `backfill` further seasons and E2/E3/SC0 etc., all one command each.
+- More signal, since the cross-book work showed where it lives: closing-line consensus as a *training target* rather than a feature (predicting where the line moves is a different and easier problem than predicting the match), opponent-adjusted form, promoted/relegated team handling, and per-book bias terms.
+- More leagues: E2/E3/SC0/SP1/D1/I1/F1 are all one registry entry plus one `backfill` command each. Each needs a `team_aliases` block.
 - Phase 3: Phase A/B lifecycle + paper-trading engine wired to live odds.
 - API-FOOTBALL connector as the first `StatsSource`/`NewsSource` (free tier: seasons 2022–2024, 100 req/day — Phase 2 training context, not live Phase A/B).
 
