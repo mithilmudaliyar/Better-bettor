@@ -20,3 +20,6 @@ models/
 .venv/
 ingest.out
 bench.log
+
+# Personal helper scripts that happen to live in the project root
+claude-auto-resume.ps1
