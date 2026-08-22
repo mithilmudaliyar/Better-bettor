@@ -27,7 +27,7 @@ from typing import Any
 
 import psycopg
 
-from better_bettor.models import Event, OddsQuote
+from better_bettor.models import Event, HistoricalOdds, MatchResult, OddsQuote
 from better_bettor.validation import ValidationIssue
 
 
@@ -245,3 +245,78 @@ def last_successful_tick(conn: psycopg.Connection, provider: str | None = None) 
             cur.execute("SELECT max(finished_at) FROM ingestion_runs WHERE outcome='success'")
         row = cur.fetchone()
     return row[0] if row else None
+
+
+def upsert_match_results(
+    conn: psycopg.Connection, results: Iterable[MatchResult], *, source_file: str | None = None
+) -> int:
+    """Upsert, not append. A published archive corrects itself — a score entered
+    wrong and fixed a week later is a correction to a fact, not a rewrite of
+    something we observed, so these are not under the append-only trigger."""
+    rows = list(results)
+    if not rows:
+        return 0
+    with conn.cursor() as cur:
+        cur.executemany(
+            """
+            INSERT INTO match_results (event_key, league_key, kickoff, kickoff_is_exact,
+                                       home_goals, away_goals, ht_home_goals, ht_away_goals,
+                                       result, stats, provider, source_file)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (event_key) DO UPDATE
+                SET home_goals    = EXCLUDED.home_goals,
+                    away_goals    = EXCLUDED.away_goals,
+                    ht_home_goals = EXCLUDED.ht_home_goals,
+                    ht_away_goals = EXCLUDED.ht_away_goals,
+                    result        = EXCLUDED.result,
+                    stats         = EXCLUDED.stats,
+                    recorded_at   = now()
+            """,
+            [
+                (
+                    r.event_key, r.league_key, r.kickoff, r.kickoff_is_exact,
+                    r.home_goals, r.away_goals, r.ht_home_goals, r.ht_away_goals,
+                    r.result, json.dumps(r.stats), r.provenance.provider, source_file,
+                )
+                for r in rows
+            ],
+        )
+    return len(rows)
+
+
+_HISTORICAL_COLUMNS = (
+    "event_key, bookmaker_key, market_key, outcome_name, point, open_odds, close_odds, "
+    "provider, source_file"
+)
+_HISTORICAL_PLACEHOLDER = "(" + ", ".join(["%s"] * 9) + ")"
+
+
+def upsert_historical_odds(
+    conn: psycopg.Connection, odds: Iterable[HistoricalOdds], *, source_file: str | None = None
+) -> int:
+    """A season backfill is ~16k rows for one league, so this batches for the
+    same reason insert_quotes does: a round trip per row is unusable."""
+    rows = list(odds)
+    if not rows:
+        return 0
+    with conn.cursor() as cur:
+        for start in range(0, len(rows), _INSERT_CHUNK):
+            chunk = rows[start : start + _INSERT_CHUNK]
+            values_sql = ", ".join([_HISTORICAL_PLACEHOLDER] * len(chunk))
+            params: list[Any] = []
+            for o in chunk:
+                params.extend(
+                    (
+                        o.event_key, o.bookmaker_key, o.market_key, o.outcome_name,
+                        o.point, o.open_odds, o.close_odds, o.provenance.provider,
+                        source_file,
+                    )
+                )
+            cur.execute(
+                f"INSERT INTO historical_odds ({_HISTORICAL_COLUMNS}) VALUES {values_sql} "
+                "ON CONFLICT (event_key, bookmaker_key, market_key, outcome_name, point) "
+                "DO UPDATE SET open_odds = EXCLUDED.open_odds, "
+                "close_odds = EXCLUDED.close_odds, recorded_at = now()",
+                params,
+            )
+    return len(rows)

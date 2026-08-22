@@ -15,7 +15,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 # Section 21: "reject and flag decimal odds <= 1.0". A quote at exactly 1.0
 # implies a 100% probability and a zero-profit bet; below it is nonsense.
@@ -165,3 +165,89 @@ def build_event_key(sport_key: str, home_team: str, away_team: str, commence: da
 
 def _slug(name: str) -> str:
     return "".join(ch for ch in name.lower() if ch.isalnum())
+
+
+class MatchResult(BaseModel):
+    """A finished match's outcome — the training label (Sections 3, 9).
+
+    Separate from `Event` because a result is a fact about the past, while an
+    event is a fixture that may still move. `result` is derived from the score
+    rather than stored alongside it: a label that can disagree with its own
+    score eventually does, and the model then trains on noise.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    event_key: str
+    league_key: str
+    home_team: str
+    away_team: str
+    kickoff: datetime
+    # False when the source published only a date. Any "hours before kickoff"
+    # feature derived from it is then wrong by up to a day, so the imprecision
+    # travels with the record instead of being silently forgotten.
+    kickoff_is_exact: bool = True
+    home_goals: int
+    away_goals: int
+    ht_home_goals: int | None = None
+    ht_away_goals: int | None = None
+    stats: dict[str, float | int | str] = {}
+    provenance: Provenance
+
+    @field_validator("kickoff")
+    @classmethod
+    def _utc(cls, v: datetime) -> datetime:
+        return require_utc(v, "kickoff")
+
+    @field_validator("home_goals", "away_goals", "ht_home_goals", "ht_away_goals")
+    @classmethod
+    def _non_negative(cls, v: int | None) -> int | None:
+        if v is not None and v < 0:
+            raise ValueError(f"goals cannot be negative, got {v!r}")
+        return v
+
+    @property
+    def result(self) -> str:
+        """'H' / 'D' / 'A', derived rather than stored, so it cannot contradict
+        the score it is supposed to summarize."""
+        if self.home_goals > self.away_goals:
+            return "H"
+        return "A" if self.away_goals > self.home_goals else "D"
+
+
+class HistoricalOdds(BaseModel):
+    """An opening and/or closing price from a published archive.
+
+    Deliberately NOT an OddsQuote. A quote carries `observed_at` — the instant
+    we saw the price — and these have no such instant: the publisher supplies
+    two snapshots per match with no timestamp for either. Forcing them into the
+    tick series would mean inventing observation times, and every point-in-time
+    guarantee downstream rests on those being real.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    event_key: str
+    market_key: str
+    outcome_name: str
+    bookmaker_key: str
+    point: float | None = None
+    open_odds: float | None = None
+    close_odds: float | None = None
+    provenance: Provenance
+
+    @field_validator("open_odds", "close_odds")
+    @classmethod
+    def _sane_price(cls, v: float | None) -> float | None:
+        if v is not None and not v > MIN_DECIMAL_ODDS:
+            raise ValueError(f"decimal odds must be > {MIN_DECIMAL_ODDS}, got {v!r}")
+        return v
+
+    @model_validator(mode="after")
+    def _at_least_one_price(self) -> HistoricalOdds:
+        # An all-NULL row says "this book priced this market" while carrying no
+        # price — indistinguishable downstream from a book that did quote and
+        # whose number we lost.
+        if self.open_odds is None and self.close_odds is None:
+            raise ValueError("a historical odds row needs an opening or a closing price")
+        return self

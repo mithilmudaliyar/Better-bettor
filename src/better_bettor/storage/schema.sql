@@ -163,3 +163,69 @@ SELECT create_hypertable('data_validation_log', 'logged_at', if_not_exists => TR
 -- enforced by only ever updating reviewed_at from application code.
 CREATE INDEX IF NOT EXISTS data_validation_pending_idx
     ON data_validation_log (logged_at DESC) WHERE reviewed_at IS NULL;
+
+-- --------------------------------------------------------------------------
+-- Historical archive (football-data.co.uk and similar published datasets).
+--
+-- Deliberately NOT part of the append-only tick series above, and kept in its
+-- own tables rather than folded into odds_quotes, for one reason: these rows
+-- have no honest observed_at. The publisher gives an opening and a closing
+-- price per match with no timestamp for either. Writing them into odds_quotes
+-- would require inventing an observation time, which is exactly the
+-- look-ahead-flavoured fabrication Section 3 exists to prevent.
+--
+-- Consequence for Phase 2, stated here so it cannot be forgotten downstream:
+-- CLV and an open->close drift feature ARE derivable from this; a tick-level
+-- "market movement over time" feature is NOT. Only live ingestion produces
+-- that. Any model trained on these must say which of the two it used.
+--
+-- Upsertable rather than append-only because they are a published dataset that
+-- the publisher itself corrects, not something we observed and must never
+-- alter.
+-- --------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS match_results (
+    event_key        TEXT PRIMARY KEY,
+    league_key       TEXT NOT NULL,
+    kickoff          TIMESTAMPTZ NOT NULL,
+    -- False when the source gave only a date. The kickoff is then the start of
+    -- that local day, and any "hours before kickoff" feature built from it is
+    -- wrong by up to a day — so it is recorded rather than silently assumed.
+    kickoff_is_exact BOOLEAN NOT NULL DEFAULT TRUE,
+    home_goals       SMALLINT NOT NULL CHECK (home_goals >= 0),
+    away_goals       SMALLINT NOT NULL CHECK (away_goals >= 0),
+    ht_home_goals    SMALLINT CHECK (ht_home_goals >= 0),
+    ht_away_goals    SMALLINT CHECK (ht_away_goals >= 0),
+    result           TEXT NOT NULL CHECK (result IN ('H','D','A')),
+    -- Shots, corners, cards, referee: match-level context the publisher ships
+    -- alongside the score. Schemaless because the column set varies by league
+    -- and season, and inventing zeros for a league that does not report them
+    -- would be indistinguishable from a genuine zero.
+    stats            JSONB NOT NULL DEFAULT '{}'::jsonb,
+    provider         TEXT NOT NULL,
+    source_file      TEXT,
+    recorded_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS match_results_league_kickoff_idx
+    ON match_results (league_key, kickoff DESC);
+
+CREATE TABLE IF NOT EXISTS historical_odds (
+    event_key        TEXT NOT NULL,
+    bookmaker_key    TEXT NOT NULL,
+    market_key       TEXT NOT NULL,
+    outcome_name     TEXT NOT NULL,
+    point            DOUBLE PRECISION,
+    -- Either may be absent: a book that did not price the match at open, or a
+    -- line the publisher never closed. NULL means "not published", never 0.
+    open_odds        DOUBLE PRECISION CHECK (open_odds > 1.0),
+    close_odds       DOUBLE PRECISION CHECK (close_odds > 1.0),
+    provider         TEXT NOT NULL,
+    source_file      TEXT,
+    recorded_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- NULLS NOT DISTINCT so the 1X2 rows, whose point is NULL, still collide
+    -- on re-import instead of duplicating on every backfill.
+    UNIQUE NULLS NOT DISTINCT (event_key, bookmaker_key, market_key, outcome_name, point)
+);
+
+CREATE INDEX IF NOT EXISTS historical_odds_event_idx
+    ON historical_odds (event_key, market_key);

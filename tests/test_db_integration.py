@@ -215,3 +215,65 @@ def test_full_pipeline_from_recorded_payload_to_database(conn, run_id):
     )
     conn.commit()
     assert written == len(qt.accepted)
+
+
+# --------------------------------------------------------------------------
+# Historical archive tables (football-data.co.uk backfill)
+# --------------------------------------------------------------------------
+
+
+def test_rebackfilling_a_season_corrects_rows_without_duplicating_them(conn, run_id):
+    from better_bettor.models import HistoricalOdds, MatchResult
+
+    prov = Provenance(provider="football_data_couk", kind=SourceKind.ODDS, ingested_at=NOW)
+    result = MatchResult(
+        event_key=f"hist-{run_id}",
+        league_key="epl",
+        home_team="Burnley",
+        away_team="Manchester City",
+        kickoff=NOW - timedelta(days=400),
+        home_goals=0,
+        away_goals=3,
+        stats={"referee": "C Pawson"},
+        provenance=prov,
+    )
+    # point is NULL on 1X2. Without NULLS NOT DISTINCT on the unique index these
+    # would never collide, and every backfill would silently duplicate the file.
+    odds = [
+        HistoricalOdds(
+            event_key=f"hist-{run_id}", market_key="h2h", outcome_name=name,
+            bookmaker_key="pinnacle", open_odds=price, provenance=prov,
+        )
+        for name, price in (("Home", 8.58), ("Draw", 5.51), ("Away", 1.37))
+    ]
+
+    db.upsert_match_results(conn, [result])
+    db.upsert_historical_odds(conn, odds)
+    conn.commit()
+
+    corrected = result.model_copy(update={"home_goals": 3})
+    reprice = odds[0].model_copy(update={"close_odds": 9.62})
+    db.upsert_match_results(conn, [corrected])
+    db.upsert_historical_odds(conn, [reprice, *odds[1:]])
+    conn.commit()
+
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT count(*) FROM historical_odds WHERE event_key=%s", (f"hist-{run_id}",)
+        )
+        assert cur.fetchone()[0] == 3
+        cur.execute(
+            "SELECT home_goals, result FROM match_results WHERE event_key=%s",
+            (f"hist-{run_id}",),
+        )
+        # The publisher corrects its own files; a result is a fact about the
+        # world, not an observation we made, so it is updated rather than frozen
+        # — and the stored label follows the corrected score rather than
+        # keeping the away win it was first written with.
+        assert cur.fetchone() == (3, "D")
+        cur.execute(
+            "SELECT close_odds FROM historical_odds "
+            "WHERE event_key=%s AND outcome_name='Home'",
+            (f"hist-{run_id}",),
+        )
+        assert cur.fetchone()[0] == 9.62
