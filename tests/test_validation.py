@@ -4,7 +4,7 @@ The rule under test throughout: a failure to observe must never collapse into
 an observation of nothing.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -17,7 +17,7 @@ from better_bettor.validation import (
     validate_quotes,
 )
 
-NOW = datetime(2026, 8, 22, 12, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 8, 22, 12, 0, tzinfo=UTC)
 PROV = Provenance(provider="cloudbet", kind=SourceKind.ODDS, ingested_at=NOW)
 
 

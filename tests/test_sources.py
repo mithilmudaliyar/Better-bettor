@@ -6,18 +6,19 @@ quotes in production.
 """
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx
 import pytest
 
 from better_bettor.models import Event, OddsQuote
 from better_bettor.sources.base import OddsSource, OddsSourcePool, QuotaState, SourceUnavailable
-from better_bettor.sources.cloudbet import parse_competition_payload
-from better_bettor.sources.the_odds_api import parse_odds_payload
+from better_bettor.sources.cloudbet import CloudbetSource, parse_competition_payload
+from better_bettor.sources.the_odds_api import TheOddsApiSource, parse_odds_payload
 
 FIXTURES = Path(__file__).parent / "fixtures"
-SEEN = datetime(2026, 8, 22, 12, 5, tzinfo=timezone.utc)
+SEEN = datetime(2026, 8, 22, 12, 5, tzinfo=UTC)
 
 
 def load(name):
@@ -45,7 +46,7 @@ def test_the_odds_api_timestamps_are_utc():
     events, quotes = parse_odds_payload(
         load("the_odds_api_epl_h2h.json"), league_key="soccer_epl", observed_at=SEEN
     )
-    assert events[0].commence_time.tzinfo == timezone.utc
+    assert events[0].commence_time.tzinfo == UTC
     assert all(q.observed_at == SEEN for q in quotes)
 
 
@@ -226,3 +227,42 @@ def test_pool_raises_rather_than_returning_empty_when_all_sources_fail():
 def test_pool_requires_at_least_one_source():
     with pytest.raises(ValueError):
         OddsSourcePool([])
+
+
+# --------------------------------------------------------------------------
+# Raw payload retention (Section 3: raw stored alongside normalized)
+# --------------------------------------------------------------------------
+
+
+def _client(handler):
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def test_connector_retains_the_raw_payload_for_storage():
+    payload = load("the_odds_api_epl_h2h.json")
+    source = TheOddsApiSource(
+        "k", client=_client(lambda request: httpx.Response(200, json=payload))
+    )
+    source.fetch_odds("soccer_epl", canonical_key="epl")
+    assert source.last_raw is not None
+    # Byte-for-byte the provider's answer: a parser bug must stay recoverable
+    # from history, since a live price cannot be re-observed later.
+    assert source.last_raw.payload == payload
+    assert source.last_raw.http_status == 200
+    assert "soccer_epl" in source.last_raw.endpoint
+
+
+def test_a_failed_fetch_leaves_no_stale_raw_payload_behind():
+    payload = load("cloudbet_epl.json")
+    responses = iter(
+        [httpx.Response(200, json=payload), httpx.Response(500, text="upstream is down")]
+    )
+    source = CloudbetSource("k", client=_client(lambda request: next(responses)))
+    source.fetch_odds("soccer-england-premier-league", canonical_key="epl")
+    assert source.last_raw is not None
+
+    with pytest.raises(SourceUnavailable):
+        source.fetch_odds("soccer-england-premier-league", canonical_key="epl")
+    # Otherwise the second run would store the first run's payload against the
+    # second run's timestamp — fabricated point-in-time history.
+    assert source.last_raw is None

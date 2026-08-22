@@ -13,7 +13,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -64,7 +64,7 @@ def ingest(league_key: str, providers: list[str] | None = None) -> int:
         return 1
 
     pool = OddsSourcePool(sources)
-    started = datetime.now(timezone.utc)
+    started = datetime.now(UTC)
 
     # The pool tries providers in priority order; each connector needs that
     # provider's own name for the league, so resolution happens per source.
@@ -92,6 +92,14 @@ def ingest(league_key: str, providers: list[str] | None = None) -> int:
             print(f"   held back {len(ev.issues) + len(qt.issues)} record(s) for review")
 
         with db.connect() as conn:
+            # Raw first: if normalization is later found to be wrong, the
+            # observation itself is still on disk (Section 3).
+            if source.last_raw is not None:
+                db.store_raw_payload(
+                    conn, provider=source.provider, endpoint=source.last_raw.endpoint,
+                    payload=source.last_raw.payload, league_key=league_key,
+                    http_status=source.last_raw.http_status,
+                )
             db.upsert_events(conn, ev.accepted)
             written = db.insert_quotes(conn, qt.accepted)
             db.log_validation_issues(conn, ev.issues + qt.issues, league_key=league_key)

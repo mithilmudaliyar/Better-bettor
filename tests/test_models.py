@@ -4,7 +4,7 @@ These are the guards that stop a malformed API response from silently
 corrupting a feature or settling a bet incorrectly.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 from pydantic import ValidationError
@@ -18,7 +18,7 @@ from better_bettor.models import (
     build_event_key,
 )
 
-UTC_NOW = datetime(2026, 8, 22, 12, 0, tzinfo=timezone.utc)
+UTC_NOW = datetime(2026, 8, 22, 12, 0, tzinfo=UTC)
 PROV = Provenance(provider="the_odds_api", kind=SourceKind.ODDS, ingested_at=UTC_NOW)
 
 
@@ -56,7 +56,7 @@ def test_normalizes_non_utc_timestamps_to_utc():
     ist = timezone(timedelta(hours=5, minutes=30))
     q = quote(observed_at=datetime(2026, 8, 22, 17, 30, tzinfo=ist))
     assert q.observed_at == UTC_NOW
-    assert q.observed_at.tzinfo == timezone.utc
+    assert q.observed_at.tzinfo == UTC
 
 
 def test_quotes_are_immutable():

@@ -9,7 +9,7 @@ than a mock that would happily agree with a broken schema.
 
 import json
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -23,7 +23,7 @@ from better_bettor.validation import validate_events, validate_quotes
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 psycopg = pytest.importorskip("psycopg")
-NOW = datetime.now(timezone.utc)
+NOW = datetime.now(UTC)
 
 
 @pytest.fixture(scope="module")

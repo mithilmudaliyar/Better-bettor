@@ -13,7 +13,8 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from typing import Any
 
 from better_bettor.models import Event, OddsQuote, SourceKind
 
@@ -48,8 +49,22 @@ class QuotaState:
             self,
             remaining=remaining,
             limit=limit if limit is not None else self.limit,
-            last_checked=datetime.now(timezone.utc),
+            last_checked=datetime.now(UTC),
         )
+
+
+@dataclass(frozen=True)
+class RawResponse:
+    """The provider's answer exactly as it arrived.
+
+    Section 3 stores raw alongside normalized so a parser bug is recoverable
+    from history instead of needing the moment re-observed — which, for a live
+    price, is impossible.
+    """
+
+    endpoint: str
+    payload: Any
+    http_status: int | None = None
 
 
 class Source(ABC):
@@ -61,6 +76,13 @@ class Source(ABC):
 
     def __init__(self) -> None:
         self._quota = QuotaState(provider=self.provider)
+        # Set by fetch_* on every parsed response; the caller decides whether to
+        # persist it. Cleared at the start of each call so a stale payload can
+        # never be stored against a later, failed fetch.
+        self.last_raw: RawResponse | None = None
+
+    def _record_raw(self, endpoint: str, payload: Any, http_status: int | None = None) -> None:
+        self.last_raw = RawResponse(endpoint=endpoint, payload=payload, http_status=http_status)
 
     @property
     def quota(self) -> QuotaState:

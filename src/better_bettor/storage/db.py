@@ -19,10 +19,11 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Any, Iterable
+from datetime import UTC, datetime
+from typing import Any
 
 import psycopg
 
@@ -224,7 +225,7 @@ def record_run(
             VALUES (%s, now(), %s, %s, %s, %s, %s, %s, %s)
             """,
             (
-                started_at or datetime.now(timezone.utc), provider, league_key,
+                started_at or datetime.now(UTC), provider, league_key,
                 trigger_reason, outcome, quotes_written, quota_remaining, detail,
             ),
         )

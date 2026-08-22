@@ -12,7 +12,7 @@ data cannot exist in the system at all (Section 21 sanity bounds):
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, field_validator
@@ -149,7 +149,7 @@ def require_utc(value: datetime, field: str) -> datetime:
     """
     if value.tzinfo is None:
         raise ValueError(f"{field} must be timezone-aware (UTC); got naive {value!r}")
-    return value.astimezone(timezone.utc)
+    return value.astimezone(UTC)
 
 
 def build_event_key(sport_key: str, home_team: str, away_team: str, commence: datetime) -> str:

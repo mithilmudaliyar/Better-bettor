@@ -21,7 +21,7 @@ arm step, and is not reachable from here.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -61,9 +61,11 @@ class CloudbetSource(OddsSource):
     def fetch_odds(
         self, league_key: str, *, canonical_key: str | None = None
     ) -> tuple[list[Event], list[OddsQuote]]:
+        self.last_raw = None
+        endpoint = f"{BASE_URL}/competitions/{league_key}"
         try:
             response = self._client.get(
-                f"{BASE_URL}/competitions/{league_key}",
+                endpoint,
                 headers={"X-API-Key": self._api_key},
             )
         except httpx.HTTPError as exc:
@@ -82,6 +84,7 @@ class CloudbetSource(OddsSource):
         except ValueError as exc:
             raise SourceUnavailable(f"unparseable JSON: {exc}") from exc
 
+        self._record_raw(endpoint, payload, response.status_code)
         return parse_competition_payload(
             payload,
             league_key=league_key,
@@ -108,7 +111,7 @@ def parse_competition_payload(
     the same fixture reconciles with other providers (see the_odds_api).
     """
     canonical = canonical_key or league_key
-    seen = observed_at or datetime.now(timezone.utc)
+    seen = observed_at or datetime.now(UTC)
     provenance = Provenance(provider=PROVIDER, kind=SourceKind.ODDS, ingested_at=seen)
 
     events: list[Event] = []
@@ -224,6 +227,6 @@ def _parse_ts(value: Any) -> datetime | None:
     if not isinstance(value, str):
         return None
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+        return datetime.fromisoformat(value).astimezone(UTC)
     except ValueError:
         return None

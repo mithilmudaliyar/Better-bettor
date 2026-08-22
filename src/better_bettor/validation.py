@@ -13,7 +13,7 @@ that a caller could mistake for "all clear".
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any
 
@@ -80,7 +80,7 @@ def validate_quotes(
     here is structurally valid; this layer catches what a type cannot — a price
     that is real but too old to have been takeable.
     """
-    at = now or datetime.now(timezone.utc)
+    at = now or datetime.now(UTC)
     accepted: list[OddsQuote] = []
     issues: list[ValidationIssue] = []
 
@@ -122,7 +122,7 @@ def validate_quotes(
 def validate_events(events: list[Event], *, now: datetime | None = None) -> ValidationResult:
     """Section 21: reject a market resolving before its event started, and any
     fixture whose identity we cannot trust."""
-    at = now or datetime.now(timezone.utc)
+    at = now or datetime.now(UTC)
     accepted: list[Event] = []
     issues: list[ValidationIssue] = []
 

@@ -33,3 +33,8 @@ addopts = "-q"
 [tool.ruff]
 line-length = 100
 src = ["src", "tests"]
+
+[tool.ruff.lint.per-file-ignores]
+# Naive datetimes are the *subject* of these tests (the models must reject
+# them), and dict(...) kwargs keep the fixture builders readable.
+"tests/*" = ["DTZ001", "C408"]
