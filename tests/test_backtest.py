@@ -1,0 +1,146 @@
+"""Walk-forward backtest integrity (Sections 9, 18).
+
+These tests are about the *protocol*, not the score. A backtest that trains on
+the future, or that compares a model scored on one set of matches against a
+market scored on another, produces a number that looks like evidence and is not.
+"""
+
+import itertools
+import random
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from better_bettor.backtest import KICKOFF_ONLY_PREFIXES, render, walk_forward
+from better_bettor.features import FeatureRow
+
+START = datetime(2020, 1, 1, 15, 0, tzinfo=UTC)
+
+
+def rows(n=600, *, priced=True, seed=0, offset=0):
+    """Synthetic feature rows whose labels are drawn FROM the market price, so a
+    working pipeline lands near the market and a broken one does not."""
+    rng = random.Random(seed)
+    out = []
+    for i in range(n):
+        home, draw = rng.uniform(0.2, 0.6), rng.uniform(0.15, 0.3)
+        away = max(1.0 - home - draw, 0.05)
+        total = home + draw + away
+        probs = [home / total, draw / total, away / total]
+        label = rng.choices("HDA", weights=probs)[0]
+        features = {
+            "elo_diff": (probs[0] - probs[2]) * 400,
+            "form_points_home": rng.uniform(0, 3),
+            "form_points_away": rng.uniform(0, 3),
+            "closing_prob_home_at_kickoff": probs[0],
+            "drift_home_open_to_close": rng.uniform(-0.05, 0.05),
+        }
+        for name, value in zip(("home", "draw", "away"), probs, strict=True):
+            features[f"market_prob_{name}"] = value if priced else None
+        out.append(
+            FeatureRow(
+                event_key=f"epl:{offset + i:05d}",
+                league_key="epl",
+                kickoff=START + timedelta(days=i, seconds=offset),
+                home_team="A",
+                away_team="B",
+                features=features,
+                label=label,
+            )
+        )
+    return out
+
+
+# --------------------------------------------------------------------------
+# Protocol
+# --------------------------------------------------------------------------
+
+
+def test_folds_are_chronological_and_never_overlap():
+    # Expanding window: every fold tests on matches strictly later than the one
+    # before it, and no match is tested twice.
+    report = walk_forward(rows(), n_folds=4, min_train_rows=200)
+    windows = [(f.first_kickoff, f.last_kickoff) for f in report.folds]
+    assert windows == sorted(windows)
+    for earlier, later in itertools.pairwise(windows):
+        assert earlier[1] < later[0]
+
+
+def test_the_training_window_grows_and_always_precedes_the_test_block():
+    report = walk_forward(rows(), n_folds=4, min_train_rows=200)
+    train_sizes = [f.train_rows for f in report.folds]
+    assert train_sizes == sorted(train_sizes)
+    assert train_sizes[0] >= 200
+
+
+def test_too_little_data_is_reported_rather_than_silently_shrinking_the_window():
+    # Quietly reducing the window would produce folds trained on a handful of
+    # matches and a confident-looking score built on nothing.
+    with pytest.raises(ValueError, match="cannot support"):
+        walk_forward(rows(203), n_folds=5, min_train_rows=200)
+
+
+def test_an_empty_input_raises_rather_than_reporting_a_perfect_score():
+    with pytest.raises(ValueError, match="no feature rows"):
+        walk_forward([])
+
+
+# --------------------------------------------------------------------------
+# What the model is allowed to see
+# --------------------------------------------------------------------------
+
+
+def test_closing_line_features_are_excluded_by_default():
+    report = walk_forward(rows(), n_folds=3, min_train_rows=200)
+    assert not any(n.startswith(KICKOFF_ONLY_PREFIXES) for n in report.feature_names)
+    assert report.used_kickoff_only_features is False
+
+
+def test_closing_line_features_are_included_only_when_asked_for():
+    report = walk_forward(rows(), n_folds=3, min_train_rows=200, use_kickoff_only_features=True)
+    assert any(n.startswith(KICKOFF_ONLY_PREFIXES) for n in report.feature_names)
+    assert report.used_kickoff_only_features is True
+
+
+# --------------------------------------------------------------------------
+# The comparison
+# --------------------------------------------------------------------------
+
+
+def test_model_and_market_are_scored_on_the_same_matches():
+    # Half the matches carry no price. If the model were scored on all of them
+    # while the market was scored on the priced half, the gap would measure
+    # which rows each side skipped rather than which one is better.
+    mixed = rows(400, seed=1) + rows(400, priced=False, seed=2, offset=50_000)
+    report = walk_forward(mixed, n_folds=3, min_train_rows=200)
+
+    assert report.excluded_rows == 400
+    assert any(f.priced_rows < f.test_rows for f in report.folds)
+    assert report.model_log_loss != report.model_log_loss_all_rows
+
+
+def test_a_run_with_no_market_prices_at_all_reports_no_measurement():
+    # Section 4: not measurable is not the same as measured and failed.
+    report = walk_forward(rows(priced=False), n_folds=3, min_train_rows=200)
+    assert report.folds == ()
+    assert report.market_log_loss is None
+    assert report.beats_the_market is None
+    assert "not measurable" in render(report)
+
+
+def test_the_verdict_names_the_market_not_the_uniform_baseline():
+    report = walk_forward(rows(), n_folds=3, min_train_rows=200)
+    text = render(report)
+    assert "de-vigged opening market" in text
+    assert "uniform" in text
+    assert report.beats_the_market is (report.model_log_loss < report.market_log_loss)
+
+
+def test_a_model_handed_the_market_price_lands_near_it():
+    # Labels here are drawn FROM the market probabilities, so a working pipeline
+    # should approach the market's score. Landing far off means the estimator is
+    # destroying the signal it was given — which is what the gradient-boosted
+    # first attempt did on real data.
+    report = walk_forward(rows(800), n_folds=4, min_train_rows=200)
+    assert report.model_log_loss < report.market_log_loss + 0.10
+    assert report.calibration_error < 0.15
