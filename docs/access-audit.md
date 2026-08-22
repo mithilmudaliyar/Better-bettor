@@ -19,6 +19,24 @@ Not present: `psql` client (not needed — we can exec into the container), git 
 
 ---
 
+## Credential verification results (2026-08-22, tested against live endpoints)
+
+| Key | Result | Detail |
+|---|---|---|
+| The Odds API | ❌ **401 INVALID_KEY** | Two different 64-hex-char keys supplied, both rejected. This API issues 32-char keys. Ruled out: truncation, double-paste (both 32-char halves also 401), and a swap with the football key. **Conclusion: the keys are valid credentials for a *different* provider** — "odds API" is a crowded name space (`the-odds-api.com` vs `oddsapi.io` vs `odds-api.com` are unrelated companies). Pending: confirm which domain the key was issued by. |
+| API-FOOTBALL | ✅ **200 OK** | Account active, plan **Free**, valid to 2027-08-22, **100 requests/day**. |
+
+### API-FOOTBALL free-plan limits — verified, not assumed
+
+- **Seasons 2022–2024 only.** A current-season request returns `"Free plans do not have access to this season, try from 2022 to 2024."` This makes the free tier **unusable as a live `StatsSource`/`NewsSource`** for Phase A/B, which need current fixtures, lineups, and in-play state.
+- **Historical seasons confirmed working** — 2023/24 EPL fixtures return full results, and `/injuries` returns real per-fixture data. So the free tier *is* a usable Phase 2 training source for results + injury context across 3 seasons.
+- **`/odds` returns 0 results for historical fixtures.** API-FOOTBALL does not retain an odds archive that far back, so it cannot supply the bet-time prices Phase 2 backtesting needs. This confirms the Section 23 concern from the source side: historical odds must come from elsewhere.
+- **100 req/day is far below Section 3's per-second polling target** regardless of season access — relevant to Section 21 rate-limit budgeting even after any upgrade.
+
+**Consequence:** Phase 1 live ingestion is blocked on a valid Odds API key. Phase 2's historical odds gap is best closed by Football-Data.co.uk CSVs (free, no key, closing-odds-only — see item 3 below), which is actionable now.
+
+---
+
 ## BLOCKING Phase 1 (data layer + registry + first connectors + validation + hardening basics)
 
 ### 1. Odds API key — **the one true blocker** · DECIDED: The Odds API
