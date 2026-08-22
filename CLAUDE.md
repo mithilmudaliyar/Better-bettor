@@ -4,24 +4,39 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-**Phase 0 complete. Phase 1 substantially complete — data layer, registry, three connectors, validation and storage are running end to end against live sources and a live database.**
+**Phases 0 and 1 complete. Phase 2 complete — feature store, first calibrated model and walk-forward backtest are running on real data for two markets.**
 
-Done:
-- Section 22 Phase 0 access audit → `docs/access-audit.md` (living doc; re-run before each phase that adds a dependency).
-- `models.py` — Section 3 normalized schema with Section 21 guards enforced at construction (decimal odds > 1.0, tz-aware UTC only, frozen). Now also `MatchResult` (label; `result` derived from the score so it cannot contradict it) and `HistoricalOdds` (archive prices, deliberately not `OddsQuote`).
-- `odds.py` — Section 3 decimal conversion + Section 8 de-vigging.
-- `registry.py` + `config/registry.yaml` — Section 5 registry: per-provider league keys, per-league **team aliases**, every market must declare `clv_measurable`.
-- `sources/` — `OddsSource`/`StatsSource`/`NewsSource` interfaces, `OddsSourcePool` (quota-aware failover), and **three** connectors: `cloudbet` (deep markets, live), `the_odds_api` (cross-book consensus, 500/month), `football_data` (free historical archive, no key).
+### Phase 1 — data layer (done, verified against live sources and a live DB)
+
+- `models.py` — Section 3 normalized schema with Section 21 guards enforced at construction (decimal odds > 1.0, tz-aware UTC only, frozen). Plus `MatchResult` (label; `result` derived from the score so it cannot contradict it) and `HistoricalOdds` (archive prices, deliberately not `OddsQuote`).
+- `registry.py` + `config/registry.yaml` — per-provider league keys, per-league **team aliases**, every market must declare `clv_measurable`.
+- `sources/` — `OddsSource`/`StatsSource`/`NewsSource` interfaces, quota-aware `OddsSourcePool`, and three connectors: `cloudbet` (deep live markets), `the_odds_api` (cross-book consensus, 500/month), `football_data` (free historical archive, no key).
 - `validation.py` — Section 4 trust layer. Governing rule: a failure to observe never collapses into an observation of nothing.
-- `storage/schema.sql` + `storage/db.py` + `docker-compose.yml` — TimescaleDB, append-only by trigger, batched idempotent writes.
+- `storage/` + `docker-compose.yml` — TimescaleDB, append-only by trigger, batched idempotent writes.
 - `ingest.py` (live snapshot) and `backfill.py` (historical seasons).
-- **132 tests passing**, lint clean.
 
-Verified by execution, not assumption:
-- Schema against a live TimescaleDB: 8 tables, 4 hypertables. `decimal_odds <= 1.0` rejected by CHECK; UPDATE and DELETE on `odds_quotes` blocked by the append-only trigger (which correctly propagates to hypertable *chunks*); `events.status` rejects values outside the enum.
-- Live EPL ingest from both odds providers into the DB, with raw payloads stored alongside normalized rows.
-- Historical backfill of EPL 2022/23 + 2023/24: 760 matches, 32,000 priced outcomes, labels joining to prices on `event_key`. Re-running a season changes neither count.
-- Cross-provider reconciliation: 11 of the current EPL fixtures resolve to one `event_key` from both live providers (was 8 before the alias layer).
+Verified by execution: `decimal_odds <= 1.0` rejected by CHECK; UPDATE/DELETE on `odds_quotes` blocked by the append-only trigger (propagating correctly to hypertable *chunks*); live EPL ingest from both odds providers with raw payloads stored alongside normalized rows; 11 current EPL fixtures reconciling to one `event_key` from both providers (8 before the alias layer).
+
+### Phase 2 — features and first model (done)
+
+- `features.py` — point-in-time feature store. Elo, rolling form, rest days, de-vigged market probabilities. **No look-ahead by construction**: matches are walked in kickoff order and each row is written from state accumulated only from matches that had already finished, before that match's own result is applied.
+- `backtest.py` — expanding-window walk-forward, log loss + Brier + expected calibration error, scored against the **de-vigged opening market** (not a uniform baseline).
+- Two markets through one pipeline via `MarketDefinition` (Section 6 model-factory seed): match odds and Over/Under 2.5.
+- **145 tests passing**, lint clean.
+
+**Current honest result — no edge, so no bets.** Weighted log loss, both sides scored on the same priced matches:
+
+| league | market | model | market | uniform |
+|---|---|---|---|---|
+| EPL | h2h | 0.9837 | **0.9618** | 1.0986 |
+| EPL | totals | 0.7103 | **0.6754** | 0.6931 |
+| Championship | h2h | 1.0811 | **1.0342** | 1.0986 |
+
+Calibration error 0.025 (EPL h2h) — when the model says 60%, it happens about 57–63% of the time. Section 18 would not promote any of these, which is the correct outcome.
+
+Two findings worth keeping: a gradient-boosted tree scored *worse* than logistic regression on the market probability alone (trees bin a strong continuous signal and spend capacity on noisy form features), and isotonic calibration on top measurably hurt (logistic regression already optimizes log loss directly). Both are recorded in `backtest._fit` with the numbers.
+
+Training data loaded: EPL 2018/19–2025/26, Championship 2022/23–2025/26 — 5,248 matches, ~195k priced outcomes.
 
 ### Known issues / open decisions for the user
 
@@ -31,9 +46,10 @@ Verified by execution, not assumption:
 
 ### Next, in order
 
-- Phase 2: feature store over `match_results` + `historical_odds`, first calibrated model, walk-forward backtest, headline markets only. The training set now exists.
-- Backfill more seasons (`uv run python -m better_bettor.backfill epl 1819 1920 2021 2122`) and the Championship (`efl_champ`, division `E1`).
-- API-FOOTBALL connector as the first `StatsSource`/`NewsSource` (free tier: seasons 2022–2024 only, 100 req/day — usable for Phase 2 training context, not for live Phase A/B).
+- More signal before more machinery: the model is close to the market but not past it. Candidates in rough value order — team-level goal-expectation (xG-ish) from the shots/corners the archive already carries, opponent-adjusted form, promoted/relegated team handling, and market features from more than one book (the archive has six).
+- More history and leagues: `backfill` further seasons and E2/E3/SC0 etc., all one command each.
+- Phase 3: Phase A/B lifecycle + paper-trading engine wired to live odds.
+- API-FOOTBALL connector as the first `StatsSource`/`NewsSource` (free tier: seasons 2022–2024, 100 req/day — Phase 2 training context, not live Phase A/B).
 
 Gotcha: `docker compose` fails from the Bash tool (`docker-credential-desktop` not on the MSYS PATH). **Use the PowerShell tool for docker commands.**
 
@@ -47,6 +63,8 @@ uv run ruff check .            # lint
 
 uv run python -m better_bettor.ingest epl              # one live snapshot -> DB
 uv run python -m better_bettor.backfill epl 2223 2324  # historical seasons -> DB
+uv run python -m better_bettor.backtest epl            # walk-forward, match odds
+uv run python -m better_bettor.backtest epl --market totals
 ```
 
 Docker (PowerShell, not Bash — see gotcha above):
