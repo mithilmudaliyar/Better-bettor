@@ -1,0 +1,105 @@
+[
+ {
+  "id": "95bb16d19debff3ec39919f361f072a4",
+  "sport_key": "soccer_epl",
+  "sport_title": "EPL",
+  "commence_time": "2026-08-22T11:30:00Z",
+  "home_team": "Hull City",
+  "away_team": "Manchester United",
+  "bookmakers": [
+   {
+    "key": "betfair_sb_uk",
+    "title": "Betfair Sportsbook",
+    "last_update": "2026-08-22T12:02:07Z",
+    "markets": [
+     {
+      "key": "h2h",
+      "last_update": "2026-08-22T12:02:07Z",
+      "outcomes": [
+       {
+        "name": "Hull City",
+        "price": 3.5
+       },
+       {
+        "name": "Manchester United",
+        "price": 2.1
+       },
+       {
+        "name": "Draw",
+        "price": 3.0
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "key": "betfair_ex_uk",
+    "title": "Betfair",
+    "last_update": "2026-08-22T12:02:07Z",
+    "markets": [
+     {
+      "key": "h2h",
+      "last_update": "2026-08-22T12:02:06Z",
+      "outcomes": [
+       {
+        "name": "Hull City",
+        "price": 3.45
+       },
+       {
+        "name": "Manchester United",
+        "price": 2.38
+       },
+       {
+        "name": "Draw",
+        "price": 3.4
+       }
+      ]
+     },
+     {
+      "key": "h2h_lay",
+      "last_update": "2026-08-22T12:02:06Z",
+      "outcomes": [
+       {
+        "name": "Hull City",
+        "price": 3.5
+       },
+       {
+        "name": "Manchester United",
+        "price": 2.4
+       },
+       {
+        "name": "Draw",
+        "price": 3.45
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "key": "coral",
+    "title": "Coral",
+    "last_update": "2026-08-22T12:02:07Z",
+    "markets": [
+     {
+      "key": "h2h",
+      "last_update": "2026-08-22T12:02:07Z",
+      "outcomes": [
+       {
+        "name": "Hull City",
+        "price": 3.1
+       },
+       {
+        "name": "Manchester United",
+        "price": 2.3
+       },
+       {
+        "name": "Draw",
+        "price": 3.1
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ }
+]

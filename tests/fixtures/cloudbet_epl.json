@@ -1,0 +1,273 @@
+{
+ "sequence": "12123",
+ "id": 35028952,
+ "home": {
+  "name": "Hull City",
+  "key": "c5501-hull-city",
+  "abbreviation": "HUL",
+  "nationality": "ENG",
+  "researchId": ""
+ },
+ "away": {
+  "name": "Manchester United",
+  "key": "c2e08-manchester-united",
+  "abbreviation": "MUN",
+  "nationality": "ENG",
+  "researchId": ""
+ },
+ "players": {},
+ "status": "TRADING_LIVE",
+ "markets": {
+  "soccer.asian_handicap": {
+   "submarkets": {
+    "period=ft": {
+     "sequence": "12123",
+     "selections": [
+      {
+       "outcome": "home",
+       "params": "handicap=-1",
+       "marketUrl": "soccer.asian_handicap/home?handicap=-1",
+       "price": 2.06,
+       "minStake": 0.1,
+       "maxStake": 9060.37734,
+       "probability": 0.468,
+       "status": "SELECTION_ENABLED",
+       "side": "BACK"
+      },
+      {
+       "outcome": "away",
+       "params": "handicap=-1",
+       "marketUrl": "soccer.asian_handicap/away?handicap=-1",
+       "price": 1.81,
+       "minStake": 0.1,
+       "maxStake": 11856.7897,
+       "probability": 0.532,
+       "status": "SELECTION_ENABLED",
+       "side": "BACK"
+      },
+      {
+       "outcome": "home",
+       "params": "handicap=-1.75",
+       "marketUrl": "soccer.asian_handicap/home?handicap=-1.75",
+       "price": 3.75,
+       "minStake": 0.1,
+       "maxStake": 3492.36328,
+       "probability": 0.25,
+       "status": "SELECTION_ENABLED",
+       "side": "BACK"
+      },
+      {
+       "outcome": "away",
+       "params": "handicap=-1.75",
+       "marketUrl": "soccer.asian_handicap/away?handicap=-1.75",
+       "price": 1.25,
+       "minStake": 0.1,
+       "maxStake": 38416,
+       "probability": 0.75,
+       "status": "SELECTION_ENABLED",
+       "side": "BACK"
+      },
+      {
+       "outcome": "home",
+       "params": "handicap=-1.5",
+       "marketUrl": "soccer.asian_handicap/home?handicap=-1.5",
+       "price": 2.8,
+       "minStake": 0.1,
+       "maxStake": 5335.55512,
+       "probability": 0.34,
+       "status": "SELECTION_ENABLED",
+       "side": "BACK"
+      },
+      {
+       "outcome": "away",
+       "params": "handicap=-1.5",
+       "marketUrl": "soccer.asian_handicap/away?handicap=-1.5",
+       "price": 1.44,
+       "minStake": 0.1,
+       "maxStake": 21827.27246,
+       "probability": 0.66,
+       "status": "SELECTION_ENABLED",
+       "side": "BACK"
+      },
+      {
+       "outcome": "home",
+       "params": "handicap=-1.25",
+       "marketUrl": "soccer.asian_handicap/home?handicap=-1.25",
+       "price": 2.45,
+       "minStake": 0.1,
+       "maxStake": 6623.44809,
+       "probability": 0.392,
+       "status": "SELECTION_ENABLED",
+       "side": "BACK"
+      },
+      {
+       "outcome": "away",
+       "params": "handicap=-1.25",
+       "marketUrl": "soccer.asian_handicap/away?handicap=-1.25",
+       "price": 1.58,
+       "minStake": 0.1,
+       "maxStake": 16558.62047,
+       "probability": 0.608,
+       "status": "SELECTION_ENABLED",
+       "side": "BACK"
+      },
+      {
+       "outcome": "home",
+       "params": "handicap=-0.75",
+       "marketUrl": "soccer.asian_handicap/home?handicap=-0.75",
+       "price": 1.73,
+       "minStake": 0.1,
+       "maxStake": 13156.16435,
+       "probability": 0.556,
+       "status": "SELECTION_ENABLED",
+       "side": "BACK"
+      },
+      {
+       "outcome": "away",
+       "params": "handicap=-0.75",
+       "marketUrl": "soccer.asian_handicap/away?handicap=-0.75",
+       "price": 2.17,
+       "minStake": 0.1,
+       "maxStake": 8208.54664,
+       "probability": 0.444,
+       "status": "SELECTION_ENABLED",
+       "side": "BACK"
+      },
+      {
+       "outcome": "home",
+       "params": "handicap=-0.5",
+       "marketUrl": "soccer.asian_handicap/home?handicap=-0.5",
+       "price": 1.54,
+       "minStake": 0.1,
+       "maxStake": 17785.18504,
+       "probability": 0.619,
+       "status": "SELECTION_ENABLED",
+       "side": "BACK"
+      },
+      {
+       "outcome": "away",
+       "params": "handicap=-0.5",
+       "marketUrl": "soccer.asian_handicap/away?handicap=-0.5",
+       "price": 2.5,
+       "minStake": 0.1,
+       "maxStake": 6402.66634,
+       "probability": 0.381,
+       "status": "SELECTION_ENABLED",
+       "side": "BACK"
+      },
+      {
+       "outcome": "home",
+       "params": "handicap=-0.25",
+       "marketUrl": "soccer.asian_handicap/home?handicap=-0.25",
+       "price": 1.35,
+       "minStake": 0.1,
+       "maxStake": 27440,
+       "probability": 0.693,
+       "status": "SELECTION_ENABLED",
+       "side": "BACK"
+      },
+      {
+       "outcome": "away",
+       "params": "handicap=-0.25",
+       "marketUrl": "soccer.asian_handicap/away?handicap=-0.25",
+       "price": 3.05,
+       "minStake": 0.1,
+       "maxStake": 4684.87775,
+       "probability": 0.307,
+       "status": "SELECTION_ENABLED",
+       "side": "BACK"
+      }
+     ]
+    }
+   }
+  },
+  "soccer.both_teams_to_score": {
+   "submarkets": {
+    "period=ft": {
+     "sequence": "12123",
+     "selections": [
+      {
+       "outcome": "yes",
+       "params": "",
+       "marketUrl": "soccer.both_teams_to_score/yes",
+       "price": 1.21,
+       "minStake": 0.1,
+       "maxStake": 36586.66634,
+       "probability": 0.77,
+       "status": "SELECTION_ENABLED",
+       "side": "BACK"
+      },
+      {
+       "outcome": "no",
+       "params": "",
+       "marketUrl": "soccer.both_teams_to_score/no",
+       "price": 4.05,
+       "minStake": 0.1,
+       "maxStake": 2519.08167,
+       "probability": 0.23,
+       "status": "SELECTION_ENABLED",
+       "side": "BACK"
+      }
+     ]
+    }
+   }
+  },
+  "soccer.match_odds": {
+   "submarkets": {
+    "period=ft": {
+     "sequence": "12123",
+     "selections": [
+      {
+       "outcome": "home",
+       "params": "",
+       "marketUrl": "soccer.match_odds/home",
+       "price": 1.55,
+       "minStake": 0.1,
+       "maxStake": 17461.81787,
+       "probability": 0.609,
+       "status": "SELECTION_ENABLED",
+       "side": "BACK"
+      },
+      {
+       "outcome": "draw",
+       "params": "",
+       "marketUrl": "soccer.match_odds/draw",
+       "price": 4,
+       "minStake": 0.1,
+       "maxStake": 3201.33317,
+       "probability": 0.236,
+       "status": "SELECTION_ENABLED",
+       "side": "BACK"
+      },
+      {
+       "outcome": "away",
+       "params": "",
+       "marketUrl": "soccer.match_odds/away",
+       "price": 6.1,
+       "minStake": 0.1,
+       "maxStake": 1883.13713,
+       "probability": 0.155,
+       "status": "SELECTION_ENABLED",
+       "side": "BACK"
+      }
+     ]
+    }
+   }
+  }
+ },
+ "name": "Hull City v Manchester United",
+ "key": "c5501-hull-city-v-c2e08-manchester-united",
+ "cutoffTime": "2026-08-22T11:30:00Z",
+ "metadata": {
+  "opinions": {
+   "period=1h": {
+    "outcomes": []
+   },
+   "period=2h": {
+    "outcomes": []
+   }
+  },
+  "opinion": []
+ },
+ "type": "EVENT_TYPE_EVENT"
+}

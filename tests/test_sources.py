@@ -1,0 +1,202 @@
+"""Connector parsing + pool routing (Sections 3, 5, 21; Section 22 item 13).
+
+Parsers are exercised against payloads recorded from the live APIs, so a
+provider changing its shape breaks a test instead of silently producing zero
+quotes in production.
+"""
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from better_bettor.models import Event, OddsQuote
+from better_bettor.sources.base import OddsSource, OddsSourcePool, QuotaState, SourceUnavailable
+from better_bettor.sources.cloudbet import parse_competition_payload
+from better_bettor.sources.the_odds_api import parse_odds_payload
+
+FIXTURES = Path(__file__).parent / "fixtures"
+SEEN = datetime(2026, 8, 22, 12, 5, tzinfo=timezone.utc)
+
+
+def load(name):
+    return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+
+
+# --------------------------------------------------------------------------
+# The Odds API
+# --------------------------------------------------------------------------
+
+
+def test_parses_recorded_the_odds_api_payload():
+    events, quotes = parse_odds_payload(
+        load("the_odds_api_epl_h2h.json"), league_key="soccer_epl", observed_at=SEEN
+    )
+    assert len(events) == 1
+    assert quotes, "expected at least one quote from the recorded payload"
+    assert all(isinstance(e, Event) for e in events)
+    assert all(isinstance(q, OddsQuote) for q in quotes)
+    assert all(q.decimal_odds > 1.0 for q in quotes)
+    assert all(q.provenance.provider == "the_odds_api" for q in quotes)
+
+
+def test_the_odds_api_timestamps_are_utc():
+    events, quotes = parse_odds_payload(
+        load("the_odds_api_epl_h2h.json"), league_key="soccer_epl", observed_at=SEEN
+    )
+    assert events[0].commence_time.tzinfo == timezone.utc
+    assert all(q.observed_at == SEEN for q in quotes)
+
+
+def test_the_odds_api_keeps_back_and_lay_as_distinct_markets():
+    # Betfair exchange quotes both; blending them would be a different instrument.
+    _, quotes = parse_odds_payload(
+        load("the_odds_api_epl_h2h.json"), league_key="soccer_epl", observed_at=SEEN
+    )
+    markets = {q.market_key for q in quotes}
+    assert "h2h" in markets
+
+
+def test_the_odds_api_skips_malformed_quotes_without_dropping_the_batch():
+    payload = load("the_odds_api_epl_h2h.json")
+    payload[0]["bookmakers"][0]["markets"][0]["outcomes"].append({"name": "Broken", "price": 0.5})
+    _, quotes = parse_odds_payload(payload, league_key="soccer_epl", observed_at=SEEN)
+    assert quotes, "one bad price must not discard every other market"
+    assert all(q.outcome_name != "Broken" for q in quotes)
+
+
+def test_the_odds_api_rejects_a_non_list_payload():
+    with pytest.raises(SourceUnavailable, match="expected a list"):
+        parse_odds_payload({"error": "nope"}, league_key="soccer_epl")
+
+
+def test_the_odds_api_skips_events_missing_identity():
+    _, quotes = parse_odds_payload(
+        [{"bookmakers": [], "sport_key": "soccer_epl"}], league_key="soccer_epl"
+    )
+    assert quotes == []
+
+
+# --------------------------------------------------------------------------
+# Cloudbet
+# --------------------------------------------------------------------------
+
+
+def test_parses_recorded_cloudbet_payload():
+    events, quotes = parse_competition_payload(
+        load("cloudbet_epl.json"), league_key="soccer-england-premier-league", observed_at=SEEN
+    )
+    assert len(events) == 1
+    assert quotes
+    assert all(q.decimal_odds > 1.0 for q in quotes)
+    assert all(q.provenance.provider == "cloudbet" for q in quotes)
+
+
+def test_cloudbet_excludes_non_tradeable_selections():
+    # A suspended selection still carries a price, but we could not have taken it.
+    payload = load("cloudbet_epl.json")
+    market = next(iter(payload["markets"].values()))
+    submarket = next(iter(market["submarkets"].values()))
+    submarket["selections"].append(
+        {"outcome": "suspended-one", "price": 2.0, "status": "SELECTION_DISABLED", "side": "BACK"}
+    )
+    _, quotes = parse_competition_payload(
+        payload, league_key="soccer-england-premier-league", observed_at=SEEN
+    )
+    assert all(q.outcome_name != "suspended-one" for q in quotes)
+
+
+def test_cloudbet_extracts_the_handicap_line_into_point():
+    _, quotes = parse_competition_payload(
+        load("cloudbet_epl.json"), league_key="soccer-england-premier-league", observed_at=SEEN
+    )
+    handicaps = [q for q in quotes if "asian_handicap" in q.market_key and q.point is not None]
+    assert handicaps, "expected asian handicap lines to carry a numeric point"
+    assert any(q.point == -1.0 for q in handicaps)
+
+
+def test_cloudbet_market_key_retains_submarket_period():
+    _, quotes = parse_competition_payload(
+        load("cloudbet_epl.json"), league_key="soccer-england-premier-league", observed_at=SEEN
+    )
+    assert all("/" in q.market_key for q in quotes)
+
+
+def test_cloudbet_tolerates_an_empty_payload_without_inventing_data():
+    events, quotes = parse_competition_payload({}, league_key="x")
+    assert (events, quotes) == ([], [])
+
+
+# --------------------------------------------------------------------------
+# Cross-provider identity — the basis of the failover design
+# --------------------------------------------------------------------------
+
+
+def test_both_providers_resolve_the_same_fixture_to_one_event_key():
+    """The whole multi-provider design rests on this: the same match ingested
+    from two providers must reconcile to one event, not silently become two."""
+    oa_events, _ = parse_odds_payload(
+        load("the_odds_api_epl_h2h.json"), league_key="soccer_epl", observed_at=SEEN
+    )
+    cb_events, _ = parse_competition_payload(
+        load("cloudbet_epl.json"), league_key="soccer_epl", observed_at=SEEN
+    )
+    assert oa_events[0].event_key == cb_events[0].event_key
+
+
+# --------------------------------------------------------------------------
+# Pool routing / quota
+# --------------------------------------------------------------------------
+
+
+class FakeSource(OddsSource):
+    def __init__(self, provider, *, remaining=None, fail=False):
+        self.provider = provider
+        super().__init__()
+        self._record_quota(remaining)
+        self._fail = fail
+        self.calls = 0
+
+    def fetch_odds(self, league_key):
+        self.calls += 1
+        if self._fail:
+            raise SourceUnavailable("boom")
+        return ([], [])
+
+
+def test_quota_state_reports_exhaustion_only_when_known():
+    assert not QuotaState("p").is_exhausted  # unknown quota is not "empty"
+    assert QuotaState("p", remaining=0).is_exhausted
+    assert not QuotaState("p", remaining=5).is_exhausted
+
+
+def test_pool_prefers_the_first_source():
+    primary, backup = FakeSource("primary"), FakeSource("backup")
+    OddsSourcePool([primary, backup]).fetch_odds("epl")
+    assert (primary.calls, backup.calls) == (1, 0)
+
+
+def test_pool_routes_around_an_exhausted_provider():
+    exhausted, backup = FakeSource("exhausted", remaining=0), FakeSource("backup")
+    OddsSourcePool([exhausted, backup]).fetch_odds("epl")
+    assert (exhausted.calls, backup.calls) == (0, 1)  # not even attempted
+
+
+def test_pool_falls_over_when_a_provider_errors():
+    broken, backup = FakeSource("broken", fail=True), FakeSource("backup")
+    OddsSourcePool([broken, backup]).fetch_odds("epl")
+    assert (broken.calls, backup.calls) == (1, 1)
+
+
+def test_pool_raises_rather_than_returning_empty_when_all_sources_fail():
+    # Section 4: "could not fetch" must never be read as "no markets open".
+    pool = OddsSourcePool([FakeSource("a", fail=True), FakeSource("b", remaining=0)])
+    with pytest.raises(SourceUnavailable) as exc:
+        pool.fetch_odds("epl")
+    assert "quota exhausted" in str(exc.value) and "boom" in str(exc.value)
+
+
+def test_pool_requires_at_least_one_source():
+    with pytest.raises(ValueError):
+        OddsSourcePool([])

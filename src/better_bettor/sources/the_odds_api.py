@@ -1,0 +1,198 @@
+"""The Odds API connector (Section 3 `OddsSource`).
+
+Role in the system: this provider aggregates ~19 UK bookmakers but exposes few
+markets per request, and its free tier is 500 requests/month (measured from
+`x-requests-remaining`, not assumed). That makes it the *cross-bookmaker
+consensus* source of Section 8 — the "is this book an outlier?" feature — polled
+infrequently, rather than the high-frequency in-play feed.
+
+Prices are requested in decimal format at source, satisfying Section 3's
+"standardize to decimal at ingestion" without a lossy conversion step.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+import httpx
+
+from better_bettor.models import Event, OddsQuote, Provenance, SourceKind, build_event_key
+from better_bettor.sources.base import OddsSource, SourceUnavailable
+
+BASE_URL = "https://api.the-odds-api.com/v4"
+PROVIDER = "the_odds_api"
+
+# Credits burn as (regions x markets) per call, so widening either multiplies
+# the cost rather than adding to it. Kept explicit and configurable.
+DEFAULT_REGIONS = "uk"
+DEFAULT_MARKETS = "h2h"
+
+
+class TheOddsApiSource(OddsSource):
+    provider = PROVIDER
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        regions: str = DEFAULT_REGIONS,
+        markets: str = DEFAULT_MARKETS,
+        client: httpx.Client | None = None,
+        timeout: float = 20.0,
+    ) -> None:
+        super().__init__()
+        if not api_key:
+            raise ValueError("the_odds_api requires an API key")
+        self._api_key = api_key
+        self._regions = regions
+        self._markets = markets
+        # Section 21: remote content is untrusted input — always bound the
+        # request so a hung provider cannot stall the ingestion loop.
+        self._client = client or httpx.Client(timeout=timeout)
+
+    def fetch_odds(self, league_key: str) -> tuple[list[Event], list[OddsQuote]]:
+        try:
+            response = self._client.get(
+                f"{BASE_URL}/sports/{league_key}/odds/",
+                params={
+                    "apiKey": self._api_key,
+                    "regions": self._regions,
+                    "markets": self._markets,
+                    "oddsFormat": "decimal",
+                },
+            )
+        except httpx.HTTPError as exc:
+            raise SourceUnavailable(f"request failed: {exc}") from exc
+
+        self._record_quota(
+            _int_or_none(response.headers.get("x-requests-remaining")),
+            _int_or_none(response.headers.get("x-requests-used")),
+        )
+
+        if response.status_code == 401:
+            raise SourceUnavailable("rejected API key (401)")
+        if response.status_code == 429:
+            # Explicitly an unavailable source, never "no markets open".
+            raise SourceUnavailable("rate limited / quota exhausted (429)")
+        if response.status_code >= 400:
+            raise SourceUnavailable(f"HTTP {response.status_code}: {response.text[:200]}")
+
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise SourceUnavailable(f"unparseable JSON: {exc}") from exc
+
+        return parse_odds_payload(payload, league_key=league_key)
+
+
+def parse_odds_payload(
+    payload: Any, *, league_key: str, observed_at: datetime | None = None
+) -> tuple[list[Event], list[OddsQuote]]:
+    """Pure parser, separated from transport so it is unit-testable against
+    recorded fixtures (Section 22: connector parsing tests are part of delivery).
+
+    Individual malformed quotes are skipped rather than aborting the whole
+    batch — one bad price should not discard a live snapshot of every other
+    market. The models reject them at construction (Section 21 sanity bounds).
+    """
+    if not isinstance(payload, list):
+        raise SourceUnavailable(f"expected a list of events, got {type(payload).__name__}")
+
+    seen = observed_at or datetime.now(timezone.utc)
+    provenance = Provenance(provider=PROVIDER, kind=SourceKind.ODDS, ingested_at=seen)
+
+    events: list[Event] = []
+    quotes: list[OddsQuote] = []
+
+    for raw_event in payload:
+        commence = _parse_ts(raw_event.get("commence_time"))
+        home, away = raw_event.get("home_team"), raw_event.get("away_team")
+        if commence is None or not home or not away:
+            continue  # cannot identify the fixture; skipping beats guessing
+
+        sport_key = raw_event.get("sport_key") or league_key
+        event_key = build_event_key(sport_key, home, away, commence)
+        events.append(
+            Event(
+                event_key=event_key,
+                sport_key=sport_key,
+                league_key=league_key,
+                home_team=home,
+                away_team=away,
+                commence_time=commence,
+                provider_event_id=raw_event.get("id"),
+                provenance=provenance,
+            )
+        )
+
+        for book in raw_event.get("bookmakers", []):
+            book_key = book.get("key")
+            if not book_key:
+                continue
+            for market in book.get("markets", []):
+                market_key = market.get("key")
+                if not market_key:
+                    continue
+                updated = _parse_ts(market.get("last_update"))
+                for outcome in market.get("outcomes", []):
+                    quote = _build_quote(
+                        event_key=event_key,
+                        market_key=market_key,
+                        book_key=book_key,
+                        outcome=outcome,
+                        observed_at=seen,
+                        source_updated_at=updated,
+                        provenance=provenance,
+                    )
+                    if quote is not None:
+                        quotes.append(quote)
+
+    return events, quotes
+
+
+def _build_quote(
+    *,
+    event_key: str,
+    market_key: str,
+    book_key: str,
+    outcome: dict[str, Any],
+    observed_at: datetime,
+    source_updated_at: datetime | None,
+    provenance: Provenance,
+) -> OddsQuote | None:
+    name, price = outcome.get("name"), outcome.get("price")
+    if not name or price is None:
+        return None
+    try:
+        return OddsQuote(
+            event_key=event_key,
+            market_key=market_key,
+            outcome_name=name,
+            decimal_odds=float(price),
+            bookmaker_key=book_key,
+            observed_at=observed_at,
+            source_updated_at=source_updated_at,
+            point=outcome.get("point"),
+            provenance=provenance,
+        )
+    except (ValueError, TypeError):
+        # Section 21: a malformed price is rejected, never coerced into
+        # something plausible that would quietly corrupt a feature.
+        return None
+
+
+def _parse_ts(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+def _int_or_none(value: Any) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
