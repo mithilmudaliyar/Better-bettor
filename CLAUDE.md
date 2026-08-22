@@ -4,14 +4,29 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-**Phase 0 complete; Phase 1 not started (blocked on credentials).**
+**Phase 0 complete. Phase 1 in progress — foundation landed, connectors next.**
 
-- Done: Section 22 Phase 0 access audit → `docs/access-audit.md` (living doc, re-run before each phase that adds a dependency). Private remote created at `github.com/mithilmudaliyar/Better-bettor`.
-- **Blocked on: two API keys from the user** — The Odds API (`the-odds-api.com`) and API-FOOTBALL. Nothing in Phase 1 can ingest a real market price without the first. See "BLOCKING Phase 1" in the audit.
-- Decisions locked: odds source = The Odds API; storage = TimescaleDB in Docker; repo private for now.
-- Toolchain verified present: Python 3.14.4 (`py` launcher; `python` is not on PATH), uv 0.11.7, Docker 29.6.1, `gh` authed as `mithilmudaliyar`.
+Done:
+- Section 22 Phase 0 access audit → `docs/access-audit.md` (living doc; re-run before each phase that adds a dependency).
+- Both credentials verified against live endpoints. **The Odds API free tier is 500 req/month** — measured, not assumed — which cannot support Section 3's per-second polling. Decision deferred to Phase 3; see the audit.
+- `models.py` — Section 3 normalized schema with Section 21 guards enforced at construction (decimal odds > 1.0, tz-aware UTC only, frozen/immutable, idempotency key).
+- `odds.py` — Section 3 decimal conversion + Section 8 de-vigging.
+- 42 unit tests passing.
 
-No code, dependency manifest, or tests exist yet, so there are no build/lint/test commands to document. **When Phase 1 lands, replace this paragraph with the real commands** — install, run ingestion/training/dashboard, run the full test suite, run a single test.
+Next, in order: sport/league registry (Section 5) → `sources/base.py` interfaces with quota tracking → `the_odds_api.py` connector → TimescaleDB schema + storage → Section 4 validation layer.
+
+Open decision for the user: the second "Odds API" provider (64-char key, parked in `.env` as `ODDSAPI_ALT_KEY`) needs its issuing domain confirmed before a connector can target it. Its quota may relieve the 500/month ceiling.
+
+## Commands
+
+```bash
+uv sync                        # install (creates .venv, pins Python >=3.13)
+uv run pytest                  # full test suite
+uv run pytest tests/test_odds.py::test_devig_of_a_fair_market_is_a_noop   # single test
+uv run ruff check .            # lint
+```
+
+Note: `python` is not on PATH on this machine — use `py` or `uv run python`.
 
 ## What this is
 

@@ -17,3 +17,5 @@ data/
 models/
 *.db
 *.sqlite3
+.venv/
+uv.lock
