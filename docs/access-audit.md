@@ -23,8 +23,35 @@ Not present: `psql` client (not needed — we can exec into the container), git 
 
 | Key | Result | Detail |
 |---|---|---|
-| The Odds API | ❌ **401 INVALID_KEY** | Two different 64-hex-char keys supplied, both rejected. This API issues 32-char keys. Ruled out: truncation, double-paste (both 32-char halves also 401), and a swap with the football key. **Conclusion: the keys are valid credentials for a *different* provider** — "odds API" is a crowded name space (`the-odds-api.com` vs `oddsapi.io` vs `odds-api.com` are unrelated companies). Pending: confirm which domain the key was issued by. |
+| The Odds API | ✅ **200 OK** | Resolved. The first two keys (64 hex chars) belonged to a *different* provider the user calls "Odds API"; the correct `the-odds-api.com` key is 32 hex chars. 80 sports available, 47 of them soccer. **Quota: 500 requests/month** (see below). |
+| "Odds API" (separate provider, 64-char keys) | ⏸️ parked | User has access and is happy to include it. Issuing domain still unconfirmed, so no connector can target it yet. Key stored in `.env` as `ODDSAPI_ALT_KEY`. **Worth chasing** — its quota may be far better than The Odds API's 500/month. |
 | API-FOOTBALL | ✅ **200 OK** | Account active, plan **Free**, valid to 2027-08-22, **100 requests/day**. |
+
+### ⚠️ The Odds API free tier: 500 requests/month — this collides with the spec's design
+
+Measured from the live response headers (`x-requests-remaining: 499` after one call), not assumed.
+
+**500/month is roughly 16 calls per day.** Section 3 asks the ingestion loop to poll "as close to every second as each API's rate limit allows," and Phase A (Section 11) needs enough resolved shadow predictions to clear its data-sufficiency bar. At 16 calls/day the free tier supports **roughly one snapshot every 90 minutes** — no in-play polling, no event-driven micro-market inference (Section 6), and Phase A accumulation measured in years rather than weeks.
+
+Credit cost scales as *regions × markets* per call, so adding markets or regions multiplies the burn rather than adding to it.
+
+**This does not block Phase 2**, which runs on free historical data. It blocks *live* Phase A/B at any useful rate. Three ways forward, for the user to decide when Phase 3 approaches:
+1. **Paid tier** on The Odds API (scales to 20k+/month) — the straightforward fix.
+2. **Identify the other "Odds API" provider** already available (see table above) — may carry a better allowance at no extra cost.
+3. **Run Phase A deliberately narrow** — one league, headline markets only, low poll rate — accepting slow accumulation to validate the pipeline before paying for volume.
+
+Recorded here rather than discovered later, because it directly shapes the Section 21 rate-limit budgeting design.
+
+### Verified Odds API payload shape (for schema design)
+
+```
+event      : id, sport_key, sport_title, commence_time (UTC ISO8601 "Z"), home_team, away_team, bookmakers[]
+bookmaker  : key, title, last_update, markets[]
+market     : key ("h2h", "h2h_lay", …), last_update, outcomes[]
+outcome    : name, price   ← decimal when oddsFormat=decimal (Section 3 requirement satisfied at source)
+```
+
+Notes for the normalized schema: `commence_time` and `last_update` are already UTC with a `Z` suffix, satisfying the Section 21 UTC rule without conversion. A sample EPL call returned 14 events × 19 UK bookmakers. **Betfair exchange appears as both back (`h2h`) and lay (`h2h_lay`)** — exchange prices are the sharpest available and worth modelling as distinct from sportsbook prices rather than flattening them together.
 
 ### API-FOOTBALL free-plan limits — verified, not assumed
 
