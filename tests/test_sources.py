@@ -135,14 +135,40 @@ def test_cloudbet_tolerates_an_empty_payload_without_inventing_data():
 
 def test_both_providers_resolve_the_same_fixture_to_one_event_key():
     """The whole multi-provider design rests on this: the same match ingested
-    from two providers must reconcile to one event, not silently become two."""
+    from two providers must reconcile to one event, not silently become two.
+
+    Each parser is given that provider's OWN league name, as production does —
+    an earlier version of this test passed the same key to both and so proved
+    nothing, while live ingest produced two separate events per match.
+    """
+    oa_events, _ = parse_odds_payload(
+        load("the_odds_api_epl_h2h.json"),
+        league_key="soccer_epl",
+        canonical_key="epl",
+        observed_at=SEEN,
+    )
+    cb_events, _ = parse_competition_payload(
+        load("cloudbet_epl.json"),
+        league_key="soccer-england-premier-league",
+        canonical_key="epl",
+        observed_at=SEEN,
+    )
+    assert oa_events[0].event_key == cb_events[0].event_key
+    assert oa_events[0].event_key.startswith("epl:")
+
+
+def test_provider_specific_league_names_alone_would_split_the_same_match():
+    """Guards the regression directly: without a canonical key, the two
+    providers' own names produce different event keys."""
     oa_events, _ = parse_odds_payload(
         load("the_odds_api_epl_h2h.json"), league_key="soccer_epl", observed_at=SEEN
     )
     cb_events, _ = parse_competition_payload(
-        load("cloudbet_epl.json"), league_key="soccer_epl", observed_at=SEEN
+        load("cloudbet_epl.json"),
+        league_key="soccer-england-premier-league",
+        observed_at=SEEN,
     )
-    assert oa_events[0].event_key == cb_events[0].event_key
+    assert oa_events[0].event_key != cb_events[0].event_key
 
 
 # --------------------------------------------------------------------------

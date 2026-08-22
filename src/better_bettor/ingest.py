@@ -1,0 +1,124 @@
+"""One-shot ingest: fetch -> validate -> store (Phase 1 end to end).
+
+Deliberately a single pass, not a loop. The always-on background service is
+Phase 6; running this by hand first means the pipeline is proven before
+anything runs unattended.
+
+    uv run python -m better_bettor.ingest epl
+    uv run python -m better_bettor.ingest epl --provider the_odds_api
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+from better_bettor.registry import load_registry
+from better_bettor.sources.base import OddsSource, OddsSourcePool, SourceUnavailable
+from better_bettor.sources.cloudbet import CloudbetSource
+from better_bettor.sources.the_odds_api import TheOddsApiSource
+from better_bettor.storage import db
+from better_bettor.validation import validate_events, validate_quotes
+
+PROVIDER_ENV = {
+    "cloudbet": "CLOUDBET_AFFILIATE_KEY",
+    "the_odds_api": "ODDS_API_KEY",
+}
+
+
+def build_source(provider: str) -> OddsSource:
+    key = os.environ.get(PROVIDER_ENV.get(provider, ""))
+    if not key:
+        raise SourceUnavailable(
+            f"{provider} has no API key ({PROVIDER_ENV.get(provider)} unset in .env)"
+        )
+    if provider == "cloudbet":
+        return CloudbetSource(key)
+    if provider == "the_odds_api":
+        return TheOddsApiSource(key)
+    raise SourceUnavailable(f"no connector implemented for provider {provider!r}")
+
+
+def ingest(league_key: str, providers: list[str] | None = None) -> int:
+    registry = load_registry()
+    league = registry.league(league_key)
+    chosen = providers or list(registry.odds_providers)
+
+    sources: list[OddsSource] = []
+    for provider in chosen:
+        if provider not in league.provider_keys:
+            print(f"  skip {provider}: no league key for {league_key} in the registry")
+            continue
+        try:
+            sources.append(build_source(provider))
+        except SourceUnavailable as exc:
+            print(f"  skip {provider}: {exc}")
+
+    if not sources:
+        print(f"No usable odds source for {league_key}.")
+        return 1
+
+    pool = OddsSourcePool(sources)
+    started = datetime.now(timezone.utc)
+
+    # The pool tries providers in priority order; each connector needs that
+    # provider's own name for the league, so resolution happens per source.
+    for source in pool.sources:
+        provider_league = league.provider_key(source.provider)
+        print(f"\n-> {source.provider} ({provider_league})")
+        try:
+            # provider_league addresses the API; league.key is what event_key is
+            # built from, so both providers reconcile to one event.
+            events, quotes = source.fetch_odds(provider_league, canonical_key=league.key)
+        except SourceUnavailable as exc:
+            print(f"   unavailable: {exc}")
+            with db.connect() as conn:
+                db.record_run(
+                    conn, provider=source.provider, outcome="failed",
+                    league_key=league_key, detail=str(exc), started_at=started,
+                )
+                conn.commit()
+            continue
+
+        ev = validate_events(events)
+        qt = validate_quotes(quotes, max_staleness=None)
+        print(f"   parsed {len(events)} events / {len(quotes)} quotes")
+        if ev.has_issues or qt.has_issues:
+            print(f"   held back {len(ev.issues) + len(qt.issues)} record(s) for review")
+
+        with db.connect() as conn:
+            db.upsert_events(conn, ev.accepted)
+            written = db.insert_quotes(conn, qt.accepted)
+            db.log_validation_issues(conn, ev.issues + qt.issues, league_key=league_key)
+            db.record_run(
+                conn, provider=source.provider, outcome="success", league_key=league_key,
+                quotes_written=written, quota_remaining=source.quota.remaining,
+                started_at=started,
+            )
+            conn.commit()
+
+        quota = source.quota.remaining
+        print(f"   stored {written} new quote(s)"
+              + (f" | quota remaining: {quota}" if quota is not None else ""))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+    parser = argparse.ArgumentParser(description="One-shot odds ingest.")
+    parser.add_argument("league", help="registry league key, e.g. 'epl'")
+    parser.add_argument(
+        "--provider", action="append", dest="providers",
+        help="limit to this provider (repeatable); default is registry priority order",
+    )
+    args = parser.parse_args(argv)
+    return ingest(args.league, args.providers)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

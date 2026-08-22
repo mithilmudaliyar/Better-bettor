@@ -80,8 +80,15 @@ class OddsSource(Source):
     kind = SourceKind.ODDS
 
     @abstractmethod
-    def fetch_odds(self, league_key: str) -> tuple[list[Event], list[OddsQuote]]:
+    def fetch_odds(
+        self, league_key: str, *, canonical_key: str | None = None
+    ) -> tuple[list[Event], list[OddsQuote]]:
         """Return normalized events and their current quotes.
+
+        `league_key` is THIS provider's name for the competition; `canonical_key`
+        is the registry's. Implementations must build event_key from the
+        canonical one — keying on the provider's own name splits a single match
+        into one event per provider and silently defeats reconciliation.
 
         Raises SourceUnavailable rather than returning empty lists when the
         provider could not be queried — an empty result means "this league has

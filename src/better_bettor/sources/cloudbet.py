@@ -58,7 +58,9 @@ class CloudbetSource(OddsSource):
         self._markets = markets
         self._client = client or httpx.Client(timeout=timeout)
 
-    def fetch_odds(self, league_key: str) -> tuple[list[Event], list[OddsQuote]]:
+    def fetch_odds(
+        self, league_key: str, *, canonical_key: str | None = None
+    ) -> tuple[list[Event], list[OddsQuote]]:
         try:
             response = self._client.get(
                 f"{BASE_URL}/competitions/{league_key}",
@@ -81,7 +83,10 @@ class CloudbetSource(OddsSource):
             raise SourceUnavailable(f"unparseable JSON: {exc}") from exc
 
         return parse_competition_payload(
-            payload, league_key=league_key, allowed_markets=self._markets
+            payload,
+            league_key=league_key,
+            canonical_key=canonical_key,
+            allowed_markets=self._markets,
         )
 
 
@@ -89,6 +94,7 @@ def parse_competition_payload(
     payload: Any,
     *,
     league_key: str,
+    canonical_key: str | None = None,
     observed_at: datetime | None = None,
     allowed_markets: tuple[str, ...] | None = None,
 ) -> tuple[list[Event], list[OddsQuote]]:
@@ -97,7 +103,11 @@ def parse_competition_payload(
     Cloudbet nests as: competition -> events -> markets{key} -> submarkets{params}
     -> selections[]. The submarket params carry the period (e.g. "period=ft"), and
     each selection's own `params` carries the handicap/total (e.g. "handicap=-1").
+
+    `canonical_key` is the registry's league name; event_key is built from it so
+    the same fixture reconciles with other providers (see the_odds_api).
     """
+    canonical = canonical_key or league_key
     seen = observed_at or datetime.now(timezone.utc)
     provenance = Provenance(provider=PROVIDER, kind=SourceKind.ODDS, ingested_at=seen)
 
@@ -111,12 +121,12 @@ def parse_competition_payload(
         if commence is None or not home or not away:
             continue
 
-        event_key = build_event_key(league_key, home, away, commence)
+        event_key = build_event_key(canonical, home, away, commence)
         events.append(
             Event(
                 event_key=event_key,
                 sport_key=league_key,
-                league_key=league_key,
+                league_key=canonical,
                 home_team=home,
                 away_team=away,
                 commence_time=commence,

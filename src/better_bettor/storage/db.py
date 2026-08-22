@@ -1,0 +1,246 @@
+"""Storage writer (Sections 3, 4, 21).
+
+Deliberate choices, because each of them is a place this could quietly go wrong:
+
+  - Quotes are inserted with ON CONFLICT DO NOTHING against the idempotency
+    key. A retried request or an overlapping scheduler run is therefore safe,
+    and the returned count reflects rows *actually written* rather than rows
+    attempted (Section 21 idempotency).
+  - Events are upserted, quotes never are. An event's kickoff time legitimately
+    changes; an observed price does not.
+  - Validation issues are written even when nothing was accepted. A run that
+    rejected everything must leave evidence, not an empty table that looks
+    like a quiet success (Section 4).
+  - Every run records success/failed/skipped explicitly, so the Section 21
+    "last successful tick" health indicator cannot be faked by a failing loop.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Iterable
+
+import psycopg
+
+from better_bettor.models import Event, OddsQuote
+from better_bettor.validation import ValidationIssue
+
+
+def connection_string() -> str:
+    url = os.environ.get("DATABASE_URL")
+    if not url:
+        raise RuntimeError(
+            "DATABASE_URL is not set. Secrets live in .env (Section 21); "
+            "load it before connecting rather than hardcoding a fallback."
+        )
+    return url
+
+
+# A connection that cannot be established quickly against a local container is
+# broken, not slow. Without this the driver waits on the OS TCP timeout, which
+# on Windows means ~130s per attempt when the host resolves to IPv6 first while
+# Docker binds only IPv4 — a stall that reads as a hung pipeline rather than a
+# misconfiguration. Prefer 127.0.0.1 over "localhost" in DATABASE_URL for the
+# same reason.
+DEFAULT_CONNECT_TIMEOUT = 10
+
+
+@contextmanager
+def connect(dsn: str | None = None, *, connect_timeout: int = DEFAULT_CONNECT_TIMEOUT):
+    with psycopg.connect(dsn or connection_string(), connect_timeout=connect_timeout) as conn:
+        yield conn
+
+
+@dataclass(frozen=True)
+class WriteCounts:
+    events: int = 0
+    quotes: int = 0
+    issues: int = 0
+
+
+def upsert_events(conn: psycopg.Connection, events: Iterable[Event]) -> int:
+    rows = list(events)
+    if not rows:
+        return 0
+    with conn.cursor() as cur:
+        cur.executemany(
+            """
+            INSERT INTO events (event_key, sport_key, league_key, home_team,
+                                away_team, commence_time)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT (event_key) DO UPDATE
+                SET commence_time = EXCLUDED.commence_time,
+                    updated_at    = now()
+            """,
+            [
+                (e.event_key, e.sport_key, e.league_key, e.home_team, e.away_team,
+                 e.commence_time)
+                for e in rows
+            ],
+        )
+        # Provider ids are recorded separately so one event can carry an id from
+        # every provider that supplied it — the basis of cross-provider identity.
+        provider_rows = [
+            (e.event_key, e.provenance.provider, e.provider_event_id)
+            for e in rows
+            if e.provider_event_id
+        ]
+        if provider_rows:
+            cur.executemany(
+                """
+                INSERT INTO event_provider_ids (event_key, provider, provider_event_id)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (event_key, provider) DO UPDATE
+                    SET provider_event_id = EXCLUDED.provider_event_id
+                """,
+                provider_rows,
+            )
+    return len(rows)
+
+
+# One Cloudbet competition fetch yields ~3,200 quotes across ~9 matches, and
+# that is a single league at one instant. executemany() costs a network round
+# trip per row, which measured at >120s for one such batch against a local
+# container — unusable for a loop that is meant to poll continuously.
+# Multi-row VALUES turns that into one round trip per chunk.
+_INSERT_CHUNK = 500
+
+_QUOTE_COLUMNS = (
+    "observed_at, event_key, market_key, outcome_name, bookmaker_key, provider, "
+    "decimal_odds, point, source_updated_at, is_scraped, confirmation, idempotency_key"
+)
+_QUOTE_PLACEHOLDER = "(" + ", ".join(["%s"] * 12) + ")"
+
+
+def insert_quotes(conn: psycopg.Connection, quotes: Iterable[OddsQuote]) -> int:
+    """Append quotes idempotently. Returns rows genuinely written.
+
+    A duplicate is silently skipped by design, but the count tells the caller it
+    was skipped — so a loop that is re-reading the same snapshot shows up as
+    zero writes rather than as apparent progress.
+    """
+    rows = list(quotes)
+    if not rows:
+        return 0
+
+    written = 0
+    with conn.cursor() as cur:
+        for start in range(0, len(rows), _INSERT_CHUNK):
+            chunk = rows[start : start + _INSERT_CHUNK]
+            # Only placeholders are interpolated into the SQL text; every value
+            # is still bound as a parameter.
+            values_sql = ", ".join([_QUOTE_PLACEHOLDER] * len(chunk))
+            params: list[Any] = []
+            for q in chunk:
+                params.extend(
+                    (
+                        q.observed_at, q.event_key, q.market_key, q.outcome_name,
+                        q.bookmaker_key, q.provenance.provider, q.decimal_odds, q.point,
+                        q.source_updated_at, q.provenance.is_scraped,
+                        str(q.provenance.confirmation), q.idempotency_key,
+                    )
+                )
+            cur.execute(
+                f"INSERT INTO odds_quotes ({_QUOTE_COLUMNS}) VALUES {values_sql} "
+                "ON CONFLICT (idempotency_key, observed_at) DO NOTHING",
+                params,
+            )
+            written += max(cur.rowcount, 0)
+    return written
+
+
+def log_validation_issues(
+    conn: psycopg.Connection, issues: Iterable[ValidationIssue], *, league_key: str | None = None
+) -> int:
+    rows = list(issues)
+    if not rows:
+        return 0
+    with conn.cursor() as cur:
+        cur.executemany(
+            """
+            INSERT INTO data_validation_log (provider, league_key, event_key, reason,
+                                             observed, detail)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            """,
+            [
+                (
+                    i.provider, league_key, i.event_key, str(i.reason),
+                    json.dumps(i.observed) if i.observed is not None else None,
+                    i.detail,
+                )
+                for i in rows
+            ],
+        )
+    return len(rows)
+
+
+def store_raw_payload(
+    conn: psycopg.Connection,
+    *,
+    provider: str,
+    endpoint: str,
+    payload: Any,
+    league_key: str | None = None,
+    http_status: int | None = None,
+) -> None:
+    """Section 3: keep the raw response so a parser bug is recoverable and
+    point-in-time state stays reconstructable."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO raw_payloads (provider, endpoint, league_key, http_status, payload)
+            VALUES (%s, %s, %s, %s, %s)
+            """,
+            (provider, endpoint, league_key, http_status, json.dumps(payload)),
+        )
+
+
+def record_run(
+    conn: psycopg.Connection,
+    *,
+    provider: str,
+    outcome: str,
+    trigger_reason: str = "scheduled",
+    league_key: str | None = None,
+    quotes_written: int = 0,
+    quota_remaining: int | None = None,
+    detail: str | None = None,
+    started_at: datetime | None = None,
+) -> None:
+    """Section 21 health indicator. `outcome` is constrained by the schema to
+    success/failed/skipped, so a failed run cannot masquerade as a quiet one."""
+    if outcome not in ("success", "failed", "skipped"):
+        raise ValueError(f"outcome must be success/failed/skipped, got {outcome!r}")
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO ingestion_runs (started_at, finished_at, provider, league_key,
+                                        trigger_reason, outcome, quotes_written,
+                                        quota_remaining, detail)
+            VALUES (%s, now(), %s, %s, %s, %s, %s, %s, %s)
+            """,
+            (
+                started_at or datetime.now(timezone.utc), provider, league_key,
+                trigger_reason, outcome, quotes_written, quota_remaining, detail,
+            ),
+        )
+
+
+def last_successful_tick(conn: psycopg.Connection, provider: str | None = None) -> datetime | None:
+    """Powers the Section 21 dashboard health indicator: "maximal unattended
+    learning only works if I can tell when it is actually not running"."""
+    with conn.cursor() as cur:
+        if provider:
+            cur.execute(
+                "SELECT max(finished_at) FROM ingestion_runs "
+                "WHERE outcome='success' AND provider=%s",
+                (provider,),
+            )
+        else:
+            cur.execute("SELECT max(finished_at) FROM ingestion_runs WHERE outcome='success'")
+        row = cur.fetchone()
+    return row[0] if row else None

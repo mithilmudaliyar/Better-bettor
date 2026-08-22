@@ -51,7 +51,9 @@ class TheOddsApiSource(OddsSource):
         # request so a hung provider cannot stall the ingestion loop.
         self._client = client or httpx.Client(timeout=timeout)
 
-    def fetch_odds(self, league_key: str) -> tuple[list[Event], list[OddsQuote]]:
+    def fetch_odds(
+        self, league_key: str, *, canonical_key: str | None = None
+    ) -> tuple[list[Event], list[OddsQuote]]:
         try:
             response = self._client.get(
                 f"{BASE_URL}/sports/{league_key}/odds/",
@@ -83,19 +85,32 @@ class TheOddsApiSource(OddsSource):
         except ValueError as exc:
             raise SourceUnavailable(f"unparseable JSON: {exc}") from exc
 
-        return parse_odds_payload(payload, league_key=league_key)
+        return parse_odds_payload(
+            payload, league_key=league_key, canonical_key=canonical_key
+        )
 
 
 def parse_odds_payload(
-    payload: Any, *, league_key: str, observed_at: datetime | None = None
+    payload: Any,
+    *,
+    league_key: str,
+    canonical_key: str | None = None,
+    observed_at: datetime | None = None,
 ) -> tuple[list[Event], list[OddsQuote]]:
     """Pure parser, separated from transport so it is unit-testable against
     recorded fixtures (Section 22: connector parsing tests are part of delivery).
+
+    `league_key` is this provider's name for the competition; `canonical_key` is
+    the registry's. event_key is built from the canonical one, because providers
+    name the same league differently ("soccer_epl" vs
+    "soccer-england-premier-league") and keying on the provider's name silently
+    splits one match into two events — defeating cross-provider reconciliation.
 
     Individual malformed quotes are skipped rather than aborting the whole
     batch — one bad price should not discard a live snapshot of every other
     market. The models reject them at construction (Section 21 sanity bounds).
     """
+    canonical = canonical_key or league_key
     if not isinstance(payload, list):
         raise SourceUnavailable(f"expected a list of events, got {type(payload).__name__}")
 
@@ -111,13 +126,12 @@ def parse_odds_payload(
         if commence is None or not home or not away:
             continue  # cannot identify the fixture; skipping beats guessing
 
-        sport_key = raw_event.get("sport_key") or league_key
-        event_key = build_event_key(sport_key, home, away, commence)
+        event_key = build_event_key(canonical, home, away, commence)
         events.append(
             Event(
                 event_key=event_key,
-                sport_key=sport_key,
-                league_key=league_key,
+                sport_key=raw_event.get("sport_key") or league_key,
+                league_key=canonical,
                 home_team=home,
                 away_team=away,
                 commence_time=commence,

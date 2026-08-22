@@ -18,3 +18,5 @@ models/
 *.db
 *.sqlite3
 .venv/
+ingest.out
+bench.log
