@@ -99,6 +99,18 @@ FORM_WINDOW = 5
 # insufficient data is reported as insufficient, never proxied).
 INSUFFICIENT = None
 
+# Tried and rejected, recorded so it is not re-derived: opponent-adjusted form.
+# Each team carried a five-match window of (result - Elo expectation), so three
+# wins over the bottom three and three over the top three stop being the same
+# number. On EPL h2h it scored 0.9746 added alongside `form_points_*`, and
+# 0.9745 replacing them, against a 0.9739 baseline and a 0.9556 market. Worse
+# both ways. The reason is visible in the construction: Elo already encodes
+# opponent strength, and elo_diff already carries it into the model, so the new
+# column is that same signal re-expressed over five matches plus the noise of
+# five matches. It buys variance and no information. A version worth trying
+# later would adjust over a much longer window, or against a strength estimate
+# the model does not already have.
+#
 # Tried and rejected, recorded so it is not re-derived: rolling shot, shot-on-
 # target and corner form from match_results.stats. As ten separate columns it
 # scored 0.9946 on EPL h2h against a 0.9837 baseline; collapsed to four
