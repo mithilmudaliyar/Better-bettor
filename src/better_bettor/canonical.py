@@ -1,0 +1,144 @@
+"""Live quotes translated into the vocabulary the model was trained on (Section 6).
+
+The feature store speaks the historical archive's language: market ``h2h`` with
+outcomes ``Home``/``Draw``/``Away``, market ``totals`` at the 2.5 line with
+``Over``/``Under``. Live providers speak their own: Cloudbet says
+``soccer.match_odds/period=ft`` and ``home``; The Odds API says ``h2h`` and
+spells the outcome with the club's actual name.
+
+Translating that is the whole job of this module, and it is deliberately a
+separate step rather than something the connectors do. A connector's duty is to
+record faithfully what a provider said (Section 3); collapsing "home" and
+"Manchester City" into one token at ingestion time would destroy the evidence
+that they came from different vocabularies, and a mapping bug would then be
+undetectable after the fact.
+
+Two rules, both from Section 2's "no silent assumptions":
+
+  - **An unrecognised market or outcome returns None.** It is not guessed at,
+    and it is not quietly dropped into a nearby bucket. The caller counts the
+    Nones and reports them.
+  - **Only mappings observed in a real payload are listed.** Cloudbet's totals
+    market almost certainly exists under some key; until one has actually been
+    seen it is absent here, so a wrong guess cannot silently mis-price a market.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from datetime import datetime
+
+from better_bettor.features import MARKETS, MATCH_ODDS, TOTALS
+
+# Provider market key -> our market key. Cloudbet's period suffix is part of the
+# identity, not noise: ``period=ft`` and a first-half market are different
+# markets that would otherwise collide.
+MARKET_ALIASES = {
+    "h2h": MATCH_ODDS,
+    "soccer.match_odds/period=ft": MATCH_ODDS,
+    "totals": TOTALS,
+}
+
+# Provider outcome word -> our outcome name, for the markets whose outcomes are
+# positional rather than named after a competitor.
+_OUTCOME_WORDS = {
+    "home": "Home",
+    "draw": "Draw",
+    "tie": "Draw",
+    "away": "Away",
+    "over": "Over",
+    "under": "Under",
+}
+
+
+def _slug(name: str) -> str:
+    return "".join(ch for ch in name.lower() if ch.isalnum())
+
+
+def canonical_selection(
+    *,
+    market_key: str,
+    outcome_name: str,
+    home_team: str,
+    away_team: str,
+    point: float | None = None,
+) -> tuple[str, str] | None:
+    """``(market, outcome)`` in our vocabulary, or None if unrecognised.
+
+    ``home_team``/``away_team`` are needed because The Odds API names the 1X2
+    outcomes after the clubs, so "Everton" is the home outcome in one fixture
+    and the away outcome in the next. They must already be the league's
+    canonical spellings â€” the connectors apply the registry's alias map before
+    an event is built, so by the time a quote is stored they are.
+    """
+    market = MARKET_ALIASES.get(market_key)
+    if market is None:
+        return None
+    definition = MARKETS[market]
+
+    # A market with a line is only the market we modelled at that line. A 3.5
+    # goals quote is not a cheap 2.5 quote, and treating it as one would price
+    # a bet against the wrong question entirely.
+    if definition.point is not None and point != definition.point:
+        return None
+
+    word = _OUTCOME_WORDS.get(outcome_name.strip().lower())
+    if word is None and market == MATCH_ODDS:
+        slug = _slug(outcome_name)
+        if slug == _slug(home_team):
+            word = "Home"
+        elif slug == _slug(away_team):
+            word = "Away"
+
+    return (market, word) if word in definition.outcomes else None
+
+
+def board_from_rows(
+    rows: Iterable[tuple[str, str, str, float | None, float, datetime]],
+    *,
+    home_team: str,
+    away_team: str,
+    market: str = MATCH_ODDS,
+) -> tuple[dict[str, dict[str, dict[str, float | None]]], int]:
+    """Latest live price per book and outcome, shaped for the feature store.
+
+    Rows are ``(bookmaker_key, market_key, outcome_name, point, decimal_odds,
+    observed_at)`` in any order. Returns the board plus a count of rows that
+    could not be translated, so an unmapped market shows up as a number rather
+    than as a board that is quietly missing a book.
+
+    The price lands under ``"open"``. That is a deliberate, and imperfect,
+    choice: the model was trained on opening prices, so this is the slot whose
+    coefficient it learned. A price seen three days before kickoff is not an
+    opening price, and the mismatch is real â€” it is recorded here rather than
+    hidden, and it is one of the things Phase A observation exists to measure.
+    """
+    board: dict[str, dict[str, dict[str, float | None]]] = {}
+    seen_at: dict[tuple[str, str], datetime] = {}
+    unmapped = 0
+
+    for book, market_key, outcome_name, point, price, observed_at in rows:
+        selection = canonical_selection(
+            market_key=market_key,
+            outcome_name=outcome_name,
+            home_team=home_team,
+            away_team=away_team,
+            point=point,
+        )
+        if selection is None:
+            # Genuinely untranslatable. A row that maps cleanly to a *different*
+            # market is not counted here — it is simply not this board's row,
+            # and inflating the failure count with it would make a genuinely
+            # unmapped market impossible to spot.
+            unmapped += 1
+            continue
+        if selection[0] != market:
+            continue
+        _, outcome = selection
+        previous = seen_at.get((book, outcome))
+        if previous is not None and previous >= observed_at:
+            continue
+        seen_at[(book, outcome)] = observed_at
+        board.setdefault(book, {})[outcome] = {"open": float(price), "close": None}
+
+    return board, unmapped
