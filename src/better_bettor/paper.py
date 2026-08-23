@@ -293,3 +293,46 @@ def phase_a_progress(
     elapsed = (now - started_at) / timedelta(days=criteria.min_days)
     data = resolved / criteria.min_resolved if criteria.min_resolved else 1.0
     return max(0.0, min(1.0, min(elapsed, data)))
+
+
+def calibration_error(
+    observations: list[tuple[float, Result]], *, bins: int = 10
+) -> float | None:
+    """Expected calibration error over settled predictions.
+
+    The gap between what was promised and what happened, per confidence bucket,
+    weighted by how many predictions landed in each. 0.03 means that when this
+    model says 60%, the thing happens roughly 57-63% of the time.
+
+    Voids are dropped, not counted as losses. A void is the absence of an
+    outcome, and scoring it as a failed prediction would penalise a model for a
+    postponement — enough of them and a well-calibrated market would be held in
+    Phase A by weather.
+
+    None when there is nothing to measure. Section 4's rule applies to metrics
+    as much as to data: a calibration error that could not be computed must not
+    come back as 0.0, which is the value of perfect calibration.
+    """
+    resolved = [
+        (probability, outcome is Result.WON)
+        for probability, outcome in observations
+        if outcome is not Result.VOID
+    ]
+    if not resolved:
+        return None
+
+    error = 0.0
+    width = 1.0 / bins
+    for index in range(bins):
+        low, high = index * width, (index + 1) * width
+        bucket = [
+            (probability, won)
+            for probability, won in resolved
+            if (probability > low or index == 0) and probability <= high
+        ]
+        if not bucket:
+            continue
+        predicted = sum(probability for probability, _ in bucket) / len(bucket)
+        observed = sum(1 for _, won in bucket if won) / len(bucket)
+        error += (len(bucket) / len(resolved)) * abs(predicted - observed)
+    return error

@@ -613,3 +613,30 @@ def current_phase(
             (league_key, market_key),
         )
         return cur.fetchone()
+
+
+def settled_predictions(
+    conn: psycopg.Connection, league_key: str, market_key: str
+) -> list[dict[str, Any]]:
+    """Every prediction that has a settlement, oldest first.
+
+    Zero-stake Phase A rows come back alongside staked Phase B ones. That is
+    the point of storing them in one table: calibration is measured over every
+    prediction the model made, while ROI is measured only over the ones that
+    carried a stake, and both read from the same log.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT p.predicted_at, p.outcome_name, p.predicted_probability,
+                   p.odds_at_prediction, p.stake, p.phase, p.model_version,
+                   s.result, s.returned, s.closing_odds
+            FROM predictions p
+            JOIN settlements s ON s.prediction_id = p.id
+            WHERE p.league_key = %s AND p.market_key = %s
+            ORDER BY p.predicted_at
+            """,
+            (league_key, market_key),
+        )
+        columns = [d.name for d in cur.description]
+        return [dict(zip(columns, row, strict=True)) for row in cur.fetchall()]
