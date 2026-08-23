@@ -95,6 +95,22 @@ def canonical_selection(
     return (market, word) if word in definition.outcomes else None
 
 
+def _is_modelled(market_key: str, point: float | None) -> bool:
+    """Whether a quote belongs to a market this pipeline actually models.
+
+    The LINE is part of that question, not a detail of it. Over/Under 3.5 is a
+    different market from Over/Under 2.5 in exactly the way an Asian handicap
+    is, so a 3.5 quote we cannot use is not a translation failure — it is a
+    market we do not model, and one board carried 46 of them reported as
+    failures. Same shape as the ~400-per-event bug, one level down.
+    """
+    market = MARKET_ALIASES.get(market_key)
+    if market is None:
+        return False
+    modelled_point = MARKETS[market].point
+    return modelled_point is None or point == modelled_point
+
+
 def board_from_rows(
     rows: Iterable[tuple[str, str, str, float | None, float, datetime]],
     *,
@@ -133,7 +149,7 @@ def board_from_rows(
             # is an Asian handicap or a goalscorer line, and Cloudbet ships
             # hundreds per fixture. Counting those made every event report ~400
             # translation failures and buried the one that would matter.
-            if market_key in MARKET_ALIASES:
+            if _is_modelled(market_key, point):
                 unmapped += 1
             continue
         if selection[0] != market:

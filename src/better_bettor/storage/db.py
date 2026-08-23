@@ -461,6 +461,22 @@ def insert_prediction(
     must not log the same prediction twice, and the caller needs to know it was
     a repeat so a scheduler loop cannot report progress it did not make
     (Section 22 idempotency).
+
+    **The uniqueness test is `WHERE NOT EXISTS`, not `ON CONFLICT`, and it has
+    to be.** `predictions` is a hypertable partitioned on `predicted_at`, and
+    TimescaleDB requires the partitioning column in every unique index — so the
+    only unique constraint the table can carry is `(idempotency_key,
+    predicted_at)`, which with a `now()` timestamp can never collide. The key
+    was written, indexed, and completely inert: three runs of an unchanged board
+    logged 15 rows for 9 distinct keys. Left alone that inflates the Phase A
+    exit count, which is 200 resolved predictions, so the clock would be
+    satisfied by how often the loop ran rather than by how much was observed —
+    and in Phase B it would debit the bankroll for the same bet on every tick.
+
+    `idempotency_key` is the leading column of that index, so the lookup uses
+    it. ponytail: the check and the insert are one statement but not one lock —
+    two concurrent writers could still both pass it. This is a single scheduled
+    loop; if it ever runs concurrently, take an advisory lock on the key.
     """
     with conn.cursor() as cur:
         cur.execute(
@@ -469,14 +485,17 @@ def insert_prediction(
                                      outcome_name, model_version, phase,
                                      predicted_probability, odds_at_prediction,
                                      bookmaker_key, stake, idempotency_key)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (idempotency_key, predicted_at) DO NOTHING
+            SELECT %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+            WHERE NOT EXISTS (
+                SELECT 1 FROM predictions WHERE idempotency_key = %s
+            )
             RETURNING id
             """,
             (
                 predicted_at or datetime.now(UTC), event_key, league_key, market_key,
                 outcome_name, model_version, phase, probability, odds_at_prediction,
                 bookmaker_key, stake, idempotency_key,
+                idempotency_key,
             ),
         )
         row = cur.fetchone()

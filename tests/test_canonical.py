@@ -123,6 +123,32 @@ def test_an_unresolvable_outcome_in_a_market_we_model_is_a_real_failure():
     assert unmapped == 1
 
 
+def test_a_totals_line_we_do_not_model_is_not_a_translation_failure():
+    # Over/Under 3.5 is a different market from Over/Under 2.5, in exactly the
+    # way an Asian handicap is. odds-api.io ships lines from 0.5 to 7.5 in
+    # quarter steps, and counting them reported 46 failures on one live board.
+    rows = [
+        ("betfair_ex_uk", "Totals", "over", 0.5, 1.08, T0),
+        ("betfair_ex_uk", "Totals", "under", 3.5, 1.35, T0),
+        ("betfair_ex_uk", "Totals", "over", 4.25, 6.40, T0),
+    ]
+    board, unmapped = board_from_rows(
+        rows, home_team=HOME, away_team=AWAY, market="totals"
+    )
+    assert board == {}
+    assert unmapped == 0
+
+
+def test_an_unresolvable_outcome_at_the_line_we_model_is_still_a_failure():
+    # The line matches, so this row IS ours and its outcome genuinely failed to
+    # translate. Widening the "not our market" test must not swallow this.
+    rows = [("betfair_ex_uk", "Totals", "sideways", 2.5, 1.95, T0)]
+    _board, unmapped = board_from_rows(
+        rows, home_team=HOME, away_team=AWAY, market="totals"
+    )
+    assert unmapped == 1
+
+
 def test_the_live_price_lands_where_the_model_learned_a_coefficient():
     """It goes in the 'open' slot, and 'close' stays absent rather than being
     filled with the same number — a live price is not a closing price."""

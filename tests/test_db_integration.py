@@ -311,6 +311,45 @@ def test_a_prediction_logs_once_and_a_replay_reports_that_it_was_a_replay(conn, 
     )
 
 
+def test_a_replay_at_a_later_clock_is_still_a_replay(conn, run_id):
+    """The test above pins `predicted_at`, and production never does.
+
+    `predictions` is a hypertable partitioned on `predicted_at`, so Timescale
+    forces that column into every unique index - which means the unique
+    constraint could never fire against a `now()` default. The key was indexed
+    and inert, and three loop runs over an unchanged board wrote 15 rows for 9
+    distinct keys. That silently inflates the 200-resolved-prediction bar Phase
+    A exits on, turning polling frequency into apparent evidence.
+    """
+    first = _log_prediction(conn, run_id)
+    later = _log_prediction(conn, run_id)
+    conn.commit()
+    assert first is not None
+    assert later is None
+
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT count(*) FROM predictions WHERE idempotency_key = %s",
+            (f"pred-{run_id}",),
+        )
+        assert cur.fetchone()[0] == 1
+
+
+def test_a_moved_line_is_a_new_observation_rather_than_a_duplicate(conn, run_id):
+    # The price is part of the key on purpose: an unchanged board is a repeat,
+    # but a line that actually moved is new information and belongs in the log.
+    first = _log_prediction(conn, run_id)
+    moved = _log_prediction(
+        conn,
+        run_id,
+        idempotency_key=f"pred-{run_id}-moved",
+        odds_at_prediction=2.10,
+    )
+    conn.commit()
+    assert first is not None
+    assert moved is not None
+
+
 def test_the_prediction_trail_cannot_be_rewritten(conn, run_id):
     _log_prediction(conn, run_id)
     conn.commit()
