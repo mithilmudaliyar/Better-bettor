@@ -251,3 +251,65 @@ class HistoricalOdds(BaseModel):
         if self.open_odds is None and self.close_odds is None:
             raise ValueError("a historical odds row needs an opening or a closing price")
         return self
+
+
+class Availability(StrEnum):
+    """How much a player's participation is in doubt.
+
+    Three levels rather than a boolean, because "out" and "doubtful" have very
+    different consequences and collapsing them loses the distinction the market
+    itself trades on. A doubtful key player moves a line; a confirmed absence
+    has usually already moved it.
+    """
+
+    OUT = "out"
+    DOUBTFUL = "doubtful"
+    AVAILABLE = "available"
+
+
+class TeamNewsItem(BaseModel):
+    """One player's availability for one fixture (Sections 3, 4).
+
+    Deliberately not folded into `Event` or `MatchResult`. It is a claim about a
+    fixture made by a source at a moment, and Section 4's rule is that such
+    claims start UNCONFIRMED and are promoted only by the validation layer —
+    which is impossible to enforce if the claim is written straight into the
+    fixture it describes.
+
+    `observed_at` is the load-bearing field and the one most likely to be filled
+    in carelessly. Team news is only worth anything if it is known BEFORE the
+    price it is being compared against; a record whose observation time is the
+    time we happened to download it says nothing about when the information
+    existed. `observed_at_is_exact` carries that doubt forward rather than
+    letting it be forgotten, exactly as `kickoff_is_exact` does on MatchResult.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    event_key: str
+    league_key: str
+    team: str
+    player: str
+    availability: Availability
+    # The provider's own words, kept verbatim. Normalising "Knee Injury" and
+    # "Injury" into one bucket at ingestion throws away the only thing that
+    # could later distinguish them.
+    reason: str | None = None
+    observed_at: datetime
+    # False when the provider gave no observation time and the download time was
+    # substituted. Any "known before the opening price" test on such a record is
+    # unsound, and this is what makes that checkable rather than assumed.
+    observed_at_is_exact: bool = True
+    provenance: Provenance
+
+    @field_validator("observed_at")
+    @classmethod
+    def _utc(cls, v: datetime) -> datetime:
+        return require_utc(v, "observed_at")
+
+    @field_validator("team", "player")
+    @classmethod
+    def _non_empty(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("team and player must be non-empty")
+        return v.strip()

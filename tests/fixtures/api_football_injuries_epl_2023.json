@@ -1,0 +1,62 @@
+{
+  "errors": [],
+  "results": 2,
+  "response": [
+    {
+      "player": {
+        "id": 18957,
+        "name": "M. Obafemi",
+        "photo": "https://media.api-sports.io/football/players/18957.png",
+        "type": "Missing Fixture",
+        "reason": "Thigh Injury"
+      },
+      "team": {
+        "id": 44,
+        "name": "Burnley",
+        "logo": "https://media.api-sports.io/football/teams/44.png"
+      },
+      "fixture": {
+        "id": 1035037,
+        "timezone": "UTC",
+        "date": "2023-08-11T19:00:00+00:00",
+        "timestamp": 1691780400
+      },
+      "league": {
+        "id": 39,
+        "season": 2023,
+        "name": "Premier League",
+        "country": "England",
+        "logo": "https://media.api-sports.io/football/leagues/39.png",
+        "flag": "https://media.api-sports.io/flags/gb-eng.svg"
+      }
+    },
+    {
+      "player": {
+        "id": 138835,
+        "name": "F. Balogun",
+        "photo": "https://media.api-sports.io/football/players/138835.png",
+        "type": "Questionable",
+        "reason": "Ankle Injury"
+      },
+      "team": {
+        "id": 42,
+        "name": "Arsenal",
+        "logo": "https://media.api-sports.io/football/teams/42.png"
+      },
+      "fixture": {
+        "id": 1035038,
+        "timezone": "UTC",
+        "date": "2023-08-12T11:30:00+00:00",
+        "timestamp": 1691839800
+      },
+      "league": {
+        "id": 39,
+        "season": 2023,
+        "name": "Premier League",
+        "country": "England",
+        "logo": "https://media.api-sports.io/football/leagues/39.png",
+        "flag": "https://media.api-sports.io/flags/gb-eng.svg"
+      }
+    }
+  ]
+}

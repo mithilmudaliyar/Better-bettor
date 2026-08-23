@@ -1,0 +1,34 @@
+{
+  "errors": [],
+  "results": 2,
+  "response": [
+    {
+      "fixture": {
+        "id": 1035037,
+        "date": "2023-08-11T19:00:00+00:00"
+      },
+      "teams": {
+        "home": {
+          "name": "Burnley"
+        },
+        "away": {
+          "name": "Manchester City"
+        }
+      }
+    },
+    {
+      "fixture": {
+        "id": 1035038,
+        "date": "2023-08-12T11:30:00+00:00"
+      },
+      "teams": {
+        "home": {
+          "name": "Arsenal"
+        },
+        "away": {
+          "name": "Nottingham Forest"
+        }
+      }
+    }
+  ]
+}
