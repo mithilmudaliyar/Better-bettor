@@ -308,10 +308,18 @@ open item, not a completed one, and the ordering above is coverage only.
 - **Put `cycle` on a schedule.** The loop is one command now and still has to be
   invoked. Phase A needs 14 days and 200 resolved predictions before
   `status --advance` moves anything, and that clock only runs if something calls
-  `cycle`. Windows Task Scheduler is the obvious host; odds-api.io's 100/hour
-  makes hourly affordable. **Do not schedule it faster than the board changes** —
-  the idempotency fix means repeat ticks no longer inflate the count, so extra
-  frequency now buys nothing but quota.
+  `cycle`. The registration command, **not run — this modifies the machine and
+  is the user's call**:
+
+  ```powershell
+  schtasks /create /tn "BetterBettor-EPL" /sc hourly `
+    /tr "cmd /c cd /d C:\Users\mithi\Projects\Better-bettor && uv run python -m better_bettor.cycle epl >> logs\cycle.log 2>&1"
+  ```
+
+  **Do not schedule it faster than the board changes.** The idempotency fix
+  means repeat ticks no longer inflate the resolved count, so extra frequency
+  buys nothing but quota — and odds-api.io's free plan is 100 requests/hour.
+  Hourly is comfortably inside it for one league; nine leagues hourly is not.
 - **Decide what to do about La Liga totals.** It is the only one of the
   eighteen whose corrected interval excludes zero, and it does so on the losing
   side (-8.38%, [-16.16%, -0.59%]). A market the system can reliably lose on is
