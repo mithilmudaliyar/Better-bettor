@@ -37,7 +37,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from better_bettor.features import MARKETS
+from better_bettor import clv
+from better_bettor.features import MARKETS, build_features
 from better_bettor.paper import FAMILY_ALPHA, Phase, Result, corrected_z
 from better_bettor.registry import Registry, load_registry
 from better_bettor.storage import db
@@ -382,6 +383,39 @@ def _clv_criteria(
 # --------------------------------------------------------------------------
 
 
+def clv_inputs_for(
+    conn, league_key: str, market_key: str, *, family_size: int
+) -> tuple[float | None, tuple[float, float] | None, bool | None, str]:
+    """Measure CLV from the archive, for the gate to grade.
+
+    Returns `(beat_rate, interval, covers_vig, provenance)`. All three numbers
+    are None when there is nothing to measure, which the gate treats as a block
+    rather than a pass.
+
+    **The provenance string is not decoration.** This measurement comes from the
+    historical archive while every other criterion comes from the live paper
+    ledger, and those are different sample periods. Reporting them side by side
+    without saying so would imply one window that does not exist. Section 19
+    wants CLV; it does not want CLV quietly relabelled as something it is not.
+    """
+    matches, odds = db.load_training_matches(conn, league_key, market_key=market_key)
+    if not matches:
+        return None, None, None, "no archive for this league"
+
+    rows = build_features(matches, odds, market=market_key)
+    report = clv.report_for(rows, league_key=league_key, market=market_key)
+    window = (
+        f"archive, {report.observations} outcomes over {len(matches)} matches, "
+        f"walk-forward"
+    )
+    return (
+        report.beat_rate,
+        report.interval(family_size),
+        report.drift_covers_the_vig,
+        window,
+    )
+
+
 def family_size_for(registry: Registry) -> int:
     """How many league/market combinations this system could promote.
 
@@ -449,7 +483,13 @@ def _record(conn, assessment: GateAssessment, phase: Phase, reason: str) -> str:
 _MARK = {True: "PASS", False: "FAIL", None: " ?? "}
 
 
-def render(assessment: GateAssessment, *, phase: Phase | None = None) -> str:
+def render(
+    assessment: GateAssessment,
+    *,
+    phase: Phase | None = None,
+    clv_window: str | None = None,
+    ledger_window: str | None = None,
+) -> str:
     measurable = (
         "yes" if assessment.clv_measurable else "no - the stricter bar applies"
     )
@@ -460,8 +500,16 @@ def render(assessment: GateAssessment, *, phase: Phase | None = None) -> str:
         f"  currently           phase {phase.value if phase else 'unknown'}",
         f"  CLV measurable      {measurable}",
         f"  family size         {searched}",
-        "",
     ]
+    # Two windows, named. The CLV criteria are graded on the historical archive
+    # and everything else on the live paper ledger; printing them in one block
+    # without saying so would imply a single sample period that does not exist.
+    if clv_window or ledger_window:
+        lines += [
+            f"  CLV measured on     {clv_window or 'not measured'}",
+            f"  everything else on  {ledger_window or 'the live paper ledger'}",
+        ]
+    lines.append("")
     lines += [
         f"  [{_MARK[c.met]}] {c.name:<18} {c.detail}" for c in assessment.criteria
     ]
@@ -494,10 +542,17 @@ def main(argv: list[str] | None = None) -> int:
         action=argparse.BooleanOptionalAction,
         help="whether the measured drift exceeds the vig on the same picks",
     )
+    parser.add_argument(
+        "--skip-clv",
+        action="store_true",
+        help="do not measure CLV (it trains models and takes ~a minute). The "
+        "gate then reports it as unmeasured, which BLOCKS - it is not a waiver",
+    )
     args = parser.parse_args(argv)
 
     registry = load_registry()
     spec = registry.league(args.league).market(args.market)
+    family_size = family_size_for(registry)
 
     with db.connect() as conn:
         current = db.current_phase(conn, args.league, args.market)
@@ -508,22 +563,34 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
         phase = Phase(current[0])
-        interval = (
+
+        beat_rate, interval, covers_vig = (
+            args.clv_beat_rate,
             (args.clv_low, args.clv_high)
             if args.clv_low is not None and args.clv_high is not None
-            else None
+            else None,
+            args.clv_covers_vig,
         )
+        window = "supplied on the command line" if interval else None
+        # Measure it rather than asking for it. The flags stay as an override,
+        # because a number measured elsewhere is sometimes the one you want to
+        # grade against - but the default must not be "whatever was typed".
+        if interval is None and not args.skip_clv and spec.clv_measurable:
+            beat_rate, interval, covers_vig, window = clv_inputs_for(
+                conn, args.league, args.market, family_size=family_size
+            )
+
         assessment = assess(
             ledger_from(db.settled_predictions(conn, args.league, args.market)),
             league_key=args.league,
             market_key=args.market,
             clv_measurable=spec.clv_measurable,
-            family_size=family_size_for(registry),
-            clv_beat_rate=args.clv_beat_rate,
+            family_size=family_size,
+            clv_beat_rate=beat_rate,
             clv_interval=interval,
-            clv_covers_vig=args.clv_covers_vig,
+            clv_covers_vig=covers_vig,
         )
-        print(render(assessment, phase=phase))
+        print(render(assessment, phase=phase, clv_window=window))
         if args.apply:
             recorded = apply(conn, assessment, phase)
             print()

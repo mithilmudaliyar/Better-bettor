@@ -418,6 +418,34 @@ def test_the_reason_lists_only_the_blockers_when_held():
     assert "10/400 settled bets" in held.reason
 
 
+def test_the_two_sample_windows_are_named_rather_than_implied():
+    # CLV comes from the historical archive and every other criterion from the
+    # live paper ledger. Printing them in one block without saying so would
+    # imply a single sample period that does not exist.
+    text = render(
+        graded(),
+        phase=Phase.PAPER,
+        clv_window="archive, 15270 outcomes over 7980 matches, walk-forward",
+        ledger_window="the live paper ledger",
+    )
+    assert "CLV measured on     archive, 15270 outcomes" in text
+    assert "everything else on  the live paper ledger" in text
+
+
+def test_a_report_without_windows_does_not_invent_them():
+    text = render(graded(), phase=Phase.PAPER)
+    assert "CLV measured on" not in text
+
+
+def test_skipping_the_clv_measurement_blocks_rather_than_waives():
+    # `--skip-clv` exists because measuring it trains models. Skipping must
+    # leave the criterion unmeasured, and unmeasured blocks.
+    held = graded(clv_interval=None)
+    text = render(held, clv_window=None, ledger_window="the live paper ledger")
+    assert not held.passed
+    assert "CLV measured on     not measured" in text
+
+
 def test_an_unmeasured_criterion_renders_differently_from_a_failed_one():
     text = render(
         GateAssessment(
