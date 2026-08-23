@@ -92,6 +92,116 @@ sports:
             clv_measurable: true
             in_play: false
 
+      # The seven leagues below were added together because each is one entry
+      # plus one `backfill` command, and football-data.co.uk publishes all of
+      # them back to the 1990s under the same column format the EPL loader
+      # already reads.
+      #
+      # Every provider key here was confirmed against the live provider before
+      # being written down, not recalled: the CSV path returns 200, and the
+      # Odds API, Cloudbet and API-FOOTBALL keys were each read out of that
+      # provider's own catalogue endpoint. A wrong league key does not fail —
+      # it silently ingests a different competition, which is the failure mode
+      # this registry exists to prevent (Section 5).
+      #
+      # None of them carries a team_aliases block yet, deliberately. The EPL's
+      # exists because two providers were observed splitting real fixtures into
+      # two events; inventing aliases for a league nothing has ingested yet
+      # would be guessing at a problem that has not been seen. The registry's
+      # unresolved-name reporting is what surfaces them, and each is a one-line
+      # addition when it does.
+
+      efl_league_one:
+        display_name: EFL League One
+        provider_keys:
+          the_odds_api: soccer_england_league1
+          cloudbet: soccer-england-league-one
+          api_football: "41"
+          football_data_couk: E2
+        markets:
+          - key: h2h
+            display_name: Match Odds (1X2)
+            clv_measurable: true
+            in_play: false
+
+      efl_league_two:
+        display_name: EFL League Two
+        provider_keys:
+          the_odds_api: soccer_england_league2
+          cloudbet: soccer-england-league-two
+          api_football: "42"
+          football_data_couk: E3
+        markets:
+          - key: h2h
+            display_name: Match Odds (1X2)
+            clv_measurable: true
+            in_play: false
+
+      scottish_prem:
+        display_name: Scottish Premiership
+        provider_keys:
+          the_odds_api: soccer_spl
+          cloudbet: soccer-scotland-premiership
+          api_football: "179"
+          football_data_couk: SC0
+        markets:
+          - key: h2h
+            display_name: Match Odds (1X2)
+            clv_measurable: true
+            in_play: false
+
+      la_liga:
+        display_name: Spanish La Liga
+        provider_keys:
+          the_odds_api: soccer_spain_la_liga
+          cloudbet: soccer-spain-laliga
+          api_football: "140"
+          football_data_couk: SP1
+        markets:
+          - key: h2h
+            display_name: Match Odds (1X2)
+            clv_measurable: true
+            in_play: false
+
+      bundesliga:
+        display_name: German Bundesliga
+        provider_keys:
+          the_odds_api: soccer_germany_bundesliga
+          cloudbet: soccer-germany-bundesliga
+          api_football: "78"
+          football_data_couk: D1
+        markets:
+          - key: h2h
+            display_name: Match Odds (1X2)
+            clv_measurable: true
+            in_play: false
+
+      serie_a:
+        display_name: Italian Serie A
+        provider_keys:
+          the_odds_api: soccer_italy_serie_a
+          cloudbet: soccer-italy-serie-a
+          api_football: "135"
+          football_data_couk: I1
+        markets:
+          - key: h2h
+            display_name: Match Odds (1X2)
+            clv_measurable: true
+            in_play: false
+
+      ligue_1:
+        display_name: French Ligue 1
+        provider_keys:
+          the_odds_api: soccer_france_ligue_one
+          cloudbet: soccer-france-ligue-1
+          api_football: "61"
+          football_data_couk: F1
+        markets:
+          - key: h2h
+            display_name: Match Odds (1X2)
+            clv_measurable: true
+            in_play: false
+
 # Providers, in the priority order the OddsSourcePool tries them.
 #
 # Order is deliberate and reflects role, not just preference:

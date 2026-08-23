@@ -48,8 +48,11 @@ def test_resolves_the_same_league_to_each_providers_own_key():
 
 
 def test_unknown_league_raises_and_lists_what_is_registered():
+    # Deliberately a league that is plausible and genuinely unsupported. This
+    # used to be "serie_a", which is now registered — a stand-in for "we do not
+    # support this" has to be re-picked whenever support catches up with it.
     with pytest.raises(UnknownLeague, match="registered:"):
-        load_registry().league("serie_a")
+        load_registry().league("eredivisie")
 
 
 def test_provider_without_a_key_for_a_league_raises_rather_than_defaulting():
@@ -88,3 +91,35 @@ def test_lookup_by_sport_and_by_provider():
 def test_unregistered_market_lookup_raises():
     with pytest.raises(KeyError, match="not registered"):
         load_registry().league("epl").market("soccer.corner_handicap")
+
+
+def test_every_league_declares_a_key_for_every_provider_it_claims_to_support():
+    """A missing provider key is not a small gap. `provider_key` raises rather
+    than guessing, so the league simply disappears from that provider's runs —
+    quietly, and only for that one league."""
+    registry = load_registry()
+    for league in registry.leagues_for_sport("soccer"):
+        for provider in ("the_odds_api", "cloudbet", "football_data_couk"):
+            assert league.provider_key(provider), f"{league.key} has no {provider} key"
+
+
+def test_no_two_leagues_share_a_provider_key():
+    """Two leagues pointing at one competition would merge two different
+    populations into one model's training set without anything failing."""
+    registry = load_registry()
+    for provider in ("the_odds_api", "cloudbet", "football_data_couk", "api_football"):
+        keys = [
+            league.provider_keys[provider]
+            for league in registry.leagues_for_sport("soccer")
+            if provider in league.provider_keys
+        ]
+        assert len(keys) == len(set(keys)), f"duplicate {provider} key among leagues"
+
+
+def test_the_backfillable_leagues_are_all_present():
+    registry = load_registry()
+    codes = {
+        league.provider_key("football_data_couk")
+        for league in registry.leagues_for_sport("soccer")
+    }
+    assert codes == {"E0", "E1", "E2", "E3", "SC0", "SP1", "D1", "I1", "F1"}
