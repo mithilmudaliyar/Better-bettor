@@ -1,0 +1,161 @@
+"""Phase A/B prediction runner — the parts that decide, not the parts that talk
+to a database (Sections 11, 12).
+
+The decision logic is pure on purpose: what gets logged, at what stake, in
+which phase, is exactly the code whose bugs are expensive and silent, so it is
+testable without a container.
+"""
+
+from datetime import UTC, datetime
+
+import pytest
+
+from better_bettor.features import MARKETS, MATCH_ODDS, UpcomingRow
+from better_bettor.paper import FLAT_UNTIL_SETTLED, Phase
+from better_bettor.predict import Pick, best_offer, picks_for, render
+
+DEFINITION = MARKETS[MATCH_ODDS]
+KICKOFF = datetime(2026, 9, 1, 15, 0, tzinfo=UTC)
+
+
+def make_row(event_key="ek-1"):
+    return UpcomingRow(
+        event_key=event_key,
+        league_key="epl",
+        kickoff=KICKOFF,
+        home_team="Arsenal",
+        away_team="Chelsea",
+        features={},
+        insufficient_history=False,
+    )
+
+
+BOARD = {
+    "pinnacle": {"Home": {"open": 2.10}, "Draw": {"open": 3.40}, "Away": {"open": 3.80}},
+    "bet365": {"Home": {"open": 2.05}, "Draw": {"open": 3.60}, "Away": {"open": 4.20}},
+}
+CONFIDENT = {"Home": 0.60, "Draw": 0.22, "Away": 0.18}
+
+
+def test_the_best_offer_names_the_book_as_well_as_the_price():
+    assert best_offer(BOARD, "Home") == ("pinnacle", 2.10)
+    assert best_offer(BOARD, "Away") == ("bet365", 4.20)
+    assert best_offer(BOARD, "Over") is None
+
+
+def test_a_price_at_or_below_evens_is_not_an_offer():
+    assert best_offer({"book": {"Home": {"open": 1.0}}}, "Home") is None
+    assert best_offer({"book": {"Home": {"open": None}}}, "Home") is None
+
+
+def test_phase_a_logs_every_outcome_at_zero_stake():
+    """Not just the pick. A calibration curve built only from the selections a
+    model liked is a curve over the sample where it is most confident."""
+    picks = picks_for(
+        make_row(), CONFIDENT, BOARD,
+        definition=DEFINITION, phase=Phase.OBSERVE, bankroll=1000.0, settled_bets=0,
+    )
+    assert [p.outcome_name for p in picks] == ["Home", "Draw", "Away"]
+    assert all(p.stake == 0.0 for p in picks)
+    assert all(p.probability > 0 for p in picks)
+
+
+def test_phase_a_still_records_the_price_each_outcome_could_have_been_taken_at():
+    picks = {
+        p.outcome_name: (p.bookmaker_key, p.price)
+        for p in picks_for(
+            make_row(), CONFIDENT, BOARD,
+            definition=DEFINITION, phase=Phase.OBSERVE, bankroll=1000.0, settled_bets=0,
+        )
+    }
+    assert picks["Away"] == ("bet365", 4.20), (
+        "without the book and price, a Phase A prediction cannot be checked "
+        "against a closing line for CLV"
+    )
+
+
+def test_phase_b_stakes_only_where_the_model_thinks_the_price_is_wrong():
+    picks = {
+        p.outcome_name: p
+        for p in picks_for(
+            make_row(), CONFIDENT, BOARD,
+            definition=DEFINITION, phase=Phase.PAPER, bankroll=1000.0, settled_bets=0,
+        )
+    }
+    # 0.60 * 2.10 = 1.26, a positive edge; 0.22 * 3.60 = 0.79, negative.
+    assert picks["Home"].stake > 0
+    assert picks["Draw"].stake == 0
+    assert picks["Away"].stake == 0
+
+
+def test_a_new_market_bets_flat_rather_than_kelly():
+    """Kelly at zero settled bets would stake most aggressively exactly when the
+    model has the least evidence it is calibrated (Section 12)."""
+    early = picks_for(
+        make_row(), CONFIDENT, BOARD,
+        definition=DEFINITION, phase=Phase.PAPER, bankroll=1000.0, settled_bets=0,
+    )[0]
+    seasoned = picks_for(
+        make_row(), CONFIDENT, BOARD,
+        definition=DEFINITION, phase=Phase.PAPER, bankroll=1000.0,
+        settled_bets=FLAT_UNTIL_SETTLED * 20,
+    )[0]
+    assert early.stake < seasoned.stake
+
+
+def test_correlated_stakes_on_one_fixture_are_capped_together():
+    everything_is_value = {"Home": 0.60, "Draw": 0.40, "Away": 0.40}
+    picks = picks_for(
+        make_row(), everything_is_value, BOARD,
+        definition=DEFINITION, phase=Phase.PAPER, bankroll=1000.0,
+        settled_bets=FLAT_UNTIL_SETTLED * 20,
+    )
+    # The cap is 5% of bankroll. Each stake is rounded to the cent after
+    # scaling, so the total can sit a fraction of a cent per selection above
+    # it — stated rather than papered over with a loose inequality.
+    assert sum(p.stake for p in picks) <= 1000.0 * 0.05 + 0.005 * len(picks)
+
+
+def test_an_outcome_no_book_prices_is_absent_rather_than_priced_at_zero():
+    partial = {"pinnacle": {"Home": {"open": 2.10}, "Draw": {"open": 3.40}}}
+    picks = picks_for(
+        make_row(), CONFIDENT, partial,
+        definition=DEFINITION, phase=Phase.OBSERVE, bankroll=1000.0, settled_bets=0,
+    )
+    assert [p.outcome_name for p in picks] == ["Home", "Draw"]
+
+
+def test_the_same_board_twice_produces_the_same_idempotency_key():
+    first, second = (
+        picks_for(
+            make_row(), CONFIDENT, BOARD,
+            definition=DEFINITION, phase=Phase.OBSERVE, bankroll=1000.0, settled_bets=0,
+        )[0]
+        for _ in range(2)
+    )
+    assert first.idempotency_key == second.idempotency_key
+
+
+def test_a_moved_line_is_a_new_observation_not_a_duplicate():
+    moved = {"pinnacle": {"Home": {"open": 2.30}}}
+    original = picks_for(
+        make_row(), CONFIDENT, BOARD,
+        definition=DEFINITION, phase=Phase.OBSERVE, bankroll=1000.0, settled_bets=0,
+    )[0]
+    after = picks_for(
+        make_row(), CONFIDENT, moved,
+        definition=DEFINITION, phase=Phase.OBSERVE, bankroll=1000.0, settled_bets=0,
+    )[0]
+    assert original.idempotency_key != after.idempotency_key
+
+
+def test_edge_is_computed_against_the_price_actually_available():
+    pick = Pick(make_row(), "Home", 0.60, 2.10, "pinnacle", 0.0)
+    assert pick.edge == pytest.approx(0.26)
+
+
+def test_skipped_fixtures_are_reported_separately_from_having_no_edge():
+    output = render([], ["ek-9: no live h2h price within the age bound, skipped"])
+    assert "no predictions" in output
+    assert "notes" in output
+    assert "skipped" in output

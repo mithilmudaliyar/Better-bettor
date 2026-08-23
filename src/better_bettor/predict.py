@@ -1,0 +1,426 @@
+"""Phase A/B prediction runner, wired to live odds (Sections 11, 12).
+
+    uv run python -m better_bettor.predict epl
+    uv run python -m better_bettor.predict epl --market totals
+
+What this does, in order: train on the full archive, read the live board for
+every fixture inside the horizon, predict, and write one row per outcome to the
+append-only prediction log.
+
+Two things it deliberately does NOT do.
+
+**It does not bet in Phase A.** Section 11's observation phase logs shadow
+predictions at a stake of zero. That is not a formality — the purpose is to
+accumulate a calibration record on live prices before any stake depends on it,
+and a market cannot exit Phase A until that record exists and is good.
+
+**It does not log only the selection it likes.** Every outcome is logged with
+the price it could have been taken at. Logging only the picks would produce a
+calibration curve over a self-selected sample — exactly the sample where the
+model is most confident and least representative — and Phase A's exit is graded
+on calibration.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+from dotenv import load_dotenv
+
+from better_bettor.backtest import _feature_names, _fit, _value
+from better_bettor.canonical import board_from_rows
+from better_bettor.features import (
+    MARKETS,
+    MATCH_ODDS,
+    MarketDefinition,
+    UpcomingRow,
+    build_features,
+    upcoming_features,
+)
+from better_bettor.paper import (
+    DEFAULT_BANKROLL,
+    Phase,
+    Selection,
+    scale_for_correlation,
+    stake_for,
+)
+from better_bettor.storage import db
+
+# How far ahead to predict. The model learned an opening price days before
+# kickoff; a board three weeks out is a different animal wearing the same
+# column name.
+DEFAULT_HORIZON_HOURS = 72
+
+# A quote older than this is not a live price (see db.latest_quote_rows).
+DEFAULT_MAX_QUOTE_AGE_MINUTES = 360
+
+
+@dataclass(frozen=True)
+class Pick:
+    """One outcome of one fixture, priced and sized."""
+
+    row: UpcomingRow
+    outcome_name: str
+    probability: float
+    price: float
+    bookmaker_key: str
+    stake: float
+
+    @property
+    def edge(self) -> float:
+        return self.probability * self.price - 1.0
+
+    @property
+    def idempotency_key(self) -> str:
+        """Same fixture, same outcome, same book, same price -> same key.
+
+        The price is part of it deliberately. Re-running the loop against an
+        unchanged board must not log a second identical prediction, but a
+        genuinely moved line IS new information and belongs in the log as a
+        second observation rather than being swallowed as a duplicate.
+        """
+        return (
+            f"{self.row.event_key}|{self.outcome_name}|{self.bookmaker_key}|"
+            f"{self.price:.4f}"
+        )
+
+
+def best_offer(
+    board: dict[str, dict[str, dict[str, float | None]]], outcome_name: str
+) -> tuple[str, float] | None:
+    """The book offering the most for one outcome, and what it offers.
+
+    Which book matters, not just the number: a stake is placed somewhere, and a
+    prediction logged against "the best price" with no attribution cannot later
+    be compared to that book's closing line for CLV (Section 18).
+    """
+    offers = [
+        (book, float(price))
+        for book, outcomes in board.items()
+        if (price := outcomes.get(outcome_name, {}).get("open")) is not None
+        and float(price) > 1.0
+    ]
+    return max(offers, key=lambda pair: pair[1]) if offers else None
+
+
+def picks_for(
+    row: UpcomingRow,
+    probabilities: dict[str, float],
+    board: dict[str, dict[str, dict[str, float | None]]],
+    *,
+    definition: MarketDefinition,
+    phase: Phase,
+    bankroll: float,
+    settled_bets: int,
+) -> list[Pick]:
+    """Every outcome of one fixture, sized for the phase it is in.
+
+    Phase A stakes zero on all of them. Phase B stakes only where the model
+    thinks the price is wrong in its favour, then scales that fixture's stakes
+    down together if they add up past the per-event cap — match odds and totals
+    on one game are not independent bets, and Kelly assumes they are
+    (Section 13).
+    """
+    priced = [
+        (name, float(probabilities[name]), offer)
+        for name in definition.outcomes
+        if (offer := best_offer(board, name)) is not None
+    ]
+    if phase is Phase.OBSERVE:
+        return [
+            Pick(row, name, probability, price, book, stake=0.0)
+            for name, probability, (book, price) in priced
+        ]
+
+    stakes = {
+        name: stake_for(
+            Selection(row.event_key, definition.key, name, probability, price),
+            bankroll=bankroll,
+            settled_bets=settled_bets,
+        )
+        for name, probability, (_book, price) in priced
+    }
+    scaled = scale_for_correlation(stakes, bankroll=bankroll)
+    return [
+        Pick(row, name, probability, price, book, stake=scaled[name])
+        for name, probability, (book, price) in priced
+    ]
+
+
+def model_version(market: str, rows: int, trained_through: datetime) -> str:
+    """Identifies the fitted model in the audit trail (Section 21).
+
+    Descriptive rather than a hash, deliberately: the three things that actually
+    change a prediction here are the market, how much history was fitted, and
+    where that history stopped. A hash would be unique and tell a reader
+    nothing.
+    """
+    return f"logreg-{market}-n{rows}-through{trained_through:%Y%m%d}"
+
+
+def run(
+    conn,
+    league_key: str,
+    *,
+    market: str = MATCH_ODDS,
+    horizon_hours: int = DEFAULT_HORIZON_HOURS,
+    max_age_minutes: int = DEFAULT_MAX_QUOTE_AGE_MINUTES,
+    dry_run: bool = False,
+) -> tuple[list[Pick], list[str]]:
+    """Predict every upcoming fixture. Returns the picks and any notes.
+
+    Notes are the things that went wrong without being exceptions: a fixture
+    with no live price, a board whose market could not be translated, a team
+    with no history. Section 4's rule is that these get reported, never quietly
+    folded into "no picks today".
+    """
+    definition = MARKETS[market]
+    notes: list[str] = []
+
+    matches, odds = db.load_training_matches(conn, league_key, market_key=market)
+    if not matches:
+        return [], [f"no historical matches for {league_key!r}; run backfill first"]
+    training = build_features(matches, odds, market=market)
+    if not training:
+        return [], [f"no training rows for {league_key!r}/{market}"]
+
+    names = _feature_names(training, use_kickoff_only=False)
+    x = np.array([[_value(r.features.get(n)) for n in names] for r in training], dtype=float)
+    y = np.array([definition.labels.index(r.label) for r in training])
+    model = _fit(x, y, seed=0)
+    version = model_version(market, len(training), max(r.kickoff for r in training))
+
+    fixtures = db.load_upcoming_fixtures(conn, league_key, within_hours=horizon_hours)
+    if not fixtures:
+        return [], [f"no fixtures for {league_key!r} within {horizon_hours}h"]
+
+    boards, board_notes = _live_boards(
+        conn, fixtures, market=market, max_age_minutes=max_age_minutes
+    )
+    notes.extend(board_notes)
+
+    upcoming = [
+        row
+        for row in upcoming_features(matches, fixtures, boards, market=market)
+        if row.event_key in boards
+    ]
+    if not upcoming:
+        return [], [*notes, "no fixture had a usable live board"]
+
+    phase = _phase_of(conn, league_key, definition.key, dry_run=dry_run)
+    bankroll = db.current_bankroll(conn, league_key, definition.key)
+    settled = _settled_count(conn, league_key, definition.key)
+
+    matrix = np.array(
+        [[_value(r.features.get(n)) for n in names] for r in upcoming], dtype=float
+    )
+    predicted = model.predict_proba(matrix)
+
+    picks: list[Pick] = []
+    for row, probabilities in zip(upcoming, predicted, strict=True):
+        if row.insufficient_history:
+            notes.append(
+                f"{row.event_key}: a team has no form history — predicted, but "
+                "outside the distribution the model was trained on"
+            )
+        picks.extend(
+            picks_for(
+                row,
+                dict(zip(definition.outcomes, probabilities, strict=True)),
+                boards[row.event_key],
+                definition=definition,
+                phase=phase,
+                bankroll=bankroll if bankroll is not None else DEFAULT_BANKROLL,
+                settled_bets=settled,
+            )
+        )
+
+    if dry_run:
+        notes.append(f"dry run: {len(picks)} pick(s) computed, nothing written")
+    else:
+        logged = _log(conn, picks, version=version, phase=phase, market_key=definition.key)
+        notes.append(f"logged {logged} new prediction(s) of {len(picks)}")
+    return picks, notes
+
+
+def _live_boards(conn, fixtures, *, market: str, max_age_minutes: int):
+    boards: dict[str, dict[str, dict[str, dict[str, float | None]]]] = {}
+    notes: list[str] = []
+    for fixture in fixtures:
+        key = fixture["event_key"]
+        rows = db.latest_quote_rows(conn, key, max_age_minutes=max_age_minutes)
+        board, unmapped = board_from_rows(
+            rows,
+            home_team=fixture["home_team"],
+            away_team=fixture["away_team"],
+            market=market,
+        )
+        if unmapped:
+            notes.append(f"{key}: {unmapped} quote(s) could not be translated")
+        if board:
+            boards[key] = board
+        else:
+            notes.append(f"{key}: no live {market} price within the age bound, skipped")
+    return boards, notes
+
+
+def _phase_of(conn, league_key: str, market_key: str, *, dry_run: bool) -> Phase:
+    """The market's current phase, starting it in observation if it is new.
+
+    A market that has never been seen enters Phase A here, with the entry
+    recorded. Section 11 gates per market and league, so a new market does not
+    inherit a sibling's standing — it starts by watching, like every other one
+    did.
+    """
+    current = db.current_phase(conn, league_key, market_key)
+    if current is not None:
+        return Phase(current[0])
+    if not dry_run:
+        db.record_phase(
+            conn,
+            league_key=league_key,
+            market_key=market_key,
+            phase=Phase.OBSERVE.value,
+            reason="first prediction run: observation only, zero stakes",
+        )
+    return Phase.OBSERVE
+
+
+def _settled_count(conn, league_key: str, market_key: str) -> int:
+    """Settled bets so far, which is what the Kelly ramp is measured in
+    (Section 12) — evidence that the probabilities are calibrated, not elapsed
+    time."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT count(*) FROM settlements s
+            JOIN predictions p ON p.id = s.prediction_id
+            WHERE p.league_key = %s AND p.market_key = %s AND p.stake > 0
+            """,
+            (league_key, market_key),
+        )
+        return int(cur.fetchone()[0])
+
+
+def _log(conn, picks: list[Pick], *, version: str, phase: Phase, market_key: str) -> int:
+    """Write the picks, and move the bankroll for any that carry a stake.
+
+    The stake leaves the bankroll when the bet is struck, not when it settles.
+    Booking it at settlement would make the ledger show money that is already
+    committed as still available, and every stake sized as a fraction of it
+    would be sized off a number that is not true.
+    """
+    balance = db.current_bankroll(conn, picks[0].row.league_key, market_key)
+    if balance is None:
+        balance = DEFAULT_BANKROLL
+        db.record_bankroll_event(
+            conn,
+            league_key=picks[0].row.league_key,
+            market_key=market_key,
+            kind="open",
+            delta=balance,
+            balance_after=balance,
+            detail=f"opened for {version}",
+        )
+
+    written = 0
+    for pick in picks:
+        prediction_id = db.insert_prediction(
+            conn,
+            event_key=pick.row.event_key,
+            league_key=pick.row.league_key,
+            market_key=market_key,
+            outcome_name=pick.outcome_name,
+            model_version=version,
+            phase=phase.value,
+            probability=pick.probability,
+            odds_at_prediction=pick.price,
+            bookmaker_key=pick.bookmaker_key,
+            stake=pick.stake,
+            idempotency_key=pick.idempotency_key,
+        )
+        if prediction_id is None:
+            continue  # already logged; not progress, and not a second stake
+        written += 1
+        if pick.stake > 0:
+            balance -= pick.stake
+            db.record_bankroll_event(
+                conn,
+                league_key=pick.row.league_key,
+                market_key=market_key,
+                kind="stake",
+                delta=-pick.stake,
+                balance_after=balance,
+                prediction_id=prediction_id,
+                detail=f"{pick.outcome_name} @ {pick.price} ({pick.bookmaker_key})",
+            )
+    conn.commit()
+    return written
+
+
+def render(picks: list[Pick], notes: list[str]) -> str:
+    lines: list[str] = []
+    if picks:
+        phase_label = "shadow (stake 0)" if all(p.stake == 0 for p in picks) else "paper"
+        lines += [
+            f"{len(picks)} prediction(s), {phase_label}",
+            "",
+            (
+                f"{'kickoff':<17}{'fixture':<44}{'outcome':<8}{'p':>7}"
+                f"{'price':>8}{'edge':>8}{'stake':>9}  book"
+            ),
+        ]
+        for pick in picks:
+            fixture = f"{pick.row.home_team} v {pick.row.away_team}"
+            lines.append(
+                f"{pick.row.kickoff:%Y-%m-%d %H:%M}  {fixture:<44}"
+                f"{pick.outcome_name:<8}{pick.probability:7.3f}{pick.price:8.2f}"
+                f"{pick.edge:+8.1%}{pick.stake:9.2f}  {pick.bookmaker_key}"
+            )
+    else:
+        lines.append("no predictions")
+
+    if notes:
+        # Never merged into the table. A fixture that was skipped is not a
+        # fixture with no edge, and the two must not look alike (Section 4).
+        lines += ["", "notes"]
+        lines += [f"  - {note}" for note in notes]
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+    parser = argparse.ArgumentParser(
+        description="Predict upcoming fixtures against live odds (Phase A/B)."
+    )
+    parser.add_argument("league", help="registry league key, e.g. 'epl'")
+    parser.add_argument("--market", default=MATCH_ODDS, choices=sorted(MARKETS))
+    parser.add_argument("--horizon", type=int, default=DEFAULT_HORIZON_HOURS,
+                        help="how many hours ahead to predict")
+    parser.add_argument("--max-quote-age", type=int,
+                        default=DEFAULT_MAX_QUOTE_AGE_MINUTES,
+                        help="ignore quotes older than this many minutes")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="compute and print, write nothing")
+    args = parser.parse_args(argv)
+
+    with db.connect() as conn:
+        picks, notes = run(
+            conn,
+            args.league,
+            market=args.market,
+            horizon_hours=args.horizon,
+            max_age_minutes=args.max_quote_age,
+            dry_run=args.dry_run,
+        )
+    print(render(picks, notes))
+    return 0 if picks else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
