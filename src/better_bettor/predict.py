@@ -59,6 +59,12 @@ DEFAULT_HORIZON_HOURS = 72
 # A quote older than this is not a live price (see db.latest_quote_rows).
 DEFAULT_MAX_QUOTE_AGE_MINUTES = 360
 
+# The model's dominant input is the de-vigged consensus across books, so a
+# fixture priced by one or two books is not a cheap version of a fixture priced
+# by twenty — it is a fixture whose main feature does not exist. Two books is
+# the minimum at which `consensus_spread_*` means anything at all.
+MIN_BOOKS_FOR_CONSENSUS = 3
+
 
 @dataclass(frozen=True)
 class Pick:
@@ -204,11 +210,22 @@ def run(
     )
     notes.extend(board_notes)
 
-    upcoming = [
-        row
-        for row in upcoming_features(matches, fixtures, boards, market=market)
-        if row.event_key in boards
-    ]
+    upcoming = []
+    for row in upcoming_features(matches, fixtures, boards, market=market):
+        if row.event_key not in boards:
+            continue
+        books = row.features.get("books_priced")
+        if books is None or books < MIN_BOOKS_FOR_CONSENSUS:
+            # Not a weaker prediction — a prediction with its main input
+            # missing. The imputer would fill the training median and the model
+            # would return a confident number off a blank (Section 2).
+            notes.append(
+                f"{row.event_key}: only {books or 0:.0f} book(s) price the full "
+                f"market, below the {MIN_BOOKS_FOR_CONSENSUS} needed for a "
+                "consensus — not predicted"
+            )
+            continue
+        upcoming.append(row)
     if not upcoming:
         return [], [*notes, "no fixture had a usable live board"]
 

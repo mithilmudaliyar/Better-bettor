@@ -126,11 +126,13 @@ def board_from_rows(
             point=point,
         )
         if selection is None:
-            # Genuinely untranslatable. A row that maps cleanly to a *different*
-            # market is not counted here — it is simply not this board's row,
-            # and inflating the failure count with it would make a genuinely
-            # unmapped market impossible to spot.
-            unmapped += 1
+            # Only a market we DO model, whose outcome we could not resolve, is
+            # a failure. A row from a market we do not model is not broken — it
+            # is an Asian handicap or a goalscorer line, and Cloudbet ships
+            # hundreds per fixture. Counting those made every event report ~400
+            # translation failures and buried the one that would matter.
+            if market_key in MARKET_ALIASES:
+                unmapped += 1
             continue
         if selection[0] != market:
             continue

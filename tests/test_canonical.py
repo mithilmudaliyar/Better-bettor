@@ -110,7 +110,17 @@ def test_rows_for_another_market_are_skipped_without_counting_as_failures():
     ]
     board, unmapped = board_from_rows(rows, home_team=HOME, away_team=AWAY)
     assert set(board["pinnacle"]) == {"Draw"}
-    assert unmapped == 1, "only the genuinely untranslatable row counts"
+    assert unmapped == 0, (
+        "a goalscorer line is not a broken h2h row. Cloudbet ships hundreds of "
+        "them per fixture and counting them buried the failures that matter"
+    )
+
+
+def test_an_unresolvable_outcome_in_a_market_we_model_is_a_real_failure():
+    rows = [("pinnacle", "h2h", "Some Other Club", None, 3.60, T0)]
+    board, unmapped = board_from_rows(rows, home_team=HOME, away_team=AWAY)
+    assert board == {}
+    assert unmapped == 1
 
 
 def test_the_live_price_lands_where_the_model_learned_a_coefficient():

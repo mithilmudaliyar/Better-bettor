@@ -38,13 +38,57 @@ from sklearn.metrics import log_loss
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from better_bettor.features import MARKETS, MATCH_ODDS, FeatureRow, build_features
+from better_bettor.features import (
+    BENCHMARK_BOOK,
+    MARKETS,
+    MATCH_ODDS,
+    FeatureRow,
+    build_features,
+)
 from better_bettor.storage import db
 
 # Features whose value is only known at kickoff. Excluded by default: including
 # them scores a model that saw the closing line while claiming to bet at the
 # open. Available deliberately, never accidentally.
 KICKOFF_ONLY_PREFIXES = ("closing_prob_", "drift_")
+
+# Features that describe the BOOK POPULATION rather than the match. Excluded
+# from the model by default — while remaining available to the market baseline
+# the model is scored against — because they do not survive the trip from the
+# archive to a live board, and because removing them turns out to help anyway.
+#
+# The skew is not subtle once it is looked at. The archive's recent seasons are
+# priced by two books; the live board carries twenty-two. So `books_priced` is
+# 2 in training and 22 in production, `consensus_spread_*` is ~0.002 against
+# ~0.008, and `best_price_overround` is +0.054 against -0.001 — taking the best
+# of twenty-two books strips the margin entirely. `market_prob_*` is worse
+# still: it is Pinnacle's price, and Pinnacle is not one of the twenty-two, so
+# it arrives as a median-imputed blank.
+#
+# Observed live before this exclusion existed: twenty-two books priced Newcastle
+# at home at 4.10 and the model, reading a live board through coefficients
+# fitted on a two-book one, called it 0.505. The consensus LEVEL was correct in
+# the feature row (0.252) — the population terms around it were what broke.
+#
+# Measured on the full archive, weighted walk-forward log loss:
+#
+#                      all features   without benchmark   without population
+#   EPL h2h                  0.9739              0.9717               0.9690
+#   EPL totals               0.6866              0.6866               0.6841
+#   Championship h2h         1.0495              1.0479               1.0450
+#
+# Better on all three, so this costs nothing. The de-vigged consensus LEVEL is
+# what transfers between book populations and it stays; how many books there
+# were and how much they disagreed does not, and goes. Pass `--without` with no
+# arguments to restore everything and re-measure.
+NON_TRANSFERABLE_PREFIXES = (
+    "market_prob_",             # one named book's price; absent live
+    "market_overround_open",    # that book's margin
+    "benchmark_vs_consensus_",  # that book against the field
+    "books_priced",             # 2 in the archive, 22 live
+    "consensus_spread_",        # dispersion scales with the number of books
+    "best_price_overround",     # best-of-N margin, and N differs by 10x
+)
 
 # Not a feature at all: the price a bet would settle at. Feeding the payout into
 # the model that decides whether to bet is circular, so it is excluded from the
@@ -149,6 +193,7 @@ def walk_forward(
     n_folds: int = 5,
     min_train_rows: int = MIN_TRAIN_ROWS,
     use_kickoff_only_features: bool = False,
+    without_features: tuple[str, ...] = NON_TRANSFERABLE_PREFIXES,
     calibrate: bool = False,
     market: str = MATCH_ODDS,
     edge_threshold: float = 0.02,
@@ -167,7 +212,7 @@ def walk_forward(
     definition = MARKETS[market]
     labels = definition.labels
     ordered = sorted(rows, key=lambda r: (r.kickoff, r.event_key))
-    names = _feature_names(ordered, use_kickoff_only_features)
+    names = _feature_names(ordered, use_kickoff_only_features, without_features)
     x = np.array([[_value(r.features.get(n)) for n in names] for r in ordered], dtype=float)
     y = np.array([labels.index(r.label) for r in ordered])
     prices = np.array([_market_row(r, definition) for r in ordered], dtype=float)
@@ -264,11 +309,24 @@ def _fit(x: np.ndarray, y: np.ndarray, *, seed: int, calibrate: bool = False):
     return pipeline.fit(x, y)
 
 
-def _feature_names(rows: list[FeatureRow], use_kickoff_only: bool) -> list[str]:
+def _feature_names(
+    rows: list[FeatureRow],
+    use_kickoff_only: bool,
+    without: tuple[str, ...] = NON_TRANSFERABLE_PREFIXES,
+) -> list[str]:
+    """The model's input columns.
+
+    `without` drops columns from the MODEL while leaving them available to the
+    market baseline. That asymmetry is the point: it answers "how much does the
+    model depend on this feature" without also removing the yardstick it is
+    being measured against.
+    """
     names = [n for n in sorted(rows[0].features) if not n.startswith(PAYOUT_PREFIX)]
-    if use_kickoff_only:
-        return names
-    return [n for n in names if not n.startswith(KICKOFF_ONLY_PREFIXES)]
+    if not use_kickoff_only:
+        names = [n for n in names if not n.startswith(KICKOFF_ONLY_PREFIXES)]
+    if without:
+        names = [n for n in names if not n.startswith(without)]
+    return names
 
 
 def _value(v: float | None) -> float:
@@ -490,6 +548,21 @@ def main(argv: list[str] | None = None) -> int:
         help="wrap the model in isotonic calibration (measurably worse here; see _fit)",
     )
     parser.add_argument(
+        "--without", nargs="*", default=list(NON_TRANSFERABLE_PREFIXES),
+        help=(
+            "feature name prefixes hidden from the MODEL while the market "
+            "baseline keeps them. Defaults to the features that do not survive "
+            "the trip to a live board; pass with no arguments to hide nothing"
+        ),
+    )
+    parser.add_argument(
+        "--benchmark", default=BENCHMARK_BOOK,
+        help=(
+            "which book supplies market_prob_*. Only useful as a book that also "
+            "exists in the live board, or the feature is absent at prediction time"
+        ),
+    )
+    parser.add_argument(
         "--edge-threshold", type=float, default=0.02,
         help="minimum model edge over the best available price before simulating a bet",
     )
@@ -501,11 +574,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"No historical matches for {args.league!r}. Run backfill first.")
         return 1
 
-    rows = build_features(matches, odds, market=args.market)
+    rows = build_features(matches, odds, market=args.market, benchmark=args.benchmark)
     report = walk_forward(
         rows,
         market=args.market,
         n_folds=args.folds,
+        without_features=tuple(args.without),
         edge_threshold=args.edge_threshold,
         use_kickoff_only_features=args.use_kickoff_only_features,
         calibrate=args.calibrate,
