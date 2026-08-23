@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-**Phases 0 and 1 complete. Phase 2 complete — feature store, first calibrated model and walk-forward backtest are running on real data for two markets.**
+**Phases 0-2 complete. Phase 3 in progress — the Phase A observation loop runs end to end against live odds.**
 
 ### Phase 1 — data layer (done, verified against live sources and a live DB)
 
@@ -30,9 +30,13 @@ Training data: EPL 2005/06–2025/26 and Championship 2005/06–2025/26 — 19,5
 
 | league / market | model | market | gap | bets | ROI | 95% CI |
 |---|---|---|---|---|---|---|
-| EPL h2h | 0.9739 | **0.9556** | +0.0183 | 5,901 | −0.12% | [−4.91%, +4.68%] |
-| EPL totals | 0.6866 | **0.6737** | +0.0130 | 1,744 | −5.07% | [−10.30%, +0.16%] |
-| Championship h2h | 1.0501 | **1.0380** | +0.0115 | 7,948 | −2.69% | [−6.07%, +0.69%] |
+| EPL h2h | 0.9690 | **0.9556** | +0.0134 | 5,147 | −2.94% | [−7.88%, +1.99%] |
+| EPL totals | 0.6841 | **0.6737** | +0.0104 | 1,574 | −3.96% | [−9.26%, +1.34%] |
+| Championship h2h | 1.0450 | **1.0380** | +0.0070 | 6,707 | −1.83% | [−5.30%, +1.63%] |
+
+(Numbers as of the Phase 3 work below, which narrowed every gap by removing
+features that could not exist at prediction time. The previous figures were
+0.9739 / 0.6866 / 1.0501.)
 
 Every interval includes zero. Section 18 would promote none of these, which is the correct outcome.
 
@@ -45,22 +49,100 @@ Every interval includes zero. Section 18 would promote none of these, which is t
 | Shot / shot-on-target / corner form | No help on either market, as ten columns or as four differentials. Reverted; numbers in `features.py`. |
 | 4× more history (2005/06 onward) | Closed none of the gap on its own. |
 | **Cross-book consensus + outlier** | **The one thing that worked.** Halved to thirded the gap on all three league/market combinations at once. |
+| Opponent-adjusted form (result − Elo expectation over 5 matches) | Worse both as an addition (0.9746) and as a replacement for raw form (0.9745) vs 0.9739. Elo already carries opponent strength via `elo_diff`; this re-expresses it with five matches of noise attached. Recorded in `features.py`. |
+| **Dropping every book-population feature** | **The second thing that worked, and it was found by running against live odds rather than by backtesting.** Improved all three combinations at once *and* removed a train/serve skew. See Phase 3 below. |
 
 Two bugs worth remembering, both found by measuring rather than by reading:
 - The model was scored on every test row while the market was scored only on the rows it priced. The unpriced matches are systematically harder, so the "gap" measured which rows each side skipped.
 - The ROI confidence interval was computed from aggregate return instead of per-bet profit, and reported EPL h2h as [−0.20%, −0.03%] — an interval excluding zero, exactly the condition Section 18 promotes on. Correctly computed it includes zero.
 
+### Phase 3 — Phase A lifecycle and paper trading (in progress)
+
+The observation loop runs end to end against live EPL odds:
+
+```bash
+uv run python -m better_bettor.ingest epl      # live board -> odds_quotes
+uv run python -m better_bettor.predict epl     # -> predictions (Phase A: stake 0)
+uv run python -m better_bettor.settle epl      # -> settlements + bankroll ledger
+uv run python -m better_bettor.status epl      # phase, calibration, ROI, bankroll
+```
+
+- `canonical.py` — live provider vocabularies (`soccer.match_odds/period=ft` +
+  `home`; `h2h` + `Manchester City`) translated into the archive's
+  (`h2h` + `Home`). Kept out of the connectors so a connector still records what
+  a provider actually said. An unrecognised market or outcome returns None and
+  is counted, never guessed.
+- `predict.py` — trains on the full archive, reads the live board, logs **every
+  outcome** with the price it could have been taken at. Logging only the picks
+  would build the calibration curve on the sample where the model is most
+  confident, and Phase A's exit is graded on calibration. Phase A stakes zero by
+  construction, not by a flag.
+- `settle.py` — three states. Void comes from the fixture's status, never from a
+  missing score; an unpublished result stays open.
+- `status.py` — hit rate, unit ROI and calibration kept apart (Section 17), each
+  with its own denominator. `--advance` moves A → B and records why; it stops
+  there, because B → C is the Section 18 gate.
+- Ledger writes/reads in `storage/db.py`; `paper.calibration_error` alongside
+  the criteria it feeds.
+
+**The finding that matters, and it only appeared once real odds were involved.**
+Twenty-two books priced Newcastle at home at 4.10; the model said 0.505. The
+consensus *level* in the feature row was correct (0.252). What broke were the
+features describing the book population around it:
+
+| feature | archive (recent seasons) | live board |
+|---|---|---|
+| `books_priced` | 2 | 22 |
+| `consensus_spread_*` | ~0.002 | ~0.008 |
+| `best_price_overround` | +0.054 | −0.001 |
+| `market_prob_*` | Pinnacle | absent — Pinnacle is not one of the 22 |
+
+Those are now excluded from the model by default (`NON_TRANSFERABLE_PREFIXES`
+in `backtest.py`) while remaining available to the market baseline. Doing so
+**improved all three league/market combinations**, so it cost nothing. The same
+live run now reads Newcastle 0.217 against a market of ~0.24.
+
+Two guards came out of the same run: a fixture priced by fewer than three books
+is not predicted on (its main input is missing, which is not the same as a
+weaker prediction), and a quote from a market we do not model no longer counts
+as a translation failure — Cloudbet ships hundreds of goalscorer and handicap
+lines per fixture, and counting them reported ~400 failures per event.
+
+**245 tests passing, lint clean.** The registry now carries nine leagues
+(E0/E1/E2/E3/SC0/SP1/D1/I1/F1); every provider key was confirmed against the
+live provider rather than recalled.
+
 ### Known issues / open decisions for the user
 
 1. **Fabricated rows sit in the working database.** An earlier insert benchmark wrote ~3,200 rows under `provider='bench'` into `odds_quotes`, and integration tests wrote `ek-*` events before they were isolated. The table is append-only by trigger, so removing them means either temporarily disabling that trigger or recreating the volume (losing genuine observations). **Nothing is deleted without your say-so.** They are identifiable: `provider='bench'`, and `events.event_key` starting `ek-`/`e1`/matching `hullcity<hex>`. Integration tests now run against `betterbettor_test`, so no new pollution is being created.
 2. **Legacy event keys** from before the canonical-league fix (`soccer_epl:...`, `soccer-england-premier-league:...`) also remain in `events`. Same call as above.
-3. The second "Odds API" provider (64-char key, parked as `ODDSAPI_ALT_KEY`) still needs its issuing domain confirmed before a connector can target it. Its quota may relieve the 500/month ceiling.
+3. **Duplicate event rows for the same fixture, seen live.** The 2026-08-23 EPL
+   board produced both `epl:2026-08-23:brightonandhovealbion:astonvilla` and
+   `epl:2026-08-23:brightonhovealbion:astonvilla`, and both `...:afcbournemouth`
+   and `...:bournemouth`. Only one of each carries quotes; the other sits in
+   `events` with `status='scheduled'` and shows up in the upcoming-fixture list
+   with no price. The prediction runner's "no live price, skipped" note catches
+   it, so nothing wrong is predicted — but the fixture list is polluted and the
+   cross-provider consensus for that match is split across two keys. Needs
+   diagnosing at ingestion (whether the alias map is being applied on both
+   paths) rather than filtering downstream.
+4. The second "Odds API" provider (64-char key, parked as `ODDSAPI_ALT_KEY`) still needs its issuing domain confirmed before a connector can target it. Its quota may relieve the 500/month ceiling.
 
 ### Next, in order
 
-- More signal, since the cross-book work showed where it lives: closing-line consensus as a *training target* rather than a feature (predicting where the line moves is a different and easier problem than predicting the match), opponent-adjusted form, promoted/relegated team handling, and per-book bias terms.
-- More leagues: E2/E3/SC0/SP1/D1/I1/F1 are all one registry entry plus one `backfill` command each. Each needs a `team_aliases` block.
-- Phase 3: Phase A/B lifecycle + paper-trading engine wired to live odds.
+- **Backfill the seven new leagues.** The registry entries exist and are
+  verified; each needs one `backfill <league> 0506 ... 2526` run. That roughly
+  quadruples the training data and gives the promotion gate more than two
+  league/market combinations to grade.
+- **Run the Phase A loop on a schedule.** `ingest` → `predict` → `settle` is
+  currently three manual commands; Phase A needs 14 days and 200 resolved
+  predictions before `status --advance` will move anything, and that clock only
+  runs if the loop does.
+- Diagnose the duplicate event keys above before they contaminate more matches.
+- More signal, since the cross-book work showed where it lives: closing-line
+  consensus as a *training target* rather than a feature (predicting where the
+  line moves is a different and easier problem than predicting the match),
+  promoted/relegated team handling, and per-book bias terms.
 - API-FOOTBALL connector as the first `StatsSource`/`NewsSource` (free tier: seasons 2022–2024, 100 req/day — Phase 2 training context, not live Phase A/B).
 
 Gotcha: `docker compose` fails from the Bash tool (`docker-credential-desktop` not on the MSYS PATH). **Use the PowerShell tool for docker commands.**
