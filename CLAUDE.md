@@ -395,7 +395,35 @@ open item, not a completed one, and the ordering above is coverage only.
   betting splits (bet-count % vs money % per side). None of the three connected
   odds providers exposes them. The spec is explicit that this is flagged as
   pending rather than faked with placeholder data.
-- API-FOOTBALL connector as the first `StatsSource`/`NewsSource` (free tier: seasons 2022–2024, 100 req/day — Phase 2 training context, not live Phase A/B).
+- API-FOOTBALL connector as the first `StatsSource`/`NewsSource`. **Access
+  audited 2026-08-23 by probing, not by reading the pricing page** (Section 23
+  requires the audit before a phase that adds a dependency):
+
+  | check | result |
+  |---|---|
+  | `/status` | 200, plan **Free**, active to 2027-08-22, **100 requests/day** |
+  | `/leagues?id=39` | seasons 2019–2026 are *listed* |
+  | `/injuries?league=39&season=2023` | **3,853 records** |
+  | `/injuries?league=39&season=2025` | **0 — "Free plans do not have access to this season, try from 2022 to 2024"** |
+  | `/injuries?league=39&season=2026` | same refusal |
+
+  **The season list lies about what the plan can fetch**, which is exactly why
+  this was probed. The consequence is decisive for how the connector is used:
+  **it cannot carry a live team-news signal at all.** Live Phase A/B fixtures
+  are 2025/26 and the plan refuses those seasons.
+
+  That does *not* make it useless, because the question it would answer is
+  historical anyway: **does team news add anything over the market price?** Test
+  it on 2022–2024 with `blend`. If the weight is zero there, the avenue closes
+  and no paid plan is worth buying. If it is not zero, the finding justifies the
+  upgrade — which is the right order to spend money in.
+
+  One trap to design around when that experiment happens: `/injuries` is keyed
+  to a fixture and reflects team news *at kickoff*. The archive's
+  `market_prob_*` is an **opening** price, often days earlier. Joining them
+  naively gives the model information the opening price could not have had — a
+  look-ahead against the baseline rather than against the outcome, which is
+  subtler than the usual kind and would look like a genuine edge.
 
 Gotcha: `docker compose` fails from the Bash tool (`docker-credential-desktop` not on the MSYS PATH). **Use the PowerShell tool for docker commands.**
 
