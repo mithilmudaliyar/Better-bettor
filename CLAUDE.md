@@ -193,6 +193,47 @@ does not know enough. It is also why `clv` measures `vig_per_outcome` on the
 same picks the drift is measured on and prints it directly beneath — a gate
 stopping at "the interval excludes zero" would have promoted all three.
 
+**The decisive measurement: the model's disagreement with the market is worth
+about nothing (`blend.py`).** The backtest asks whether the model beats the
+market — no, on all eighteen. `blend` asks the sharper question: does the
+model's *disagreement* carry any information? Blend `w * model + (1-w) * market`
+and find the `w` that minimises log loss. A model that knows something the price
+does not earns `w > 0` even where it loses head to head.
+
+```
+9 of 18 combinations give the model ZERO weight
+best: serie_a h2h at w=0.45, gaining 0.0013 log loss
+every other gain <= 0.0006
+```
+
+**And the weight is fitted ON the rows it is scored on**, deliberately — that
+favours the model, so these are upper bounds; an out-of-sample weight could only
+do worse. Serie A is also the combination that was closest in the backtest, and
+it is the maximum of eighteen searches, which is where a maximum tends to land.
+
+The diagnostic that led there, on the subset the simulator actually bets:
+
+| | bets | model p | market p | observed |
+|---|---|---|---|---|
+| la_liga totals Over | 1,774 | 0.551 | **0.444** | **43.9%** |
+| epl totals Over | 1,596 | 0.605 | **0.510** | **51.0%** |
+
+The market's number is the observed frequency almost exactly. The model's is
+8–11 points above it, on every side it bets, in both leagues. The selection rule
+bets precisely where the model is most above the market, so the bets are a
+sample of the model's largest positive errors — and the market being right
+*in that sample* is the finding.
+
+**Two things this settles, and they should shape everything after it:**
+
+1. **More features on the same public data will not close the gap.** The gap is
+   not a missing feature; it is that everything the model adds on top of the
+   price is noise. Section 8's "understanding layer" has to mean a signal the
+   market has not already absorbed — not a better summary of one it has.
+2. **Nothing will pass the Section 19 gate on this evidence, and that is the
+   gate working.** Three leagues have statistically real CLV and fail on the
+   vig; now the blend says even their disagreement is worth ≤0.05 weight.
+
 **The Section 19 gate is built (`gate.py`), and it counts its own family size.**
 That was the open item: `backtest --family-size N` is a number a human has to
 remember, and the one run where it is forgotten is the run that promotes noise.
@@ -235,7 +276,7 @@ running `cycle` against real odds and reading the output.
   down: that one asked "is this a market we model?", this one forgot the LINE
   is part of that question.
 
-**351 tests passing, lint clean.** The registry now carries nine leagues
+**369 tests passing, lint clean.** The registry now carries nine leagues
 (E0/E1/E2/E3/SC0/SP1/D1/I1/F1); every provider key was confirmed against the
 live provider rather than recalled.
 
@@ -320,20 +361,37 @@ open item, not a completed one, and the ordering above is coverage only.
   means repeat ticks no longer inflate the resolved count, so extra frequency
   buys nothing but quota — and odds-api.io's free plan is 100 requests/hour.
   Hourly is comfortably inside it for one league; nine leagues hourly is not.
-- **Decide what to do about La Liga totals.** It is the only one of the
-  eighteen whose corrected interval excludes zero, and it does so on the losing
-  side (-8.38%, [-16.16%, -0.59%]). A market the system can reliably lose on is
-  information, not just a null: either the features are wrong for it in a
-  diagnosable way, or the book's totals line there is unusually sharp. Worth one
-  investigation before adding more leagues.
+- **Find a signal the market has not already absorbed — this is now the only
+  path, and `blend.py` is why.** Everything the model adds on top of the price
+  is noise, so a tenth feature engineered from the same public archive will not
+  help, and the honest expectation for any such attempt is a `blend` weight of
+  zero. Test candidates *with `blend`* before investing in them: if the weight
+  stays at zero, the signal is already in the price. Ranked by how likely they
+  are to carry something the price does not:
+  1. **Closing-line consensus as a training TARGET** rather than a feature.
+     Predicting where the line moves is a different and much easier problem than
+     predicting the match, and the three leagues with real CLV say there is some
+     signal there. Note the honest ceiling in advance: their drift was 4–8×
+     smaller than the vig, so this is a route to a better *model*, not
+     automatically to a profitable one.
+  2. **Team news before the market prices it** — the API-FOOTBALL connector
+     below. Lineups and injuries are the classic case of information that
+     reaches a price with a lag.
+  3. Telegram tips (Section 7) and betting splits (Section 17), both of which
+     are non-price information by construction.
+  4. Promoted/relegated team handling and per-book bias — cheap, but they are
+     refinements of public data, so expect them to score like the rest.
+- **La Liga totals is worth one look.** It is the only one of the eighteen whose
+  corrected interval excludes zero, on the losing side (-8.38%,
+  [-16.16%, -0.59%]), and the per-side diagnostic above shows why: the model
+  says 0.551 on Over where the market says 0.444 and the truth is 43.9%. A
+  market the system reliably loses on is information — either the features are
+  wrong for it diagnosably, or that book's totals line is unusually sharp.
 - ~~Backfill the two markets across the seven new leagues~~ **done** — totals is
   backtested on all nine, so the 18-combination family is measured rather than
   assumed. Table above.
 - Finish the Phase 0/1 audit's popularity half against a citable source, then
   decide the next sport on both halves rather than one.
-- More signal: closing-line consensus as a *training target* rather than a
-  feature (predicting where the line moves is a different and easier problem
-  than predicting the match), promoted/relegated team handling, per-book bias.
 - **Section 17 behavioral analysis stays pending**: it needs a source carrying
   betting splits (bet-count % vs money % per side). None of the three connected
   odds providers exposes them. The spec is explicit that this is flagged as
@@ -359,6 +417,7 @@ uv run python -m better_bettor.cycle epl               # one Phase A turn (inges
 uv run python -m better_bettor.clv epl --family-size 18 # closing-line value
 uv run python -m better_bettor.gate epl                # Section 19 gate, report only
 uv run python -m better_bettor.gate epl --apply        # ...and record the promotion/demotion
+uv run python -m better_bettor.blend --all             # how much weight the model deserves
 ```
 
 Docker (PowerShell, not Bash — see gotcha above):
