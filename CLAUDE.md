@@ -224,12 +224,24 @@ bets precisely where the model is most above the market, so the bets are a
 sample of the model's largest positive errors — and the market being right
 *in that sample* is the finding.
 
+**Read the result precisely, because the model's own inputs matter here.** The
+17 columns it actually receives are `consensus_prob_{home,draw,away}`, four Elo
+columns, six form columns, two rest-days and two matches-played. So **the model
+already has a price** — the cross-book consensus — and what it does *not* have
+is the benchmark book's own `market_prob_*`, which is exactly what the baseline
+is. The precise finding is therefore:
+
+> A model given the cross-book consensus plus Elo, form and rest adds nothing to
+> the benchmark book's price. Not that a model without price information failed —
+> that everything *non-price* it carries is worth ~zero on top of a price.
+
 **Two things this settles, and they should shape everything after it:**
 
-1. **More features on the same public data will not close the gap.** The gap is
-   not a missing feature; it is that everything the model adds on top of the
-   price is noise. Section 8's "understanding layer" has to mean a signal the
-   market has not already absorbed — not a better summary of one it has.
+1. **More features on the same public data will not close the gap.** Elo, form
+   and rest days are the non-price half of the feature store, and the blend
+   prices that half at approximately nothing. Section 8's "understanding layer"
+   has to mean a signal the market has not already absorbed — not a better
+   summary of one it has.
 2. **Nothing will pass the Section 19 gate on this evidence, and that is the
    gate working.** Three leagues have statistically real CLV and fail on the
    vig; now the blend says even their disagreement is worth ≤0.05 weight.
