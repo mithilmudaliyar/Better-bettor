@@ -1,0 +1,164 @@
+"""One Phase A turn: ingest -> predict -> settle, in that order.
+
+    uv run python -m better_bettor.cycle epl
+    uv run python -m better_bettor.cycle epl --market totals
+
+Phase A needs 14 days and 200 resolved predictions before `status --advance`
+moves anything, and that clock only runs while the loop does. Three separate
+commands is three chances to forget one, so this is the single entry point a
+scheduler calls. It is deliberately NOT a daemon: an external scheduler that
+already handles restarts, logging and machine reboots is a better one than
+anything this file would grow into, and Section 23 puts the always-on service
+in Phase 6 rather than here.
+
+**A failed step is reported as failed and does not stop the ones after it.**
+Those are two separate rules and both matter. Settlement reads results that are
+already in the database, so an odds provider being down is no reason to skip it
+- yesterday's matches still finished. But a step that failed must never be
+summarised as a step that found nothing, which is Section 4's governing rule
+applied to the loop: a failure to observe is not an observation of nothing.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import traceback
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+from better_bettor.features import MARKETS, MATCH_ODDS
+from better_bettor.storage import db
+
+
+@dataclass(frozen=True)
+class StepResult:
+    """What one step did, or why it could not.
+
+    `error` is the distinction the whole module exists to preserve: a step with
+    `error=None` and a summary of "0 quotes" genuinely observed nothing, while a
+    step with an error observed nothing about whether there was anything to
+    observe.
+    """
+
+    name: str
+    summary: str
+    error: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None
+
+
+def _step(name: str, work: Callable[[], str]) -> StepResult:
+    """Run one step, converting a crash into a reported failure.
+
+    Broad `except` on purpose, and narrowly scoped: a provider timeout, a schema
+    surprise and a bug in our own code all mean the same thing to the loop -
+    this step did not happen - and any of them killing the process would take
+    settlement down with it. The traceback is kept rather than discarded, so the
+    failure is diagnosable instead of merely counted.
+    """
+    try:
+        return StepResult(name, work())
+    except Exception as exc:  # noqa: BLE001 - see docstring
+        return StepResult(
+            name,
+            "did not run",
+            error=f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}",
+        )
+
+
+def run(
+    league: str, *, market: str = MATCH_ODDS, dry_run: bool = False
+) -> list[StepResult]:
+    """One full turn.
+
+    Order matters: ingest before predict so the model sees the freshest board,
+    and settle last so a fixture that finished during this turn is resolved in
+    it rather than waiting for the next one.
+    """
+    from better_bettor import ingest as ingest_module
+    from better_bettor import predict as predict_module
+    from better_bettor import settle as settle_module
+
+    results = [
+        _step("ingest", lambda: _describe_ingest(ingest_module.ingest(league, None)))
+    ]
+
+    with db.connect() as conn:
+        results.append(
+            _step(
+                "predict",
+                lambda: _describe_predict(
+                    *predict_module.run(conn, league, market=market, dry_run=dry_run)
+                ),
+            )
+        )
+        results.append(
+            _step(
+                "settle",
+                lambda: _describe_settle(
+                    settle_module.run(conn, league, market=market)
+                ),
+            )
+        )
+    return results
+
+
+def _describe_ingest(exit_code: int) -> str:
+    # `ingest` reports through an exit code rather than a value. A non-zero one
+    # is a failure of the step, so it is raised into the step's error rather
+    # than printed as a summary of what the step accomplished.
+    if exit_code != 0:
+        raise RuntimeError(f"ingest exited {exit_code}")
+    return "live board ingested"
+
+
+def _describe_predict(picks, notes) -> str:
+    detail = f"{len(picks)} outcomes logged"
+    return f"{detail}; {len(notes)} note(s)" if notes else detail
+
+
+def _describe_settle(tally) -> str:
+    return str(tally)
+
+
+def render(
+    league: str, market: str, results: list[StepResult], *, now: datetime
+) -> str:
+    lines = [f"Phase A cycle - {league}, {market}  ({now:%Y-%m-%d %H:%M} UTC)", ""]
+    for result in results:
+        mark = "ok  " if result.ok else "FAIL"
+        lines.append(f"  [{mark}] {result.name:<8} {result.summary}")
+    failed = [r for r in results if not r.ok]
+    if failed:
+        lines += ["", "  Failures, in full:"]
+        for result in failed:
+            lines += ["", f"  --- {result.name} ---", *result.error.splitlines()]
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+    parser = argparse.ArgumentParser(description="One Phase A cycle.")
+    parser.add_argument("league", help="registry league key, e.g. 'epl'")
+    parser.add_argument("--market", default=MATCH_ODDS, choices=sorted(MARKETS))
+    parser.add_argument(
+        "--dry-run", action="store_true", help="predict without writing predictions"
+    )
+    args = parser.parse_args(argv)
+
+    results = run(args.league, market=args.market, dry_run=args.dry_run)
+    print(render(args.league, args.market, results, now=datetime.now(UTC)))
+    # Non-zero when ANY step failed, so a scheduler notices. A turn where every
+    # step ran and found nothing to do is a success, not a failure.
+    return 0 if all(r.ok for r in results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

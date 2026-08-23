@@ -1,0 +1,163 @@
+"""The Phase A cycle (ingest -> predict -> settle).
+
+The loop exists so the Phase A clock keeps running unattended, which makes its
+failure behaviour matter more than its success behaviour. Two rules, tested here
+because both are easy to lose: a step that fails must not stop the ones after
+it, and a step that failed must never be summarised as one that found nothing.
+"""
+
+from contextlib import contextmanager
+from datetime import UTC, datetime
+
+import pytest
+
+from better_bettor import cycle
+from better_bettor.cycle import StepResult, _step, render, run
+
+NOW = datetime(2026, 8, 24, 9, 0, tzinfo=UTC)
+
+
+def throwing(exc):
+    """A zero-argument callable that raises, for the step-failure tests."""
+
+    def raise_it(*_args, **_kwargs):
+        raise exc
+
+    return raise_it
+
+
+@pytest.fixture
+def stubbed(monkeypatch):
+    """Replace the three steps with recorders. Returns the call log."""
+    calls: list[str] = []
+
+    @contextmanager
+    def fake_connect(*_a, **_k):
+        yield object()
+
+    monkeypatch.setattr(cycle.db, "connect", fake_connect)
+
+    def ingest(_league, _providers):
+        calls.append("ingest")
+        return 0
+
+    def predict(_conn, _league, *, market, dry_run=False):
+        calls.append("predict")
+        return [object(), object()], []
+
+    def settle(_conn, _league, *, market):
+        calls.append("settle")
+        return "1 won, 1 lost"
+
+    monkeypatch.setattr("better_bettor.ingest.ingest", ingest)
+    monkeypatch.setattr("better_bettor.predict.run", predict)
+    monkeypatch.setattr("better_bettor.settle.run", settle)
+    return calls
+
+
+# --------------------------------------------------------------------------
+# Order and completion
+# --------------------------------------------------------------------------
+
+
+def test_the_three_steps_run_in_order(stubbed):
+    # Ingest first so predict sees the freshest board; settle last so a fixture
+    # that finished during the turn resolves in it.
+    results = run("epl")
+    assert stubbed == ["ingest", "predict", "settle"]
+    assert [r.name for r in results] == ["ingest", "predict", "settle"]
+    assert all(r.ok for r in results)
+
+
+def test_a_failed_ingest_does_not_stop_settlement(stubbed, monkeypatch):
+    # A provider being down says nothing about whether yesterday's matches
+    # finished, and those results are already in the database.
+    monkeypatch.setattr(
+        "better_bettor.ingest.ingest", throwing(TimeoutError("provider unreachable"))
+    )
+
+    results = run("epl")
+    assert stubbed == ["predict", "settle"]
+    assert results[0].name == "ingest" and not results[0].ok
+    assert all(r.ok for r in results[1:])
+
+
+def test_a_non_zero_ingest_exit_code_is_a_failure_not_a_summary(stubbed, monkeypatch):
+    monkeypatch.setattr("better_bettor.ingest.ingest", lambda _league, _p: 2)
+    results = run("epl")
+    assert not results[0].ok
+    assert "exited 2" in results[0].error
+
+
+def test_a_failed_predict_does_not_stop_settlement(stubbed, monkeypatch):
+    monkeypatch.setattr("better_bettor.predict.run", throwing(ValueError("no model")))
+    results = run("epl")
+    assert stubbed == ["ingest", "settle"]
+    assert not results[1].ok
+    assert results[2].ok
+
+
+# --------------------------------------------------------------------------
+# A failure is never a quiet nothing
+# --------------------------------------------------------------------------
+
+
+def test_a_failed_step_is_not_reported_as_having_found_nothing():
+    failed = _step("ingest", throwing(RuntimeError("down")))
+    assert not failed.ok
+    # The distinction the module exists for: this must not read as "0 quotes".
+    assert failed.summary == "did not run"
+    assert "RuntimeError" in failed.error
+
+
+def test_a_step_that_genuinely_found_nothing_is_a_success():
+    quiet = _step("predict", lambda: "0 outcomes logged")
+    assert quiet.ok
+    assert quiet.error is None
+
+
+def test_the_traceback_is_kept_rather_than_only_the_message():
+    failed = _step("ingest", throwing(RuntimeError("down")))
+    assert "Traceback" in failed.error
+
+
+# --------------------------------------------------------------------------
+# Reporting
+# --------------------------------------------------------------------------
+
+
+def test_a_clean_turn_renders_without_a_failure_section(stubbed):
+    text = render("epl", "h2h", run("epl"), now=NOW)
+    assert "[ok  ] ingest" in text
+    assert "Failures" not in text
+
+
+def test_a_failed_turn_prints_the_failure_in_full():
+    results = [
+        StepResult("ingest", "did not run", error="TimeoutError: gone\nTraceback..."),
+        StepResult("settle", "1 won"),
+    ]
+    text = render("epl", "h2h", results, now=NOW)
+    assert "[FAIL] ingest" in text
+    assert "TimeoutError: gone" in text
+    assert "[ok  ] settle" in text
+
+
+def test_the_exit_code_is_non_zero_only_when_a_step_failed(stubbed, monkeypatch):
+    assert cycle.main(["epl"]) == 0
+
+    monkeypatch.setattr("better_bettor.settle.run", throwing(RuntimeError("db gone")))
+    assert cycle.main(["epl"]) == 1
+
+
+def test_a_turn_that_finds_nothing_to_do_still_exits_zero(stubbed, monkeypatch):
+    # An empty board out of season is not a failure, and a scheduler that
+    # treated it as one would alert every night for months.
+    monkeypatch.setattr(
+        "better_bettor.predict.run",
+        lambda _c, _league, *, market, dry_run=False: ([], []),
+    )
+    monkeypatch.setattr(
+        "better_bettor.settle.run", lambda _c, _league, *, market: "nothing to settle"
+    )
+    assert cycle.main(["epl"]) == 0
