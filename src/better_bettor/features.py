@@ -153,8 +153,33 @@ def build_features(
     state but are not emitted — a form feature over two matches is noise wearing
     a feature's clothes.
     """
-    odds_by_event = odds_by_event or {}
-    definition = MARKETS[market]
+    rows, _state = _accumulate(
+        matches,
+        odds_by_event or {},
+        min_history=min_history,
+        definition=MARKETS[market],
+        benchmark=benchmark,
+    )
+    return rows
+
+
+def _accumulate(
+    matches: list[dict[str, Any]],
+    odds_by_event: dict[str, dict[str, dict[str, float | None]]],
+    *,
+    min_history: int,
+    definition: MarketDefinition,
+    benchmark: str,
+) -> tuple[list[FeatureRow], dict[str, _TeamState]]:
+    """Walk the history once, returning the rows *and* the state left behind.
+
+    The state is the only thing an upcoming fixture needs and the only thing
+    `build_features` used to throw away: everything known about both teams after
+    the last finished match and before the next one. Extracted rather than
+    duplicated, because a second walk written separately is a second place for
+    the ordering guarantee above to be broken — and the second one would be
+    broken silently, since an unplayed match has no result to contradict.
+    """
     state: dict[str, _TeamState] = defaultdict(_TeamState)
     rows: list[FeatureRow] = []
 
@@ -188,7 +213,7 @@ def build_features(
         # no-look-ahead guarantee.
         _apply_result(home, away, match)
 
-    return rows
+    return rows, state
 
 
 def _team_features(
@@ -376,3 +401,100 @@ def _rest_days(last: datetime | None, kickoff: datetime) -> float | None:
     # typical gap would be a guess dressed as an observation.
     return INSUFFICIENT if last is None else (kickoff - last).total_seconds() / 86400.0
 
+
+
+@dataclass(frozen=True)
+class UpcomingRow:
+    """A fixture that has not been played, as it looks right now.
+
+    Deliberately not a `FeatureRow` with the label left blank. A label is the
+    one thing that separates a training example from a prediction request, and
+    a type that can be either invites a row with no outcome to be handed to
+    something that scores outcomes.
+    """
+
+    event_key: str
+    league_key: str
+    kickoff: datetime
+    home_team: str
+    away_team: str
+    features: dict[str, float | None]
+    # True when one of the teams has fewer than `min_history` prior results.
+    # The model was trained only on matches where both did, so a prediction here
+    # is out of distribution. Flagged rather than dropped: the caller decides,
+    # and either way the reason is visible (Section 2).
+    insufficient_history: bool
+
+
+def upcoming_features(
+    matches: list[dict[str, Any]],
+    fixtures: list[dict[str, Any]],
+    boards: dict[str, dict[str, dict[str, dict[str, float | None]]]] | None = None,
+    *,
+    min_history: int = FORM_WINDOW,
+    market: str = MATCH_ODDS,
+    benchmark: str = BENCHMARK_BOOK,
+) -> list[UpcomingRow]:
+    """Feature rows for fixtures that have not kicked off yet.
+
+    `matches` is the finished history, `fixtures` the upcoming ones (event_key,
+    league_key, home_team, away_team, and a `kickoff` or `commence_time`), and
+    `boards` maps event_key to the live board in the same shape the historical
+    odds take.
+
+    The team state comes from exactly the same walk that produces training rows,
+    which is the property that matters: a live prediction and the backtest row
+    it will one day become are built by one piece of code, so a feature can not
+    mean one thing in training and another in production. That divergence is the
+    classic way a backtested edge evaporates on contact with live data, and it
+    is normally invisible because both halves look correct in isolation.
+
+    Note what this does NOT do: advance state between two upcoming fixtures for
+    the same team. If a club plays twice inside the horizon, the second fixture
+    is featurized as though the first had not happened — which is true, because
+    it has not.
+    """
+    definition = MARKETS[market]
+    _rows, state = _accumulate(
+        matches, {}, min_history=min_history, definition=definition, benchmark=benchmark
+    )
+    boards = boards or {}
+
+    upcoming: list[UpcomingRow] = []
+    for fixture in sorted(
+        fixtures, key=lambda f: (_kickoff_of(f), f["event_key"])
+    ):
+        kickoff = _kickoff_of(fixture)
+        home = state[fixture["home_team"]]
+        away = state[fixture["away_team"]]
+        upcoming.append(
+            UpcomingRow(
+                event_key=fixture["event_key"],
+                league_key=fixture["league_key"],
+                kickoff=kickoff,
+                home_team=fixture["home_team"],
+                away_team=fixture["away_team"],
+                features={
+                    **_team_features(home, away, kickoff),
+                    **_market_features(
+                        boards.get(fixture["event_key"], {}), definition, benchmark
+                    ),
+                },
+                insufficient_history=(
+                    home.played < min_history or away.played < min_history
+                ),
+            )
+        )
+    return upcoming
+
+
+def _kickoff_of(fixture: dict[str, Any]) -> datetime:
+    """The archive calls it `kickoff`, the events table calls it
+    `commence_time`. Accepting both here beats renaming a column that other
+    code already reads, and beats every caller remembering which is which."""
+    kickoff = fixture.get("kickoff") or fixture.get("commence_time")
+    if kickoff is None:
+        raise KeyError(
+            f"fixture {fixture.get('event_key')!r} has neither kickoff nor commence_time"
+        )
+    return kickoff

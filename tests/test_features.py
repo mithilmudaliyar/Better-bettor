@@ -9,7 +9,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from better_bettor.features import ELO_START, FORM_WINDOW, TOTALS, build_features
+from better_bettor.features import (
+    ELO_START,
+    FORM_WINDOW,
+    TOTALS,
+    build_features,
+    upcoming_features,
+)
 
 START = datetime(2024, 8, 1, 15, 0, tzinfo=UTC)
 
@@ -271,3 +277,134 @@ def test_the_best_available_price_beats_any_single_book_on_margin():
     )
     row = _row_for(matches, odds)
     assert row.features["best_price_overround"] < row.features["market_overround_open"]
+
+
+# --------------------------------------------------------------------------
+# Fixtures that have not been played (Section 11 Phase A)
+# --------------------------------------------------------------------------
+
+
+def _played(n, *, home, away, home_goals=1, away_goals=0, day=1):
+    return {
+        "event_key": f"m{n}",
+        "league_key": "epl",
+        "kickoff": datetime(2026, 1, day, 15, 0, tzinfo=UTC),
+        "home_team": home,
+        "away_team": away,
+        "home_goals": home_goals,
+        "away_goals": away_goals,
+    }
+
+
+def _season(home="Arsenal", away="Chelsea", count=12):
+    return [
+        _played(i, home=home, away=away, day=i + 1)
+        for i in range(count)
+    ]
+
+
+def test_an_upcoming_fixture_is_featurized_from_the_same_state_as_training():
+    """The point of sharing the walk: the live row and the backtest row it will
+    become must be produced by one piece of code, or a feature quietly means
+    two different things."""
+    history = _season()
+    trained = build_features(history, min_history=2)
+    upcoming = upcoming_features(
+        history,
+        [
+            {
+                "event_key": "next",
+                "league_key": "epl",
+                "home_team": "Arsenal",
+                "away_team": "Chelsea",
+                "commence_time": datetime(2026, 2, 1, 15, 0, tzinfo=UTC),
+            }
+        ],
+        min_history=2,
+    )
+    assert len(upcoming) == 1
+    row = upcoming[0]
+    assert not row.insufficient_history
+    # Arsenal won every match in the fixture history, so its Elo has climbed
+    # above the away side's — the state carried forward, not reset.
+    assert row.features["elo_home"] > row.features["elo_away"]
+    assert set(trained[0].features) <= set(row.features)
+
+
+def test_a_team_with_no_history_is_flagged_rather_than_predicted_on_silently():
+    upcoming = upcoming_features(
+        _season(),
+        [
+            {
+                "event_key": "promoted",
+                "league_key": "epl",
+                "home_team": "Arsenal",
+                "away_team": "Newly Promoted FC",
+                "commence_time": datetime(2026, 2, 1, 15, 0, tzinfo=UTC),
+            }
+        ],
+        min_history=5,
+    )
+    assert upcoming[0].insufficient_history is True
+    assert upcoming[0].features["form_points_away"] is None
+
+
+def test_a_live_board_produces_the_same_market_features_training_saw():
+    board = {
+        "pinnacle": {
+            "Home": {"open": 2.0, "close": None},
+            "Draw": {"open": 4.0, "close": None},
+            "Away": {"open": 4.0, "close": None},
+        }
+    }
+    row = upcoming_features(
+        _season(),
+        [
+            {
+                "event_key": "next",
+                "league_key": "epl",
+                "home_team": "Arsenal",
+                "away_team": "Chelsea",
+                "commence_time": datetime(2026, 2, 1, 15, 0, tzinfo=UTC),
+            }
+        ],
+        {"next": board},
+        min_history=2,
+    )[0]
+    assert row.features["market_prob_home"] == pytest.approx(0.5)
+    assert row.features["best_price_home"] == 2.0
+    # No closing price exists for a match that has not been played, and none is
+    # invented from the live one.
+    assert row.features["closing_prob_home_at_kickoff"] is None
+
+
+def test_two_upcoming_fixtures_for_one_team_do_not_advance_its_state():
+    """The second fixture is featurized as though the first had not happened,
+    because it has not."""
+    fixtures = [
+        {
+            "event_key": "a",
+            "league_key": "epl",
+            "home_team": "Arsenal",
+            "away_team": "Chelsea",
+            "commence_time": datetime(2026, 2, 1, 15, 0, tzinfo=UTC),
+        },
+        {
+            "event_key": "b",
+            "league_key": "epl",
+            "home_team": "Arsenal",
+            "away_team": "Chelsea",
+            "commence_time": datetime(2026, 2, 8, 15, 0, tzinfo=UTC),
+        },
+    ]
+    first, second = upcoming_features(_season(), fixtures, min_history=2)
+    assert first.features["elo_home"] == second.features["elo_home"]
+    assert first.features["matches_played_home"] == second.features["matches_played_home"]
+
+
+def test_a_fixture_with_no_kickoff_at_all_is_an_error_not_a_guess():
+    with pytest.raises(KeyError):
+        upcoming_features(
+            _season(),
+            [{"event_key": "x", "league_key": "epl", "home_team": "A", "away_team": "B"}],
+        )
