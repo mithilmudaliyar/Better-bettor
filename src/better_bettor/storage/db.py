@@ -370,3 +370,242 @@ def load_training_matches(
             }
 
     return matches, odds
+
+
+# --------------------------------------------------------------------------
+# Live board and lifecycle ledger (Sections 11, 12)
+# --------------------------------------------------------------------------
+
+
+def load_upcoming_fixtures(
+    conn: psycopg.Connection, league_key: str, *, within_hours: int = 72
+) -> list[dict[str, Any]]:
+    """Fixtures that have not kicked off yet, nearest first.
+
+    Bounded by a horizon rather than open-ended: a price quoted three weeks out
+    is real, but the feature the model learned was an opening price days before
+    kickoff, and the further from that the live board sits the less the learned
+    coefficient means. The horizon makes that judgement visible and adjustable
+    instead of implicit.
+
+    Postponed and abandoned fixtures are excluded here rather than filtered
+    downstream — a prediction on a match that will not be played is not a
+    prediction that later voids, it is one that should never have been made.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT event_key, league_key, home_team, away_team, commence_time
+            FROM events
+            WHERE league_key = %s
+              AND status = 'scheduled'
+              AND commence_time > now()
+              AND commence_time < now() + make_interval(hours => %s)
+            ORDER BY commence_time, event_key
+            """,
+            (league_key, within_hours),
+        )
+        columns = [d.name for d in cur.description]
+        return [dict(zip(columns, row, strict=True)) for row in cur.fetchall()]
+
+
+def latest_quote_rows(
+    conn: psycopg.Connection, event_key: str, *, max_age_minutes: int = 360
+) -> list[tuple[str, str, str, float | None, float, datetime]]:
+    """The most recent tick per book/market/outcome/line for one event.
+
+    Rows come back in the shape `canonical.board_from_rows` consumes.
+
+    `max_age_minutes` is not decoration. odds_quotes is append-only, so a book
+    that stopped quoting leaves its last price sitting there forever, and
+    without an age bound a stale line looks exactly like a live one — the most
+    dangerous shape of bad data, because it is a real price that was true once.
+    A book whose latest tick is older than this is treated as not currently
+    quoting, which is what it is.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT DISTINCT ON (bookmaker_key, market_key, outcome_name, point)
+                   bookmaker_key, market_key, outcome_name, point,
+                   decimal_odds, observed_at
+            FROM odds_quotes
+            WHERE event_key = %s
+              AND observed_at > now() - make_interval(mins => %s)
+            ORDER BY bookmaker_key, market_key, outcome_name, point, observed_at DESC
+            """,
+            (event_key, max_age_minutes),
+        )
+        return cur.fetchall()
+
+
+def insert_prediction(
+    conn: psycopg.Connection,
+    *,
+    event_key: str,
+    league_key: str,
+    market_key: str,
+    outcome_name: str,
+    model_version: str,
+    phase: str,
+    probability: float,
+    odds_at_prediction: float,
+    bookmaker_key: str,
+    stake: float = 0.0,
+    idempotency_key: str,
+    predicted_at: datetime | None = None,
+) -> int | None:
+    """Append one prediction. Returns its id, or None if it already existed.
+
+    None is a useful answer rather than a failure: a re-run of the same tick
+    must not log the same prediction twice, and the caller needs to know it was
+    a repeat so a scheduler loop cannot report progress it did not make
+    (Section 21 idempotency).
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO predictions (predicted_at, event_key, league_key, market_key,
+                                     outcome_name, model_version, phase,
+                                     predicted_probability, odds_at_prediction,
+                                     bookmaker_key, stake, idempotency_key)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (idempotency_key, predicted_at) DO NOTHING
+            RETURNING id
+            """,
+            (
+                predicted_at or datetime.now(UTC), event_key, league_key, market_key,
+                outcome_name, model_version, phase, probability, odds_at_prediction,
+                bookmaker_key, stake, idempotency_key,
+            ),
+        )
+        row = cur.fetchone()
+    return row[0] if row else None
+
+
+def open_predictions(
+    conn: psycopg.Connection, league_key: str, *, market_key: str | None = None
+) -> list[dict[str, Any]]:
+    """Predictions with no settlement yet, joined to a result if one exists.
+
+    The LEFT JOIN to match_results is what makes "settleable" distinguishable
+    from "still open": a NULL result means the match has not been played, or has
+    been played and the archive has not published it yet. Both are "wait", and
+    neither is "void".
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT p.id, p.predicted_at, p.event_key, p.league_key, p.market_key,
+                   p.outcome_name, p.predicted_probability, p.odds_at_prediction,
+                   p.stake, p.phase, r.home_goals, r.away_goals
+            FROM predictions p
+            LEFT JOIN settlements s ON s.prediction_id = p.id
+            LEFT JOIN match_results r ON r.event_key = p.event_key
+            WHERE s.prediction_id IS NULL
+              AND p.league_key = %s
+              AND (%s::text IS NULL OR p.market_key = %s)
+            ORDER BY p.predicted_at
+            """,
+            (league_key, market_key, market_key),
+        )
+        columns = [d.name for d in cur.description]
+        return [dict(zip(columns, row, strict=True)) for row in cur.fetchall()]
+
+
+def insert_settlement(
+    conn: psycopg.Connection,
+    *,
+    prediction_id: int,
+    result: str,
+    returned: float,
+    closing_odds: float | None = None,
+) -> None:
+    """Append a settlement. Never an UPDATE of the prediction it settles —
+    Section 21 wants that trail unalterable, and a result is a new fact about
+    the world rather than a correction to what was predicted."""
+    if result not in ("won", "lost", "void"):
+        raise ValueError(f"result must be won/lost/void, got {result!r}")
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO settlements (prediction_id, result, returned, closing_odds)
+            VALUES (%s, %s, %s, %s)
+            """,
+            (prediction_id, result, returned, closing_odds),
+        )
+
+
+def record_bankroll_event(
+    conn: psycopg.Connection,
+    *,
+    league_key: str,
+    market_key: str,
+    kind: str,
+    delta: float,
+    balance_after: float,
+    prediction_id: int | None = None,
+    detail: str | None = None,
+) -> None:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO bankroll_events (league_key, market_key, kind, delta,
+                                         balance_after, prediction_id, detail)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """,
+            (league_key, market_key, kind, delta, balance_after, prediction_id, detail),
+        )
+
+
+def current_bankroll(
+    conn: psycopg.Connection, league_key: str, market_key: str
+) -> float | None:
+    """The latest ledger balance, or None if this market has no ledger yet.
+
+    None rather than the default starting bankroll, because "never opened" and
+    "opened and currently sitting at its starting value" are different states
+    and only one of them should cause an opening event to be written.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT balance_after FROM bankroll_events
+            WHERE league_key = %s AND market_key = %s
+            ORDER BY occurred_at DESC, id DESC LIMIT 1
+            """,
+            (league_key, market_key),
+        )
+        row = cur.fetchone()
+    return float(row[0]) if row else None
+
+
+def record_phase(
+    conn: psycopg.Connection, *, league_key: str, market_key: str, phase: str, reason: str
+) -> None:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO market_phase (league_key, market_key, phase, reason)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT DO NOTHING
+            """,
+            (league_key, market_key, phase, reason),
+        )
+
+
+def current_phase(
+    conn: psycopg.Connection, league_key: str, market_key: str
+) -> tuple[str, datetime, str] | None:
+    """Phase, when it was entered, and why. None means this market has never
+    been observed at all — which is not Phase A, it is "not started"."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT phase, entered_at, reason FROM market_phase
+            WHERE league_key = %s AND market_key = %s
+            ORDER BY entered_at DESC LIMIT 1
+            """,
+            (league_key, market_key),
+        )
+        return cur.fetchone()

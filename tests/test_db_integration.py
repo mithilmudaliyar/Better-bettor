@@ -277,3 +277,116 @@ def test_rebackfilling_a_season_corrects_rows_without_duplicating_them(conn, run
             (f"hist-{run_id}",),
         )
         assert cur.fetchone()[0] == 9.62
+
+
+# --------------------------------------------------------------------------
+# Lifecycle ledger (Sections 11, 12)
+# --------------------------------------------------------------------------
+
+
+def _log_prediction(conn, run_id, **over):
+    base = dict(
+        event_key=f"ek-{run_id}",
+        league_key="epl",
+        market_key="h2h",
+        outcome_name="Home",
+        model_version="test-v1",
+        phase="A",
+        probability=0.55,
+        odds_at_prediction=1.95,
+        bookmaker_key="pinnacle",
+        idempotency_key=f"pred-{run_id}",
+    )
+    return db.insert_prediction(conn, **{**base, **over})
+
+
+def test_a_prediction_logs_once_and_a_replay_reports_that_it_was_a_replay(conn, run_id):
+    first = _log_prediction(conn, run_id, predicted_at=NOW)
+    replay = _log_prediction(conn, run_id, predicted_at=NOW)
+    conn.commit()
+    assert first is not None
+    assert replay is None, (
+        "a re-run of the same tick must not log twice, and must say so rather "
+        "than reporting progress it did not make"
+    )
+
+
+def test_the_prediction_trail_cannot_be_rewritten(conn, run_id):
+    _log_prediction(conn, run_id)
+    conn.commit()
+    with pytest.raises(psycopg.errors.RaiseException):
+        conn.execute("UPDATE predictions SET stake = 100 WHERE idempotency_key = %s",
+                     (f"pred-{run_id}",))
+    conn.rollback()
+
+
+def test_a_settlement_is_a_new_row_not_an_edit_of_the_prediction(conn, run_id):
+    prediction_id = _log_prediction(conn, run_id)
+    db.insert_settlement(conn, prediction_id=prediction_id, result="won", returned=19.5)
+    conn.commit()
+    stored = conn.execute(
+        "SELECT result, returned FROM settlements WHERE prediction_id = %s",
+        (prediction_id,),
+    ).fetchone()
+    assert stored == ("won", 19.5)
+
+
+def test_void_is_storable_and_a_nonsense_result_is_refused(conn, run_id):
+    prediction_id = _log_prediction(conn, run_id)
+    db.insert_settlement(conn, prediction_id=prediction_id, result="void", returned=10.0)
+    conn.commit()
+    with pytest.raises(ValueError):
+        db.insert_settlement(conn, prediction_id=prediction_id, result="push", returned=0)
+
+
+def test_an_unsettled_prediction_is_open_and_a_settled_one_is_not(conn, run_id):
+    prediction_id = _log_prediction(conn, run_id, league_key=f"lg-{run_id}")
+    still_open = db.open_predictions(conn, f"lg-{run_id}")
+    db.insert_settlement(conn, prediction_id=prediction_id, result="lost", returned=0.0)
+    conn.commit()
+    assert [row["id"] for row in still_open] == [prediction_id]
+    assert db.open_predictions(conn, f"lg-{run_id}") == []
+
+
+def test_bankroll_is_derived_from_the_ledger_and_absent_before_it_opens(conn, run_id):
+    market = f"m-{run_id}"
+    assert db.current_bankroll(conn, "epl", market) is None, (
+        "never opened is not the same as opened and back at the starting value"
+    )
+    db.record_bankroll_event(
+        conn, league_key="epl", market_key=market, kind="open",
+        delta=1000.0, balance_after=1000.0,
+    )
+    db.record_bankroll_event(
+        conn, league_key="epl", market_key=market, kind="stake",
+        delta=-5.0, balance_after=995.0,
+    )
+    conn.commit()
+    assert db.current_bankroll(conn, "epl", market) == 995.0
+
+
+def test_a_phase_change_records_its_reason_and_the_history_is_append_only(conn, run_id):
+    market = f"m-{run_id}"
+    db.record_phase(conn, league_key="epl", market_key=market, phase="A",
+                    reason="observation started")
+    conn.commit()
+    phase, _entered, reason = db.current_phase(conn, "epl", market)
+    assert (phase, reason) == ("A", "observation started")
+    assert db.current_phase(conn, "epl", f"never-{run_id}") is None
+    with pytest.raises(psycopg.errors.RaiseException):
+        conn.execute("DELETE FROM market_phase WHERE market_key = %s", (market,))
+    conn.rollback()
+
+
+def test_a_stale_tick_is_not_returned_as_a_live_price(conn, run_id):
+    event_key = f"ek-stale-{run_id}"
+    quote = make_quote(run_id, event_key=event_key,
+                       observed_at=NOW - timedelta(hours=48))
+    db.upsert_events(conn, [make_event(run_id, event_key=event_key)])
+    db.insert_quotes(conn, [quote])
+    conn.commit()
+    assert db.latest_quote_rows(conn, event_key, max_age_minutes=360) == [], (
+        "an append-only store keeps a dead book's last price forever; without "
+        "an age bound it is indistinguishable from a live one"
+    )
+    assert len(db.latest_quote_rows(conn, event_key, max_age_minutes=60 * 72)) == 1
