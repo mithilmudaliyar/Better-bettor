@@ -21,6 +21,7 @@ from dotenv import load_dotenv
 from better_bettor.registry import load_registry
 from better_bettor.sources.base import OddsSource, OddsSourcePool, SourceUnavailable
 from better_bettor.sources.cloudbet import CloudbetSource
+from better_bettor.sources.odds_api_io import OddsApiIoSource
 from better_bettor.sources.the_odds_api import TheOddsApiSource
 from better_bettor.storage import db
 from better_bettor.validation import validate_events, validate_quotes
@@ -28,6 +29,9 @@ from better_bettor.validation import validate_events, validate_quotes
 PROVIDER_ENV = {
     "cloudbet": "CLOUDBET_AFFILIATE_KEY",
     "the_odds_api": "ODDS_API_KEY",
+    # Named for the second key that was parked in .env before its provider was
+    # identified; kept as-is so the .env the user already has keeps working.
+    "odds_api_io": "ODDSAPI_ALT_KEY",
 }
 
 
@@ -41,6 +45,8 @@ def build_source(provider: str) -> OddsSource:
         return CloudbetSource(key)
     if provider == "the_odds_api":
         return TheOddsApiSource(key)
+    if provider == "odds_api_io":
+        return OddsApiIoSource(key)
     raise SourceUnavailable(f"no connector implemented for provider {provider!r}")
 
 

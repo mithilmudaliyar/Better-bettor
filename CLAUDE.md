@@ -24,21 +24,40 @@ Verified by execution: `decimal_odds <= 1.0` rejected by CHECK; UPDATE/DELETE on
 - Two markets through one pipeline via `MarketDefinition` (Section 6 model-factory seed): match odds and Over/Under 2.5.
 - **152 tests passing**, lint clean.
 
-Training data: EPL 2005/06–2025/26 and Championship 2005/06–2025/26 — 19,572 matches, 472k priced outcomes.
+Training data: nine leagues (E0/E1/E2/E3/SC0/SP1/D1/I1/F1), 2005/06-2025/26 -
+**77,274 matches, 1.85M priced outcomes**, up from 19,572 / 472k when only EPL
+and the Championship were backfilled.
 
 **Current honest result — no edge anywhere, so no bets.**
 
 | league / market | model | market | gap | bets | ROI | 95% CI |
 |---|---|---|---|---|---|---|
-| EPL h2h | 0.9690 | **0.9556** | +0.0134 | 5,147 | −2.94% | [−7.88%, +1.99%] |
-| EPL totals | 0.6841 | **0.6737** | +0.0104 | 1,574 | −3.96% | [−9.26%, +1.34%] |
-| Championship h2h | 1.0450 | **1.0380** | +0.0070 | 6,707 | −1.83% | [−5.30%, +1.63%] |
+| serie_a h2h | 0.9578 | **0.9564** | +0.0014 | 4,905 | +3.52% | [-0.39%, +7.44%] |
+| efl_league_one h2h | 1.0365 | **1.0324** | +0.0041 | 6,083 | -1.63% | [-5.23%, +1.97%] |
+| scottish_prem h2h | 0.9652 | **0.9583** | +0.0069 | 2,908 | +2.37% | [-4.43%, +9.16%] |
+| efl_champ h2h | 1.0450 | **1.0380** | +0.0070 | 6,707 | -1.83% | [-5.30%, +1.63%] |
+| la_liga h2h | 0.9636 | **0.9562** | +0.0074 | 5,340 | +0.39% | [-4.60%, +5.38%] |
+| efl_league_two h2h | 1.0624 | **1.0549** | +0.0075 | 6,288 | -1.13% | [-4.91%, +2.64%] |
+| bundesliga h2h | 0.9887 | **0.9772** | +0.0115 | 4,104 | -1.56% | [-7.46%, +4.34%] |
+| epl h2h | 0.9690 | **0.9556** | +0.0134 | 5,147 | -2.94% | [-7.88%, +1.99%] |
+| ligue_1 h2h | 1.0048 | **0.9868** | +0.0180 | 4,687 | -4.65% | [-9.29%, -0.02%] |
+| epl totals | 0.6841 | **0.6737** | +0.0104 | 1,574 | -3.96% | [-9.26%, +1.34%] |
 
-(Numbers as of the Phase 3 work below, which narrowed every gap by removing
-features that could not exist at prediction time. The previous figures were
-0.9739 / 0.6866 / 1.0501.)
+**The market wins every single one.** Serie A is the closest the model has come
+(+0.0014, essentially level) and its ROI interval still includes zero.
 
-Every interval includes zero. Section 19 would promote none of these, which is the correct outcome.
+**Ligue 1's interval excludes zero — on the losing side — and that is the most
+useful number in the table.** It is the multiple-comparisons problem arriving
+on schedule: a 95% interval is a statement about ONE test, nine leagues times
+two markets is ~18 tests, and about one of those clears a 95% bar on noise
+alone. Here the accident landed on the wrong tail, which makes it obvious. Had
+it landed on the right one it would have looked exactly like an edge, and
+Section 19's gate as specified would have promoted it. **The gate must correct
+for how many league/market combinations were searched before treating any
+single interval as evidence.** `backtest` now prints that caveat whenever an
+interval excludes zero; the correction itself is not yet implemented, and is
+the top item below.
+
 
 **What was tried, with numbers, so it is not re-derived:**
 
@@ -112,37 +131,81 @@ lines per fixture, and counting them reported ~400 failures per event.
 (E0/E1/E2/E3/SC0/SP1/D1/I1/F1); every provider key was confirmed against the
 live provider rather than recalled.
 
-### Known issues / open decisions for the user
+### Known issues — all four resolved 2026-08-23
 
-1. **Fabricated rows sit in the working database.** An earlier insert benchmark wrote ~3,200 rows under `provider='bench'` into `odds_quotes`, and integration tests wrote `ek-*` events before they were isolated. The table is append-only by trigger, so removing them means either temporarily disabling that trigger or recreating the volume (losing genuine observations). **Nothing is deleted without your say-so.** They are identifiable: `provider='bench'`, and `events.event_key` starting `ek-`/`e1`/matching `hullcity<hex>`. Integration tests now run against `betterbettor_test`, so no new pollution is being created.
-2. **Legacy event keys** from before the canonical-league fix (`soccer_epl:...`, `soccer-england-premier-league:...`) also remain in `events`. Same call as above.
-3. **Duplicate event rows for the same fixture, seen live.** The 2026-08-23 EPL
-   board produced both `epl:2026-08-23:brightonandhovealbion:astonvilla` and
-   `epl:2026-08-23:brightonhovealbion:astonvilla`, and both `...:afcbournemouth`
-   and `...:bournemouth`. Only one of each carries quotes; the other sits in
-   `events` with `status='scheduled'` and shows up in the upcoming-fixture list
-   with no price. The prediction runner's "no live price, skipped" note catches
-   it, so nothing wrong is predicted — but the fixture list is polluted and the
-   cross-provider consensus for that match is split across two keys. Needs
-   diagnosing at ingestion (whether the alias map is being applied on both
-   paths) rather than filtering downstream.
-4. The second "Odds API" provider (64-char key, parked as `ODDSAPI_ALT_KEY`) still needs its issuing domain confirmed before a connector can target it. Its quota may relieve the 500/month ceiling.
+1. ~~Fabricated rows in the working database~~ and 2. ~~legacy event keys~~ and
+   3. ~~duplicate event rows for one fixture~~ were the same problem: a stored
+   `event_key` that no longer matches the key the fixture would be given today.
+   `reconcile.py` finds them by rebuilding each key from the stored team names
+   through the *current* alias map. Diagnosis first: the duplicates stopped
+   receiving quotes on 2026-08-22, so the alias layer was already working and
+   this was residue, not a live defect. **56 events and 5,783 quotes were
+   archived to `quarantine/quarantine-20260823T132357Z.json` and then deleted**
+   — recoverable from that file. Training data was untouched (19,572 -> 77,274
+   match results, all from the archive tables). `reconcile epl` now reports
+   "nothing to reconcile", including after a three-provider ingest.
+4. ~~The unidentified 64-char key~~ is **odds-api.io**, established by probing
+   (real key 200 on `/v3/events`, bogus key 401; rejected by six other
+   candidates). Connector built and wired into `ingest`. Free plan: **100
+   requests/hour**, at most **two bookmakers**, **recreational books only** —
+   sharps and exchanges are 403.
+
+### Phase 0/1 sport-selection audit (spec's revised Section 23 item 1)
+
+The spec now requires sports be chosen by global betting popularity *narrowed
+by real bettable odds coverage across more than one connected provider*, and
+verified rather than assumed. Measured 2026-08-23 against the three live
+providers:
+
+| sport | on all 3 providers | cloudbet competitions | odds-api.io events |
+|---|---|---|---|
+| soccer | yes | **244** | n/a |
+| ice hockey | yes | 18 | **7,693** |
+| basketball | yes | 22 | **6,608** |
+| american football | yes | 4 | 3,728 |
+| baseball | yes | 8 | 2,036 |
+| tennis | yes | 15 | 600 |
+| **cricket** | yes | **24** | **330** |
+| MMA | yes | 1 | n/a |
+
+Two findings. First, multi-provider coverage does **not** discriminate — all
+eight candidates are carried by all three providers, so the spec's coverage
+filter passes everything and depth is what actually separates them. Second,
+**cricket, which the spec names as the Phase 8 expansion target, has among the
+thinnest coverage of the candidates** — 330 events against basketball's 6,608
+and ice hockey's 7,693. On the spec's own rule that coverage beats popularity,
+basketball or ice hockey would come before cricket.
+
+Caveats, because this is one snapshot and the decision deserves them: it was
+taken on a single August day, and sports have seasons — an out-of-season sport
+is understated by a one-day count, which plausibly affects cricket and
+American football here. And the *popularity* half of the check is **not done**:
+the spec asks for current figures to be verified rather than assumed, and no
+citable source for global betting volume has been consulted. That half is an
+open item, not a completed one, and the ordering above is coverage only.
 
 ### Next, in order
 
-- **Backfill the seven new leagues.** The registry entries exist and are
-  verified; each needs one `backfill <league> 0506 ... 2526` run. That roughly
-  quadruples the training data and gives the promotion gate more than two
-  league/market combinations to grade.
-- **Run the Phase A loop on a schedule.** `ingest` → `predict` → `settle` is
-  currently three manual commands; Phase A needs 14 days and 200 resolved
-  predictions before `status --advance` will move anything, and that clock only
-  runs if the loop does.
-- Diagnose the duplicate event keys above before they contaminate more matches.
-- More signal, since the cross-book work showed where it lives: closing-line
-  consensus as a *training target* rather than a feature (predicting where the
-  line moves is a different and easier problem than predicting the match),
-  promoted/relegated team handling, and per-book bias terms.
+- **Correct the promotion gate for multiple comparisons.** Ligue 1 already
+  produced an interval excluding zero on noise. Section 19 as written would
+  promote the first such interval that lands on the winning tail. This is now
+  the highest-value correctness item in the build, and it is a gate change, not
+  a model change.
+- **Run the Phase A loop on a schedule.** `ingest` -> `predict` -> `settle` is
+  three manual commands. Phase A needs 14 days and 200 resolved predictions
+  before `status --advance` moves anything, and that clock only runs if the
+  loop does. odds-api.io's 100/hour now makes continuous polling affordable.
+- Backfill the two markets across the seven new leagues (only h2h has been
+  backtested on them; `totals` is one flag per league).
+- Finish the Phase 0/1 audit's popularity half against a citable source, then
+  decide the next sport on both halves rather than one.
+- More signal: closing-line consensus as a *training target* rather than a
+  feature (predicting where the line moves is a different and easier problem
+  than predicting the match), promoted/relegated team handling, per-book bias.
+- **Section 17 behavioral analysis stays pending**: it needs a source carrying
+  betting splits (bet-count % vs money % per side). None of the three connected
+  odds providers exposes them. The spec is explicit that this is flagged as
+  pending rather than faked with placeholder data.
 - API-FOOTBALL connector as the first `StatsSource`/`NewsSource` (free tier: seasons 2022–2024, 100 req/day — Phase 2 training context, not live Phase A/B).
 
 Gotcha: `docker compose` fails from the Bash tool (`docker-credential-desktop` not on the MSYS PATH). **Use the PowerShell tool for docker commands.**

@@ -99,6 +99,8 @@ PAYOUT_PREFIX = "best_price_"
 # training on at all; below this the "model" is fitting a handful of matches.
 MIN_TRAIN_ROWS = 380
 
+NEWLINE = chr(10)
+
 
 @dataclass(frozen=True)
 class FoldResult:
@@ -500,11 +502,31 @@ def _render_roi(report: BacktestReport) -> str:
         if excludes_zero
         else "the interval includes zero, so this is not evidence of an edge"
     )
-    return (
-        f"simulated betting  {report.bets} flat unit bets at the best price on offer\n"
-        f"                   ROI {report.roi:+.2%}  95% CI "
-        f"[{low:+.2%}, {high:+.2%}]  — {verdict}"
-    )
+    lines = [
+        f"simulated betting  {report.bets} flat unit bets at the best price on offer",
+        (
+            f"                   ROI {report.roi:+.2%}  95% CI "
+            f"[{low:+.2%}, {high:+.2%}]  — {verdict}"
+        ),
+    ]
+    if excludes_zero:
+        # The single most likely route to a false promotion in this system, and
+        # it only became visible once there were nine leagues to search.
+        #
+        # A 95% interval is a statement about ONE test. Nine leagues times two
+        # markets is ~18 tests, and about one of those clears a 95% bar on noise
+        # alone. It showed up on the first nine-league run: Ligue 1 came back
+        # [-9.29%, -0.02%], excluding zero — on the LOSING side, which is what
+        # an accident looks like when it lands on the wrong tail.
+        #
+        # Section 19's gate must correct for how many combinations were searched
+        # before treating any single interval as evidence of an edge.
+        lines += [
+            "                   NOTE: one test among however many league/market",
+            "                   combinations were searched. At ~18, about one",
+            "                   clears 95% by chance. Not evidence on its own.",
+        ]
+    return NEWLINE.join(lines)
 
 
 def _roi_interval(report: BacktestReport, z: float = 1.96) -> tuple[float, float]:
