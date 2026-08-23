@@ -78,14 +78,20 @@ Two bugs worth remembering, both found by measuring rather than by reading:
 
 ### Phase 3 — Phase A lifecycle and paper trading (in progress)
 
-The observation loop runs end to end against live EPL odds:
+The observation loop runs end to end against live EPL odds, as one command:
 
 ```bash
-uv run python -m better_bettor.ingest epl      # live board -> odds_quotes
-uv run python -m better_bettor.predict epl     # -> predictions (Phase A: stake 0)
-uv run python -m better_bettor.settle epl      # -> settlements + bankroll ledger
+uv run python -m better_bettor.cycle epl       # ingest -> predict -> settle, one turn
 uv run python -m better_bettor.status epl      # phase, calibration, ROI, bankroll
+uv run python -m better_bettor.clv epl         # closing-line value (Section 19 primary)
+uv run python -m better_bettor.gate epl        # the Section 19 promotion gate, B <-> C
 ```
+
+The three steps still exist separately (`ingest` / `predict` / `settle`) and
+`cycle` composes them. A failed step does not stop the ones after it —
+settlement reads results already stored, so a provider outage is no reason to
+skip it — but a failed step is never summarised as one that found nothing, and
+the exit code is non-zero only when something actually failed.
 
 - `canonical.py` — live provider vocabularies (`soccer.match_odds/period=ft` +
   `home`; `h2h` + `Manchester City`) translated into the archive's
@@ -128,9 +134,97 @@ weaker prediction), and a quote from a market we do not model no longer counts
 as a translation failure — Cloudbet ships hundreds of goalscorer and handicap
 lines per fixture, and counting them reported ~400 failures per event.
 
-**245 tests passing, lint clean.** The registry now carries nine leagues
+**Closing-line value is now measured (`clv.py`), and it is the most useful
+number the project has produced.** CLV is Section 19's primary criterion ahead
+of ROI, because ROI on a few thousand bets is mostly variance while the line
+moving toward a pick says the model saw something the market had not yet
+priced. Measured like-for-like within one book — the edge against the benchmark
+book's OWN opening price, not against the cross-book consensus, or the drift
+would be the gap between two books rather than movement in one.
+
+Nine leagues, walk-forward, Bonferroni-corrected for the 18 combinations
+searched:
+
+| league | corr | picks | mean drift | beat rate | 95% CI | vig/outcome |
+|---|---|---|---|---|---|---|
+| la_liga | +0.0650 | 4,640 | +0.00253 | 55.5% | **[+0.00147, +0.00359]** | 0.00857 |
+| efl_league_one | +0.0374 | 5,121 | +0.00158 | 52.5% | **[+0.00055, +0.00262]** | 0.01171 |
+| efl_champ | +0.0356 | 5,465 | +0.00112 | 52.2% | **[+0.00021, +0.00202]** | 0.00961 |
+| bundesliga | +0.0258 | 3,231 | +0.00109 | 50.7% | [-0.00029, +0.00246] | 0.00830 |
+| efl_league_two | +0.0210 | 5,084 | +0.00074 | 51.4% | [-0.00032, +0.00179] | 0.01193 |
+| ligue_1 | +0.0095 | 3,748 | +0.00095 | 51.7% | [-0.00026, +0.00215] | 0.00901 |
+| epl | +0.0068 | 4,119 | +0.00037 | 52.1% | [-0.00058, +0.00132] | 0.00810 |
+| serie_a | +0.0039 | 4,376 | +0.00022 | 53.6% | [-0.00108, +0.00153] | 0.00850 |
+| scottish_prem | -0.0057 | 2,407 | -0.00021 | 49.8% | [-0.00203, +0.00161] | 0.01051 |
+
+**Three leagues clear the CLV bar and all three still lose money.** La Liga,
+League One and the Championship have intervals excluding zero even after the
+correction — the line really does move toward these picks, by 0.1 to 0.25
+probability points, across a spread of 0.86 to 1.19. The signal is real and
+four to eight times too small to pay for the ticket.
+
+That reconciles the CLV table with the backtest table above, where the market
+won all nine: the model is not blind, it knows a very small something, and it
+does not know enough. It is also why `clv` measures `vig_per_outcome` on the
+same picks the drift is measured on and prints it directly beneath — a gate
+stopping at "the interval excludes zero" would have promoted all three.
+
+**The Section 19 gate is built (`gate.py`), and it counts its own family size.**
+That was the open item: `backtest --family-size N` is a number a human has to
+remember, and the one run where it is forgotten is the run that promotes noise.
+The gate takes it from the search *space* — every registered league times every
+market the pipeline models, 18 today — rather than from a flag or from a log of
+completed runs (a log has the same flaw more quietly: a search that was tried
+and abandoned still made the survivor less surprising). Adding a tenth league
+widens every existing interval, which is the correct direction.
+
+Every criterion is a tri-state and the third state is the point: True passed,
+False failed, **None could not be measured**. All three block promotion, but
+None is not False — a failure means no edge, an absent measurement means the
+gate does not yet know, and printing the second as the first sends someone
+hunting for a problem in the model that is actually in the data. Section 19's
+substitute bar for CLV-unmeasurable markets is stricter on every axis (1000
+bets vs 400, 400 events vs 150, alpha 0.01 vs 0.05) and still passable, because
+Section 6's micro-markets must not be stuck in Phase B forever. The gate runs
+in **both directions** — a market that stops clearing it is demoted
+automatically, because the alternative is a system whose most dangerous state
+is the one state it cannot leave. Passing still places no bet: Section 2's
+manual per-market arm step comes after.
+
+**Two bugs the live loop found that 338 passing tests did not.** Both came from
+running `cycle` against real odds and reading the output.
+
+- **The idempotency key was indexed and inert.** `predictions` is a hypertable
+  partitioned on `predicted_at`, and TimescaleDB requires the partitioning
+  column in every unique index — so `UNIQUE (idempotency_key, predicted_at)`
+  against a `now()` default can never collide. Four runs over an unchanged
+  board wrote **15 rows for 9 distinct keys**. Phase A exits on 200 resolved
+  predictions, so the bar would have been cleared by how often the loop ran
+  rather than by how much was observed, and scheduling it more frequently would
+  have promoted the system sooner. In Phase B the same defect debits the
+  bankroll for the same bet every tick. Fixed with `WHERE NOT EXISTS`. The
+  existing test passed `predicted_at=NOW` to both calls, exercising a
+  constraint production never reaches, and stayed green throughout.
+- **A Totals line we do not model counted as a translation failure** — 46 on
+  one board, all Over/Under at 0.5/1.5/3.5/4.25. The rejection was correct;
+  calling it a failure was not. Same shape as the ~400-per-event bug one level
+  down: that one asked "is this a market we model?", this one forgot the LINE
+  is part of that question.
+
+**351 tests passing, lint clean.** The registry now carries nine leagues
 (E0/E1/E2/E3/SC0/SP1/D1/I1/F1); every provider key was confirmed against the
 live provider rather than recalled.
+
+### Known issues — open
+
+**6 duplicate Phase A prediction rows in the working database** (15 rows, 9
+distinct `idempotency_key`s), written by the four `cycle` runs that predated the
+idempotency fix. They are zero-stake, so nothing financial is wrong, but they
+inflate the Phase A resolved count by 6 of 200. **Left in place deliberately —
+deleting rows from the audit trail is the user's call**, as the quarantine
+decision was. The duplicates are identifiable by
+`SELECT idempotency_key FROM predictions GROUP BY 1 HAVING count(*) > 1`, and
+the fix means no new ones can appear.
 
 ### Known issues — all four resolved 2026-08-23
 
@@ -187,16 +281,19 @@ open item, not a completed one, and the ordering above is coverage only.
 
 ### Next, in order
 
-- **Wire the multiple-comparisons correction into the Section 19 gate itself.**
-  `paper.corrected_z(family_size)` (Bonferroni, chosen over Sidak because these
-  tests are correlated) and `backtest --family-size N` exist and are tested:
-  Ligue 1's [-9.29%, -0.02%] becomes [-11.72%, +2.42%] once corrected for the
-  18 combinations actually searched. What remains is making the *gate* pass its
-  own family size rather than leaving it as a flag a human must remember.
-- **Run the Phase A loop on a schedule.** `ingest` -> `predict` -> `settle` is
-  three manual commands. Phase A needs 14 days and 200 resolved predictions
-  before `status --advance` moves anything, and that clock only runs if the
-  loop does. odds-api.io's 100/hour now makes continuous polling affordable.
+- **Put `cycle` on a schedule.** The loop is one command now and still has to be
+  invoked. Phase A needs 14 days and 200 resolved predictions before
+  `status --advance` moves anything, and that clock only runs if something calls
+  `cycle`. Windows Task Scheduler is the obvious host; odds-api.io's 100/hour
+  makes hourly affordable. **Do not schedule it faster than the board changes** —
+  the idempotency fix means repeat ticks no longer inflate the count, so extra
+  frequency now buys nothing but quota.
+- **Wire `clv` into `gate` directly.** The gate takes the CLV numbers as flags
+  (`--clv-low/--clv-high/--clv-beat-rate/--clv-covers-vig`) because the gate is
+  graded on a live paper ledger while CLV comes from the historical archive, and
+  those are different sample periods. That is honest but it is still four flags
+  a human types. The right shape is for the gate to call `clv.report_for` itself
+  and label which window each number came from.
 - Backfill the two markets across the seven new leagues (only h2h has been
   backtested on them; `totals` is one flag per league).
 - Finish the Phase 0/1 audit's popularity half against a citable source, then
@@ -224,6 +321,11 @@ uv run python -m better_bettor.ingest epl              # one live snapshot -> DB
 uv run python -m better_bettor.backfill epl 2223 2324  # historical seasons -> DB
 uv run python -m better_bettor.backtest epl            # walk-forward, match odds
 uv run python -m better_bettor.backtest epl --market totals
+
+uv run python -m better_bettor.cycle epl               # one Phase A turn (ingest+predict+settle)
+uv run python -m better_bettor.clv epl --family-size 18 # closing-line value
+uv run python -m better_bettor.gate epl                # Section 19 gate, report only
+uv run python -m better_bettor.gate epl --apply        # ...and record the promotion/demotion
 ```
 
 Docker (PowerShell, not Bash — see gotcha above):
@@ -302,4 +404,5 @@ git rev-list --count origin/master..HEAD    # how many are waiting
 git log --oneline origin/master..HEAD       # what they are
 ```
 
-Baseline: everything up to and including `61dc916` is already on the remote.
+Baseline: everything up to and including `246a53c` is already on the remote
+(confirmed against `origin/master` on 2026-08-23, not recalled).
