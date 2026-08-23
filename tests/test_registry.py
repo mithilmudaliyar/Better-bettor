@@ -123,3 +123,20 @@ def test_the_backfillable_leagues_are_all_present():
         for league in registry.leagues_for_sport("soccer")
     }
     assert codes == {"E0", "E1", "E2", "E3", "SC0", "SP1", "D1", "I1", "F1"}
+
+
+@pytest.mark.parametrize(
+    ("provider_spelling", "canonical"),
+    [
+        ("Liverpool FC", "Liverpool"),
+        ("Arsenal FC", "Arsenal"),
+        ("Everton FC", "Everton"),
+        ("Sunderland AFC", "Sunderland"),
+        ("Brighton & Hove Albion", "Brighton and Hove Albion"),
+        # A prefixed AFC is part of the club's canonical name, not a suffix to
+        # strip — the distinction a blanket "drop FC" rule would get wrong.
+        ("AFC Bournemouth", "AFC Bournemouth"),
+    ],
+)
+def test_provider_spellings_resolve_to_one_canonical_club(provider_spelling, canonical):
+    assert load_registry().league("epl").canonical_team(provider_spelling) == canonical

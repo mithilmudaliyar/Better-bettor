@@ -34,9 +34,11 @@ from better_bettor.features import MARKETS, MATCH_ODDS, TOTALS
 # identity, not noise: ``period=ft`` and a first-half market are different
 # markets that would otherwise collide.
 MARKET_ALIASES = {
-    "h2h": MATCH_ODDS,
-    "soccer.match_odds/period=ft": MATCH_ODDS,
-    "totals": TOTALS,
+    "h2h": MATCH_ODDS,                     # The Odds API
+    "soccer.match_odds/period=ft": MATCH_ODDS,  # Cloudbet
+    "ML": MATCH_ODDS,                      # odds-api.io
+    "totals": TOTALS,                      # The Odds API
+    "Totals": TOTALS,                      # odds-api.io
 }
 
 # Provider outcome word -> our outcome name, for the markets whose outcomes are
