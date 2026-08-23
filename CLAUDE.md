@@ -94,6 +94,7 @@ a good reminder of why Section 19 gates per market *and* per league.
 | **Cross-book consensus + outlier** | **The one thing that worked.** Halved to thirded the gap on all three league/market combinations at once. |
 | Opponent-adjusted form (result − Elo expectation over 5 matches) | Worse both as an addition (0.9746) and as a replacement for raw form (0.9745) vs 0.9739. Elo already carries opponent strength via `elo_diff`; this re-expresses it with five matches of noise attached. Recorded in `features.py`. |
 | **Dropping every book-population feature** | **The second thing that worked, and it was found by running against live odds rather than by backtesting.** Improved all three combinations at once *and* removed a train/serve skew. See Phase 3 below. |
+| **Predicting the line's open→close drift instead of the match** | **Closed the avenue for the cost of one probe.** Walk-forward ridge on the same features, one row per (match, outcome), nine leagues: out-of-sample R² is ~0 and **six of nine are negative** — worse than predicting the mean. Best is la_liga at R²=0.0029 (corr 0.066), then serie_a 0.0021. Drift sd is ~0.022 everywhere, so there is variance to explain and these features do not explain it. Line movement is not more predictable than the match; it is *less*. |
 
 Two bugs worth remembering, both found by measuring rather than by reading:
 - The model was scored on every test row while the market was scored only on the rows it priced. The unpriced matches are systematically harder, so the "gap" measured which rows each side skipped.
@@ -367,19 +368,18 @@ open item, not a completed one, and the ordering above is coverage only.
   zero. Test candidates *with `blend`* before investing in them: if the weight
   stays at zero, the signal is already in the price. Ranked by how likely they
   are to carry something the price does not:
-  1. **Closing-line consensus as a training TARGET** rather than a feature.
-     Predicting where the line moves is a different and much easier problem than
-     predicting the match, and the three leagues with real CLV say there is some
-     signal there. Note the honest ceiling in advance: their drift was 4–8×
-     smaller than the vig, so this is a route to a better *model*, not
-     automatically to a profitable one.
-  2. **Team news before the market prices it** — the API-FOOTBALL connector
+  1. **Team news before the market prices it** — the API-FOOTBALL connector
      below. Lineups and injuries are the classic case of information that
-     reaches a price with a lag.
-  3. Telegram tips (Section 7) and betting splits (Section 17), both of which
+     reaches a price with a lag, and the lag is where any edge would live.
+     Confirmed-XI-vs-market timing is the specific thing to measure.
+  2. Telegram tips (Section 7) and betting splits (Section 17), both of which
      are non-price information by construction.
-  4. Promoted/relegated team handling and per-book bias — cheap, but they are
+  3. Promoted/relegated team handling and per-book bias — cheap, but they are
      refinements of public data, so expect them to score like the rest.
+  4. ~~Closing-line consensus as a training target~~ **tried and closed** — it
+     was the obvious first candidate on the theory that predicting line movement
+     is easier than predicting the match. It is not: out-of-sample R² is ~0 and
+     negative in six of nine leagues. Numbers in the table above.
 - **La Liga totals is worth one look.** It is the only one of the eighteen whose
   corrected interval excludes zero, on the losing side (-8.38%,
   [-16.16%, -0.59%]), and the per-side diagnostic above shows why: the model
