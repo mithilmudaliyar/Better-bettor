@@ -43,6 +43,30 @@ and the Championship were backfilled.
 | ligue_1 h2h | 1.0048 | **0.9868** | +0.0180 | 4,687 | -4.65% | [-9.29%, -0.02%] |
 | epl totals | 0.6841 | **0.6737** | +0.0104 | 1,574 | -3.96% | [-9.26%, +1.34%] |
 
+**Totals is now backtested on all nine leagues too, so the 18-combination
+family is complete rather than assumed.** Every interval below is already
+Bonferroni-corrected for those 18 (z=2.991):
+
+| league totals | gap vs market | bets | ROI | 95% CI (corrected) |
+|---|---|---|---|---|
+| efl_champ | +0.0031 | 1,860 | -1.15% | [-8.52%, +6.21%] |
+| efl_league_one | +0.0041 | 1,121 | -5.75% | [-14.78%, +3.29%] |
+| efl_league_two | +0.0039 | 1,286 | -5.94% | [-14.37%, +2.48%] |
+| ligue_1 | +0.0046 | 1,429 | +0.35% | [-8.03%, +8.73%] |
+| bundesliga | +0.0086 | 1,212 | -1.07% | [-10.25%, +8.12%] |
+| scottish_prem | +0.0090 | 806 | -8.72% | [-20.57%, +3.12%] |
+| epl | +0.0104 | 1,574 | -3.96% | [-12.05%, +4.13%] |
+| serie_a | +0.0107 | 1,709 | -6.18% | [-14.24%, +1.87%] |
+| **la_liga** | **+0.0191** | 1,737 | **-8.38%** | **[-16.16%, -0.59%]** |
+
+The market wins all nine again, and **La Liga totals excludes zero on the
+losing side even after correction** — the only one of the eighteen that does.
+That is a real finding, not noise: the model reliably loses money on that
+combination, and it is worth sitting next to the fact that La Liga h2h has the
+*strongest* CLV of any league (+0.0650, 55.5%). Different markets on the same
+league, so not a contradiction — but a good reminder of why Section 19 gates
+per market and per league rather than per league alone.
+
 **The market wins every single one.** Serie A is the closest the model has come
 (+0.0014, essentially level) and its ROI interval still includes zero.
 
@@ -288,14 +312,15 @@ open item, not a completed one, and the ordering above is coverage only.
   makes hourly affordable. **Do not schedule it faster than the board changes** —
   the idempotency fix means repeat ticks no longer inflate the count, so extra
   frequency now buys nothing but quota.
-- **Wire `clv` into `gate` directly.** The gate takes the CLV numbers as flags
-  (`--clv-low/--clv-high/--clv-beat-rate/--clv-covers-vig`) because the gate is
-  graded on a live paper ledger while CLV comes from the historical archive, and
-  those are different sample periods. That is honest but it is still four flags
-  a human types. The right shape is for the gate to call `clv.report_for` itself
-  and label which window each number came from.
-- Backfill the two markets across the seven new leagues (only h2h has been
-  backtested on them; `totals` is one flag per league).
+- **Decide what to do about La Liga totals.** It is the only one of the
+  eighteen whose corrected interval excludes zero, and it does so on the losing
+  side (-8.38%, [-16.16%, -0.59%]). A market the system can reliably lose on is
+  information, not just a null: either the features are wrong for it in a
+  diagnosable way, or the book's totals line there is unusually sharp. Worth one
+  investigation before adding more leagues.
+- ~~Backfill the two markets across the seven new leagues~~ **done** — totals is
+  backtested on all nine, so the 18-combination family is measured rather than
+  assumed. Table above.
 - Finish the Phase 0/1 audit's popularity half against a citable source, then
   decide the next sport on both halves rather than one.
 - More signal: closing-line consensus as a *training target* rather than a
