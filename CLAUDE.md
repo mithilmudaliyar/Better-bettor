@@ -43,6 +43,22 @@ and the Championship were backfilled.
 | ligue_1 h2h | 1.0048 | **0.9868** | +0.0180 | 4,687 | -4.65% | [-9.29%, -0.02%] |
 | epl totals | 0.6841 | **0.6737** | +0.0104 | 1,574 | -3.96% | [-9.26%, +1.34%] |
 
+**The market wins every single one.** Serie A is the closest the model has come
+(+0.0014, essentially level) and its ROI interval still includes zero.
+
+**Ligue 1's interval excludes zero — on the losing side — and that is the most
+useful number in the table.** It is the multiple-comparisons problem arriving
+on schedule: a 95% interval is a statement about ONE test, nine leagues times
+two markets is ~18 tests, and about one of those clears a 95% bar on noise
+alone. Here the accident landed on the wrong tail, which makes it obvious. Had
+it landed on the right one it would have looked exactly like an edge, and
+Section 19's gate as specified would have promoted it. **The gate must correct
+for how many league/market combinations were searched before treating any
+single interval as evidence.** `backtest --family-size N` now applies a Bonferroni
+correction, and Ligue 1's interval becomes [-11.72%, +2.42%] under it — it
+includes zero, as it always should have. Left uncorrected, the run prints a
+warning naming the omission.
+
 **Totals is now backtested on all nine leagues too, so the 18-combination
 family is complete rather than assumed.** Every interval below is already
 Bonferroni-corrected for those 18 (z=2.991):
@@ -59,29 +75,12 @@ Bonferroni-corrected for those 18 (z=2.991):
 | serie_a | +0.0107 | 1,709 | -6.18% | [-14.24%, +1.87%] |
 | **la_liga** | **+0.0191** | 1,737 | **-8.38%** | **[-16.16%, -0.59%]** |
 
-The market wins all nine again, and **La Liga totals excludes zero on the
-losing side even after correction** — the only one of the eighteen that does.
-That is a real finding, not noise: the model reliably loses money on that
-combination, and it is worth sitting next to the fact that La Liga h2h has the
-*strongest* CLV of any league (+0.0650, 55.5%). Different markets on the same
-league, so not a contradiction — but a good reminder of why Section 19 gates
-per market and per league rather than per league alone.
-
-**The market wins every single one.** Serie A is the closest the model has come
-(+0.0014, essentially level) and its ROI interval still includes zero.
-
-**Ligue 1's interval excludes zero — on the losing side — and that is the most
-useful number in the table.** It is the multiple-comparisons problem arriving
-on schedule: a 95% interval is a statement about ONE test, nine leagues times
-two markets is ~18 tests, and about one of those clears a 95% bar on noise
-alone. Here the accident landed on the wrong tail, which makes it obvious. Had
-it landed on the right one it would have looked exactly like an edge, and
-Section 19's gate as specified would have promoted it. **The gate must correct
-for how many league/market combinations were searched before treating any
-single interval as evidence.** `backtest --family-size N` now applies a Bonferroni
-correction, and Ligue 1's interval becomes [-11.72%, +2.42%] under it — it
-includes zero, as it always should have. Left uncorrected, the run prints a
-warning naming the omission.
+The market wins all nine again, and **La Liga totals excludes zero on the losing
+side even after correction** — the only one of the eighteen that does. That is a
+finding, not a null: the model reliably loses money on that combination. Worth
+sitting next to the fact that La Liga h2h has the *strongest* CLV of any league
+(+0.0650, 55.5%). Different markets on one league, so not a contradiction — but
+a good reminder of why Section 19 gates per market *and* per league.
 
 
 **What was tried, with numbers, so it is not re-derived:**
