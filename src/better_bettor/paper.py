@@ -336,3 +336,45 @@ def calibration_error(
         observed = sum(1 for _, won in bucket if won) / len(bucket)
         error += (len(bucket) / len(resolved)) * abs(predicted - observed)
     return error
+
+
+# --------------------------------------------------------------------------
+# Multiple comparisons (Section 19)
+# --------------------------------------------------------------------------
+
+# Family-wise error rate. The probability that ANY market in the searched set
+# produces a false positive, not the probability that a given one does. Those
+# are the same number only when exactly one market is ever tested.
+FAMILY_ALPHA = 0.05
+
+
+def corrected_z(family_size: int, *, family_alpha: float = FAMILY_ALPHA) -> float:
+    """The z for a two-sided interval, corrected for searching `family_size`
+    market/league combinations.
+
+    Bonferroni, deliberately, rather than the less conservative Sidak. Sidak is
+    exact only when the tests are independent, and these are emphatically not:
+    every combination is scored by the same model class on overlapping seasons,
+    so their errors move together. Bonferroni holds under any dependence
+    structure, and being slightly too strict is the correct direction to be
+    wrong when the consequence of a false positive is real money.
+
+    family_size=1 returns 1.96, so an uncorrected call is still the familiar
+    number rather than a silently different one.
+    """
+    if family_size < 1:
+        raise ValueError(f"family_size must be at least 1, got {family_size}")
+    from scipy.stats import norm
+
+    return float(norm.ppf(1.0 - (family_alpha / family_size) / 2.0))
+
+
+def searched_family_size(leagues: int, markets: int) -> int:
+    """How many tests a full sweep represents.
+
+    Counted from what was SEARCHED, not from what was reported. Running nine
+    leagues and keeping the best one is nine tests, not one — the discarded
+    eight are what make the survivor unsurprising, and leaving them out of the
+    count is the whole mechanism by which a search launders noise into an edge.
+    """
+    return max(leagues, 1) * max(markets, 1)

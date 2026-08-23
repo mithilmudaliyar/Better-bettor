@@ -45,6 +45,7 @@ from better_bettor.features import (
     FeatureRow,
     build_features,
 )
+from better_bettor.paper import corrected_z
 from better_bettor.storage import db
 
 # Features whose value is only known at kickoff. Excluded by default: including
@@ -427,7 +428,7 @@ def _weighted(folds, attribute: str) -> float:
     return sum(getattr(f, attribute) * getattr(f, weight) for f in folds) / total
 
 
-def render(report: BacktestReport) -> str:
+def render(report: BacktestReport, family_size: int = 1) -> str:
     """Log loss, both sides scored on the same priced rows."""
     lines = [
         f"Walk-forward backtest — {report.league_key}, {report.market_key}",
@@ -478,7 +479,7 @@ def render(report: BacktestReport) -> str:
             "   (including matches with no market price — what production faces)"
         ),
     ]
-    lines += ["", _render_roi(report)]
+    lines += ["", _render_roi(report, family_size)]
     if report.excluded_rows:
         lines.append(
             f"\n{report.excluded_rows} row(s) had no complete market price. They train "
@@ -488,14 +489,14 @@ def render(report: BacktestReport) -> str:
     return "\n".join(lines)
 
 
-def _render_roi(report: BacktestReport) -> str:
+def _render_roi(report: BacktestReport, family_size: int = 1) -> str:
     if report.roi is None:
         # Section 4: no bets placed is a finding, not a 0% return.
         return (
             "simulated betting  no selection cleared the edge threshold in any fold "
             "— no bets, which is a result rather than a zero return"
         )
-    low, high = _roi_interval(report)
+    low, high = _roi_interval(report, family_size)
     excludes_zero = low > 0 or high < 0
     verdict = (
         "the interval excludes zero"
@@ -509,27 +510,29 @@ def _render_roi(report: BacktestReport) -> str:
             f"[{low:+.2%}, {high:+.2%}]  — {verdict}"
         ),
     ]
-    if excludes_zero:
+    if family_size > 1:
+        lines.append(
+            f"                   (Bonferroni-corrected for {family_size} searched "
+            f"combinations, z={corrected_z(family_size):.3f})"
+        )
+    elif excludes_zero:
         # The single most likely route to a false promotion in this system, and
         # it only became visible once there were nine leagues to search.
         #
         # A 95% interval is a statement about ONE test. Nine leagues times two
         # markets is ~18 tests, and about one of those clears a 95% bar on noise
         # alone. It showed up on the first nine-league run: Ligue 1 came back
-        # [-9.29%, -0.02%], excluding zero — on the LOSING side, which is what
-        # an accident looks like when it lands on the wrong tail.
-        #
-        # Section 19's gate must correct for how many combinations were searched
-        # before treating any single interval as evidence of an edge.
+        # [-9.29%, -0.02%], excluding zero on the LOSING side — which is what an
+        # accident looks like when it lands on the wrong tail.
         lines += [
-            "                   NOTE: one test among however many league/market",
-            "                   combinations were searched. At ~18, about one",
-            "                   clears 95% by chance. Not evidence on its own.",
+            "                   NOTE: uncorrected, so this is one test among",
+            "                   however many combinations were searched. Re-run",
+            "                   with --family-size N to correct it.",
         ]
     return NEWLINE.join(lines)
 
 
-def _roi_interval(report: BacktestReport, z: float = 1.96) -> tuple[float, float]:
+def _roi_interval(report: BacktestReport, family_size: int = 1) -> tuple[float, float]:
     """Normal-approximation interval on profit per unit staked.
 
     Computed from the per-bet profit spread, which is wide: a winner at 4.0
@@ -546,7 +549,7 @@ def _roi_interval(report: BacktestReport, z: float = 1.96) -> tuple[float, float
     total_profit = sum(f.returned - f.staked for f in report.folds)
     mean = total_profit / n
     variance = max((sum(f.profit_sq for f in report.folds) - n * mean**2) / (n - 1), 0.0)
-    margin = z * math.sqrt(variance / n)
+    margin = corrected_z(family_size) * math.sqrt(variance / n)
     return mean - margin, mean + margin
 
 
@@ -568,6 +571,14 @@ def main(argv: list[str] | None = None) -> int:
         "--calibrate",
         action="store_true",
         help="wrap the model in isotonic calibration (measurably worse here; see _fit)",
+    )
+    parser.add_argument(
+        "--family-size", type=int, default=1,
+        help=(
+            "how many league/market combinations were searched. The ROI "
+            "interval is Bonferroni-corrected by this. Leaving it at 1 while "
+            "sweeping nine leagues is how a search launders noise into an edge"
+        ),
     )
     parser.add_argument(
         "--without", nargs="*", default=list(NON_TRANSFERABLE_PREFIXES),
@@ -606,7 +617,7 @@ def main(argv: list[str] | None = None) -> int:
         use_kickoff_only_features=args.use_kickoff_only_features,
         calibrate=args.calibrate,
     )
-    print(render(report))
+    print(render(report, family_size=args.family_size))
     return 0
 
 

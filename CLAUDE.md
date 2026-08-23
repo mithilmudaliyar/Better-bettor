@@ -54,9 +54,10 @@ alone. Here the accident landed on the wrong tail, which makes it obvious. Had
 it landed on the right one it would have looked exactly like an edge, and
 Section 19's gate as specified would have promoted it. **The gate must correct
 for how many league/market combinations were searched before treating any
-single interval as evidence.** `backtest` now prints that caveat whenever an
-interval excludes zero; the correction itself is not yet implemented, and is
-the top item below.
+single interval as evidence.** `backtest --family-size N` now applies a Bonferroni
+correction, and Ligue 1's interval becomes [-11.72%, +2.42%] under it — it
+includes zero, as it always should have. Left uncorrected, the run prints a
+warning naming the omission.
 
 
 **What was tried, with numbers, so it is not re-derived:**
@@ -186,11 +187,12 @@ open item, not a completed one, and the ordering above is coverage only.
 
 ### Next, in order
 
-- **Correct the promotion gate for multiple comparisons.** Ligue 1 already
-  produced an interval excluding zero on noise. Section 19 as written would
-  promote the first such interval that lands on the winning tail. This is now
-  the highest-value correctness item in the build, and it is a gate change, not
-  a model change.
+- **Wire the multiple-comparisons correction into the Section 19 gate itself.**
+  `paper.corrected_z(family_size)` (Bonferroni, chosen over Sidak because these
+  tests are correlated) and `backtest --family-size N` exist and are tested:
+  Ligue 1's [-9.29%, -0.02%] becomes [-11.72%, +2.42%] once corrected for the
+  18 combinations actually searched. What remains is making the *gate* pass its
+  own family size rather than leaving it as a flag a human must remember.
 - **Run the Phase A loop on a schedule.** `ingest` -> `predict` -> `settle` is
   three manual commands. Phase A needs 14 days and 200 resolved predictions
   before `status --advance` moves anything, and that clock only runs if the

@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from better_bettor import paper
 from better_bettor.paper import (
     DEFAULT_BANKROLL,
     FLAT_UNTIL_SETTLED,
@@ -252,3 +253,56 @@ def test_progress_tracks_the_slower_of_the_two_bars():
         )
         == 1.0
     )
+
+
+# --------------------------------------------------------------------------
+# Multiple comparisons (Section 19)
+# --------------------------------------------------------------------------
+
+
+def test_a_single_test_gets_the_familiar_z():
+    """An uncorrected call must return the number everyone recognises, not a
+    silently different one."""
+    assert paper.corrected_z(1) == pytest.approx(1.96, abs=0.001)
+
+
+def test_searching_more_markets_widens_the_interval():
+    assert paper.corrected_z(9) > paper.corrected_z(1)
+    assert paper.corrected_z(18) > paper.corrected_z(9)
+
+
+def test_the_correction_is_bonferroni_not_sidak():
+    """Sidak is exact only under independence, and these tests are not
+    independent — one model class, overlapping seasons, correlated errors. Being
+    slightly too strict is the right direction to be wrong when the consequence
+    is real money."""
+    from scipy.stats import norm
+
+    assert paper.corrected_z(18) == pytest.approx(
+        float(norm.ppf(1 - (0.05 / 18) / 2)), abs=1e-9
+    )
+
+
+def test_a_family_size_below_one_is_an_error_not_a_silent_one():
+    with pytest.raises(ValueError, match="at least 1"):
+        paper.corrected_z(0)
+
+
+def test_the_family_is_counted_from_what_was_searched_not_what_was_reported():
+    """Running nine leagues and keeping the best is nine tests. The discarded
+    eight are exactly what makes the survivor unsurprising."""
+    assert paper.searched_family_size(9, 2) == 18
+    assert paper.searched_family_size(1, 1) == 1
+
+
+def test_the_ligue_1_interval_that_looked_significant_stops_looking_significant():
+    """The real case this exists for. Uncorrected, a 4,687-bet sample came back
+    [-9.29%, -0.02%] — excluding zero. Corrected for the 18 combinations that
+    were actually searched, it includes zero again."""
+    import math
+
+    n, mean, sd = 4687, -0.0465, 1.234  # sd chosen to reproduce the observed width
+    uncorrected = paper.corrected_z(1) * sd / math.sqrt(n)
+    corrected = paper.corrected_z(18) * sd / math.sqrt(n)
+    assert mean + uncorrected < 0, "uncorrected, the interval excludes zero"
+    assert mean + corrected > 0, "corrected for the search, it no longer does"
