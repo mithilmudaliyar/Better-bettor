@@ -498,10 +498,14 @@ def open_predictions(
             """
             SELECT p.id, p.predicted_at, p.event_key, p.league_key, p.market_key,
                    p.outcome_name, p.predicted_probability, p.odds_at_prediction,
-                   p.stake, p.phase, r.home_goals, r.away_goals
+                   p.stake, p.phase, r.home_goals, r.away_goals, e.status
             FROM predictions p
             LEFT JOIN settlements s ON s.prediction_id = p.id
             LEFT JOIN match_results r ON r.event_key = p.event_key
+            -- The fixture's status, because a match that will never be played
+            -- settles as void rather than waiting for a score that is not
+            -- coming (Section 12).
+            LEFT JOIN events e ON e.event_key = p.event_key
             WHERE s.prediction_id IS NULL
               AND p.league_key = %s
               AND (%s::text IS NULL OR p.market_key = %s)
