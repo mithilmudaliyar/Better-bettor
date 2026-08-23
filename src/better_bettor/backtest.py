@@ -1,4 +1,4 @@
-"""Walk-forward backtest for the 1X2 market (Sections 9, 18).
+"""Walk-forward backtest for the 1X2 market (Sections 9, 19).
 
 Three rules from Section 9 are enforced here rather than left to discipline:
 
@@ -10,7 +10,7 @@ Three rules from Section 9 are enforced here rather than left to discipline:
      proper score notices that its probabilities are wrong.
   3. **Calibration is part of the model, not a garnish.** Raw classifier outputs
      are not probabilities, and every downstream number — Kelly stake, expected
-     value, the Section 18 gate — is computed as if they were.
+     value, the Section 19 gate — is computed as if they were.
 
 And one rule from Section 2: the comparison that matters is against the market,
 not against a coin. A model that beats a uniform guess is worthless; the bar is
@@ -123,7 +123,7 @@ class FoldResult:
     model_log_loss_all_rows: float
     calibration_error: float
     uniform_log_loss: float
-    # Flat-stake simulation at the best price on offer. Section 18 is graded on
+    # Flat-stake simulation at the best price on offer. Section 19 is graded on
     # unit ROI with a confidence interval excluding zero, not on log loss, and a
     # model can score worse in aggregate while still finding profitable pockets
     # — or score well and find none.
@@ -343,7 +343,7 @@ def _simulate(
     A selection qualifies when model_probability * best_available_price exceeds
     1 + edge_threshold. The threshold exists because an edge inside the model's
     own error bars is not an edge; 2% is a starting point, not a tuned value,
-    and Section 18's gate is what decides whether any of it is real.
+    and Section 19's gate is what decides whether any of it is real.
 
     Flat stakes deliberately, not Kelly. Kelly sizes bets by an edge estimate,
     so a miscalibrated model compounds its own error into the stake — Section 12
@@ -512,7 +512,7 @@ def _roi_interval(report: BacktestReport, z: float = 1.96) -> tuple[float, float
 
     Computed from the per-bet profit spread, which is wide: a winner at 4.0
     returns +3 and a loser returns -1, so even a large sample of small edges
-    carries real uncertainty. Reported with two caveats that Section 18 must not
+    carries real uncertainty. Reported with two caveats that Section 19 must not
     forget — bets on the same match are correlated, so this interval is if
     anything still too narrow, and a normal approximation to a heavily skewed
     payout distribution is an approximation. It is a floor on the uncertainty,

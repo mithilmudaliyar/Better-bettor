@@ -1,4 +1,4 @@
-"""Section 21 hardening enforced at the type boundary.
+"""Section 22 hardening enforced at the type boundary.
 
 These are the guards that stop a malformed API response from silently
 corrupting a feature or settling a bet incorrectly.
@@ -37,7 +37,7 @@ def quote(**overrides):
 
 @pytest.mark.parametrize("bad_price", [1.0, 0.5, 0.0, -2.0])
 def test_rejects_impossible_decimal_odds(bad_price):
-    # Section 21: "reject and flag decimal odds <= 1.0".
+    # Section 22: "reject and flag decimal odds <= 1.0".
     with pytest.raises(ValidationError, match="decimal odds must be"):
         quote(decimal_odds=bad_price)
 
@@ -70,7 +70,7 @@ def test_implied_probability_is_the_reciprocal_with_vig_intact():
 
 
 def test_idempotency_key_is_stable_for_the_same_observation():
-    # Section 21: a retried request must not double-write.
+    # Section 22: a retried request must not double-write.
     assert quote().idempotency_key == quote().idempotency_key
 
 

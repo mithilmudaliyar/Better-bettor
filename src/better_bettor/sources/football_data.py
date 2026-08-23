@@ -160,7 +160,7 @@ def parse_csv(
         home_goals, away_goals = _int(row.get("FTHG")), _int(row.get("FTAG"))
         if home_goals is None or away_goals is None:
             # An unplayed or void fixture. Recording it as 0-0 would invent a
-            # draw the model then trains on (Section 21).
+            # draw the model then trains on (Section 22).
             skipped.append(f"{home} v {away}: no full-time score")
             continue
 
@@ -316,7 +316,7 @@ def _price(value: str | None) -> float | None:
 
     These files use 0 (and occasionally 1) as a "no price" marker in the Max and
     Avg aggregate columns — a real value in the column, meaning absence. Reading
-    it as a price would break the Section 21 sanity bound; reading it as 0 odds
+    it as a price would break the Section 22 sanity bound; reading it as 0 odds
     would imply a certainty and an infinite payout. Both are wrong, so it is
     treated the same as an empty cell.
     """

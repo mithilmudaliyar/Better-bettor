@@ -75,7 +75,7 @@ MARKETS = {
 # Kept for callers that predate the market parameter.
 OUTCOMES = MARKETS[MATCH_ODDS].outcomes
 
-# The sharpest line in this archive and the Section 18 CLV reference, so it is
+# The sharpest line in this archive and the Section 19 CLV reference, so it is
 # the benchmark the model is measured against rather than just another book.
 BENCHMARK_BOOK = "pinnacle"
 
@@ -257,7 +257,7 @@ def _market_features(
     """Everything the odds themselves say, at three levels (Section 8).
 
     1. The benchmark book's de-vigged opening price. Pinnacle by default, being
-       the sharpest line in this archive and the Section 18 CLV reference.
+       the sharpest line in this archive and the Section 19 CLV reference.
     2. The consensus and dispersion across the real books. Where books disagree
        a lot, the price is less informative than its precision suggests; where
        they agree, it is more.
@@ -321,7 +321,7 @@ def _market_features(
     )
     # The actual decimal price a bet would have been struck at. Kept as a
     # feature so the backtest can compute expected value and realised return
-    # without going back to the database — Section 18 is graded on unit ROI,
+    # without going back to the database — Section 19 is graded on unit ROI,
     # not on log loss.
     for i, name in enumerate(definition.outcomes):
         features[f"best_price_{name.lower()}"] = None if best is None else best[i]

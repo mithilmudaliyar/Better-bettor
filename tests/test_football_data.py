@@ -1,4 +1,4 @@
-"""Football-Data.co.uk archive parsing (Sections 3, 9; Section 22 item 13).
+"""Football-Data.co.uk archive parsing (Sections 3, 9; Section 23 item 13).
 
 The fixture is the head of the real 2023/24 Premier League file, plus two rows
 appended by hand for cases the live head does not contain: a fixture with no

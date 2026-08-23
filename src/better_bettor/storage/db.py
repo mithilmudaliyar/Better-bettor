@@ -1,17 +1,17 @@
-"""Storage writer (Sections 3, 4, 21).
+"""Storage writer (Sections 3, 4, 22).
 
 Deliberate choices, because each of them is a place this could quietly go wrong:
 
   - Quotes are inserted with ON CONFLICT DO NOTHING against the idempotency
     key. A retried request or an overlapping scheduler run is therefore safe,
     and the returned count reflects rows *actually written* rather than rows
-    attempted (Section 21 idempotency).
+    attempted (Section 22 idempotency).
   - Events are upserted, quotes never are. An event's kickoff time legitimately
     changes; an observed price does not.
   - Validation issues are written even when nothing was accepted. A run that
     rejected everything must leave evidence, not an empty table that looks
     like a quiet success (Section 4).
-  - Every run records success/failed/skipped explicitly, so the Section 21
+  - Every run records success/failed/skipped explicitly, so the Section 22
     "last successful tick" health indicator cannot be faked by a failing loop.
 """
 
@@ -35,7 +35,7 @@ def connection_string() -> str:
     url = os.environ.get("DATABASE_URL")
     if not url:
         raise RuntimeError(
-            "DATABASE_URL is not set. Secrets live in .env (Section 21); "
+            "DATABASE_URL is not set. Secrets live in .env (Section 22); "
             "load it before connecting rather than hardcoding a fallback."
         )
     return url
@@ -212,7 +212,7 @@ def record_run(
     detail: str | None = None,
     started_at: datetime | None = None,
 ) -> None:
-    """Section 21 health indicator. `outcome` is constrained by the schema to
+    """Section 22 health indicator. `outcome` is constrained by the schema to
     success/failed/skipped, so a failed run cannot masquerade as a quiet one."""
     if outcome not in ("success", "failed", "skipped"):
         raise ValueError(f"outcome must be success/failed/skipped, got {outcome!r}")
@@ -232,7 +232,7 @@ def record_run(
 
 
 def last_successful_tick(conn: psycopg.Connection, provider: str | None = None) -> datetime | None:
-    """Powers the Section 21 dashboard health indicator: "maximal unattended
+    """Powers the Section 22 dashboard health indicator: "maximal unattended
     learning only works if I can tell when it is actually not running"."""
     with conn.cursor() as cur:
         if provider:
@@ -460,7 +460,7 @@ def insert_prediction(
     None is a useful answer rather than a failure: a re-run of the same tick
     must not log the same prediction twice, and the caller needs to know it was
     a repeat so a scheduler loop cannot report progress it did not make
-    (Section 21 idempotency).
+    (Section 22 idempotency).
     """
     with conn.cursor() as cur:
         cur.execute(
@@ -526,7 +526,7 @@ def insert_settlement(
     closing_odds: float | None = None,
 ) -> None:
     """Append a settlement. Never an UPDATE of the prediction it settles —
-    Section 21 wants that trail unalterable, and a result is a new fact about
+    Section 22 wants that trail unalterable, and a result is a new fact about
     the world rather than a correction to what was predicted."""
     if result not in ("won", "lost", "void"):
         raise ValueError(f"result must be won/lost/void, got {result!r}")

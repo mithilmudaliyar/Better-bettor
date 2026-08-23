@@ -58,7 +58,7 @@ class Result(StrEnum):
 
 class Phase(StrEnum):
     """Section 11. Phase C is not terminal: a market drops back to B
-    automatically if it stops meeting the Section 18 gate."""
+    automatically if it stops meeting the Section 19 gate."""
 
     OBSERVE = "A"
     PAPER = "B"

@@ -1,4 +1,4 @@
-"""Connector parsing + pool routing (Sections 3, 5, 21; Section 22 item 13).
+"""Connector parsing + pool routing (Sections 3, 5, 22; Section 23 item 13).
 
 Parsers are exercised against payloads recorded from the live APIs, so a
 provider changing its shape breaks a test instead of silently producing zero

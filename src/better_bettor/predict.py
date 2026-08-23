@@ -103,7 +103,7 @@ def best_offer(
 
     Which book matters, not just the number: a stake is placed somewhere, and a
     prediction logged against "the best price" with no attribution cannot later
-    be compared to that book's closing line for CLV (Section 18).
+    be compared to that book's closing line for CLV (Section 19).
     """
     offers = [
         (book, float(price))
@@ -159,7 +159,7 @@ def picks_for(
 
 
 def model_version(market: str, rows: int, trained_through: datetime) -> str:
-    """Identifies the fitted model in the audit trail (Section 21).
+    """Identifies the fitted model in the audit trail (Section 22).
 
     Descriptive rather than a hash, deliberately: the three things that actually
     change a prediction here are the market, how much history was fitted, and

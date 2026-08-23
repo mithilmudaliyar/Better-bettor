@@ -1,4 +1,4 @@
-"""End-to-end storage against a real TimescaleDB (Sections 3, 4, 21).
+"""End-to-end storage against a real TimescaleDB (Sections 3, 4, 22).
 
 Skipped automatically when the container is not running, so the offline suite
 stays green — but when it does run it exercises the real constraints rather
@@ -109,7 +109,7 @@ def test_writes_events_and_quotes(conn, run_id):
 
 
 def test_reinserting_the_same_quote_writes_nothing(conn, run_id):
-    """Section 21 idempotency: an overlapping scheduler run or a retried request
+    """Section 22 idempotency: an overlapping scheduler run or a retried request
     must not double-write, and must not look like progress either."""
     quote = make_quote(run_id)
     db.upsert_events(conn, [make_event(run_id)])
@@ -156,7 +156,7 @@ def test_validation_issues_are_recorded_even_when_nothing_is_accepted(conn, run_
 
 
 def test_failed_runs_do_not_advance_the_health_indicator(conn, run_id):
-    """Section 21: "maximal unattended learning only works if I can tell when
+    """Section 22: "maximal unattended learning only works if I can tell when
     it is actually not running"."""
     provider = f"probe-{run_id}"
     db.record_run(conn, provider=provider, outcome="failed", detail="simulated outage")

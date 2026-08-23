@@ -48,7 +48,7 @@ class TheOddsApiSource(OddsSource):
         self._api_key = api_key
         self._regions = regions
         self._markets = markets
-        # Section 21: remote content is untrusted input — always bound the
+        # Section 22: remote content is untrusted input — always bound the
         # request so a hung provider cannot stall the ingestion loop.
         self._client = client or httpx.Client(timeout=timeout)
 
@@ -108,7 +108,7 @@ def parse_odds_payload(
     team_alias: Callable[[str], str] | None = None,
 ) -> tuple[list[Event], list[OddsQuote]]:
     """Pure parser, separated from transport so it is unit-testable against
-    recorded fixtures (Section 22: connector parsing tests are part of delivery).
+    recorded fixtures (Section 23: connector parsing tests are part of delivery).
 
     `league_key` is this provider's name for the competition; `canonical_key` is
     the registry's. event_key is built from the canonical one, because providers
@@ -118,7 +118,7 @@ def parse_odds_payload(
 
     Individual malformed quotes are skipped rather than aborting the whole
     batch — one bad price should not discard a live snapshot of every other
-    market. The models reject them at construction (Section 21 sanity bounds).
+    market. The models reject them at construction (Section 22 sanity bounds).
     """
     canonical = canonical_key or league_key
     if not isinstance(payload, list):
@@ -203,7 +203,7 @@ def _build_quote(
             provenance=provenance,
         )
     except (ValueError, TypeError):
-        # Section 21: a malformed price is rejected, never coerced into
+        # Section 22: a malformed price is rejected, never coerced into
         # something plausible that would quietly corrupt a feature.
         return None
 

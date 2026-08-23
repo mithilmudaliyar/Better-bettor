@@ -1,11 +1,11 @@
--- Append-only time-series store (Sections 3, 4, 21).
+-- Append-only time-series store (Sections 3, 4, 22).
 --
 -- Design rules this encodes, rather than leaving to application discipline:
 --
 --   1. TIMESTAMPTZ everywhere. Postgres stores it as UTC; a naive timestamp
---      cannot be inserted without an explicit zone (Section 21).
+--      cannot be inserted without an explicit zone (Section 22).
 --   2. odds_quotes and the audit logs are structurally append-only, enforced by
---      trigger. Section 21 wants the audit trail unalterable "whether by a bug
+--      trigger. Section 22 wants the audit trail unalterable "whether by a bug
 --      or otherwise" — application-level discipline is not that guarantee.
 --   3. Sanity bounds live in CHECK constraints as well as in the Python models,
 --      because the database is the last line before corruption becomes durable.
@@ -21,7 +21,7 @@ CREATE EXTENSION IF NOT EXISTS timescaledb;
 CREATE OR REPLACE FUNCTION refuse_mutation() RETURNS trigger AS $$
 BEGIN
     RAISE EXCEPTION
-        'table % is append-only: % is not permitted (Section 21 audit trail)',
+        'table % is append-only: % is not permitted (Section 22 audit trail)',
         TG_TABLE_NAME, TG_OP;
 END;
 $$ LANGUAGE plpgsql;
@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS events (
     home_team         TEXT NOT NULL,
     away_team         TEXT NOT NULL,
     commence_time     TIMESTAMPTZ NOT NULL,
-    -- Section 21: void/abandoned/cancelled is a distinct settlement state, not
+    -- Section 22: void/abandoned/cancelled is a distinct settlement state, not
     -- a win or a loss. Enumerated here so it cannot be forgotten downstream.
     status            TEXT NOT NULL DEFAULT 'scheduled'
                       CHECK (status IN ('scheduled','live','finished',
@@ -75,7 +75,7 @@ CREATE TABLE IF NOT EXISTS odds_quotes (
     is_scraped        BOOLEAN NOT NULL DEFAULT FALSE,
     confirmation      TEXT NOT NULL DEFAULT 'official'
                       CHECK (confirmation IN ('unconfirmed','corroborated','official')),
-    -- Section 21 idempotency: a retried request or overlapping scheduler run
+    -- Section 22 idempotency: a retried request or overlapping scheduler run
     -- cannot double-write, because the same observation collides here.
     idempotency_key   TEXT NOT NULL,
     UNIQUE (idempotency_key, observed_at)
@@ -117,7 +117,7 @@ CREATE OR REPLACE TRIGGER raw_payloads_append_only
 
 -- --------------------------------------------------------------------------
 -- Ingestion runs. Section 3 requires logging what was fetched and why on every
--- run rather than doing it silently; Section 21 needs a "last successful tick"
+-- run rather than doing it silently; Section 22 needs a "last successful tick"
 -- for the health indicator.
 -- --------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS ingestion_runs (
@@ -249,7 +249,7 @@ CREATE INDEX IF NOT EXISTS historical_odds_event_idx
 --
 -- Predictions and settlements are separate tables because settling is not a
 -- correction to what was predicted. Folding the result back into the
--- prediction row would mean UPDATEing the audit trail, and Section 21 wants
+-- prediction row would mean UPDATEing the audit trail, and Section 22 wants
 -- that trail unalterable "whether by a bug or otherwise".
 -- --------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS predictions (
@@ -301,7 +301,7 @@ CREATE TABLE IF NOT EXISTS settlements (
     -- the stake back on a void. Zero-stake Phase A rows return zero and still
     -- carry a result, which is the whole point of recording them.
     returned      DOUBLE PRECISION NOT NULL CHECK (returned >= 0),
-    -- The closing price for this selection, where one exists. Section 18 grades
+    -- The closing price for this selection, where one exists. Section 19 grades
     -- on CLV where measurable; NULL means not measurable, never "no CLV".
     closing_odds  DOUBLE PRECISION CHECK (closing_odds > 1.0),
     PRIMARY KEY (prediction_id, settled_at)
@@ -346,7 +346,7 @@ CREATE OR REPLACE TRIGGER bankroll_events_append_only
 
 -- --------------------------------------------------------------------------
 -- Lifecycle phase per market/league (Section 11), as a history rather than a
--- current value. Section 18 demotes a market automatically when it stops
+-- current value. Section 19 demotes a market automatically when it stops
 -- meeting the gate, so "what phase is this market in" has to be answerable for
 -- any point in the past, not just now.
 -- --------------------------------------------------------------------------

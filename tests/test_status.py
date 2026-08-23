@@ -1,6 +1,6 @@
-"""Per-market status and the Phase A -> B decision (Sections 11, 17).
+"""Per-market status and the Phase A -> B decision (Sections 11, 18).
 
-Section 17 asks for hit rate, unit ROI and calibration kept apart rather than
+Section 18 asks for hit rate, unit ROI and calibration kept apart rather than
 blended. These tests pin the denominators, because that is where blending
 sneaks in: a hit rate over all predictions including voids, or an ROI over
 predictions that never carried a stake, both look like numbers and are not.

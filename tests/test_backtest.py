@@ -1,4 +1,4 @@
-"""Walk-forward backtest integrity (Sections 9, 18).
+"""Walk-forward backtest integrity (Sections 9, 19).
 
 These tests are about the *protocol*, not the score. A backtest that trains on
 the future, or that compares a model scored on one set of matches against a
@@ -147,7 +147,7 @@ def test_a_model_handed_the_market_price_lands_near_it():
 
 
 # --------------------------------------------------------------------------
-# Simulated betting (Section 18 is graded on ROI, not on log loss)
+# Simulated betting (Section 19 is graded on ROI, not on log loss)
 # --------------------------------------------------------------------------
 
 
@@ -155,7 +155,7 @@ def test_the_roi_interval_reflects_the_spread_of_individual_bets():
     # 400 bets at 4.0 that win a quarter of the time break exactly even. The
     # interval must be wide, because a winner returns +3 and a loser -1: an
     # interval computed from aggregates alone looks tight and would wrongly
-    # clear Section 18's "confidence interval excluding zero".
+    # clear Section 19's "confidence interval excluding zero".
     import numpy as np
 
     from better_bettor.backtest import BacktestReport, FoldResult, _roi_interval

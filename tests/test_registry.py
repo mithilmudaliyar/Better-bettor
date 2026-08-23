@@ -1,4 +1,4 @@
-"""Registry behaviour (Section 5) and its Section 18 CLV declaration rule."""
+"""Registry behaviour (Section 5) and its Section 19 CLV declaration rule."""
 
 import pytest
 
@@ -62,7 +62,7 @@ def test_provider_without_a_key_for_a_league_raises_rather_than_defaulting():
 
 
 def test_market_must_declare_clv_measurability(tmp_path):
-    # Section 18: defaulting this would quietly decide how the gate treats the
+    # Section 19: defaulting this would quietly decide how the gate treats the
     # market. An omission is an error, not an assumption.
     bad = MINIMAL.replace("            clv_measurable: true\n", "")
     with pytest.raises(ValueError, match="clv_measurable"):

@@ -1,10 +1,10 @@
-"""Connector interfaces and quota-aware provider selection (Sections 3, 5, 21).
+"""Connector interfaces and quota-aware provider selection (Sections 3, 5, 22).
 
 Section 3 requires three *separate* interfaces. Collapsing them is the failure
 mode it calls out by name: treating a stats feed's implied probability, or an
 unconfirmed news report, as if it were a live market price.
 
-Section 21 requires rate-limit budgeting. Quota is tracked per provider from
+Section 22 requires rate-limit budgeting. Quota is tracked per provider from
 the response itself, which also makes multi-provider failover possible: when
 one provider is exhausted, the pool routes to another that still has budget.
 """
@@ -142,7 +142,7 @@ class NewsSource(Source):
 
 
 class OddsSourcePool:
-    """Routes a request to a provider that still has budget (Section 21).
+    """Routes a request to a provider that still has budget (Section 22).
 
     Providers are tried in the configured order, which is a priority order, not
     a round-robin: the first entry is the preferred source and later entries are

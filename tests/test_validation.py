@@ -54,7 +54,7 @@ def test_fresh_quotes_pass():
 
 
 def test_stale_price_is_held_back_with_a_reason():
-    # Section 21 freshness: simulating a bet against a price that had already
+    # Section 22 freshness: simulating a bet against a price that had already
     # moved means simulating a bet that was never available.
     result = validate_quotes([quote(source_updated_at=NOW - timedelta(hours=3))], now=NOW)
     assert result.accepted == []

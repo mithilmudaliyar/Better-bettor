@@ -58,7 +58,7 @@ class ValidationResult:
 
 
 # A price observed long before we looked at it is not contemporaneous with the
-# trigger that prompted the fetch (Section 21 freshness check). Simulating a
+# trigger that prompted the fetch (Section 22 freshness check). Simulating a
 # bet against it would mean betting into a price that was no longer available.
 DEFAULT_MAX_STALENESS = timedelta(minutes=10)
 
@@ -120,7 +120,7 @@ def validate_quotes(
 
 
 def validate_events(events: list[Event], *, now: datetime | None = None) -> ValidationResult:
-    """Section 21: reject a market resolving before its event started, and any
+    """Section 22: reject a market resolving before its event started, and any
     fixture whose identity we cannot trust."""
     at = now or datetime.now(UTC)
     accepted: list[Event] = []

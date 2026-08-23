@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ### Phase 1 — data layer (done, verified against live sources and a live DB)
 
-- `models.py` — Section 3 normalized schema with Section 21 guards enforced at construction (decimal odds > 1.0, tz-aware UTC only, frozen). Plus `MatchResult` (label; `result` derived from the score so it cannot contradict it) and `HistoricalOdds` (archive prices, deliberately not `OddsQuote`).
+- `models.py` — Section 3 normalized schema with Section 22 guards enforced at construction (decimal odds > 1.0, tz-aware UTC only, frozen). Plus `MatchResult` (label; `result` derived from the score so it cannot contradict it) and `HistoricalOdds` (archive prices, deliberately not `OddsQuote`).
 - `registry.py` + `config/registry.yaml` — per-provider league keys, per-league **team aliases**, every market must declare `clv_measurable`.
 - `sources/` — `OddsSource`/`StatsSource`/`NewsSource` interfaces, quota-aware `OddsSourcePool`, and three connectors: `cloudbet` (deep live markets), `the_odds_api` (cross-book consensus, 500/month), `football_data` (free historical archive, no key).
 - `validation.py` — Section 4 trust layer. Governing rule: a failure to observe never collapses into an observation of nothing.
@@ -20,7 +20,7 @@ Verified by execution: `decimal_odds <= 1.0` rejected by CHECK; UPDATE/DELETE on
 ### Phase 2 — features and first model (done)
 
 - `features.py` — point-in-time feature store. Elo, rolling form, rest days, de-vigged market probabilities, and **cross-book consensus/dispersion/outlier** features across the six books the archive carries. **No look-ahead by construction**: matches are walked in kickoff order and each row is written from state accumulated only from matches that had already finished, before that match's own result is applied.
-- `backtest.py` — expanding-window walk-forward. Log loss + Brier + expected calibration error against the **de-vigged opening market** (not a uniform baseline), plus a flat-stake betting simulation at the best available price, which is what Section 18 actually grades.
+- `backtest.py` — expanding-window walk-forward. Log loss + Brier + expected calibration error against the **de-vigged opening market** (not a uniform baseline), plus a flat-stake betting simulation at the best available price, which is what Section 19 actually grades.
 - Two markets through one pipeline via `MarketDefinition` (Section 6 model-factory seed): match odds and Over/Under 2.5.
 - **152 tests passing**, lint clean.
 
@@ -38,7 +38,7 @@ Training data: EPL 2005/06–2025/26 and Championship 2005/06–2025/26 — 19,5
 features that could not exist at prediction time. The previous figures were
 0.9739 / 0.6866 / 1.0501.)
 
-Every interval includes zero. Section 18 would promote none of these, which is the correct outcome.
+Every interval includes zero. Section 19 would promote none of these, which is the correct outcome.
 
 **What was tried, with numbers, so it is not re-derived:**
 
@@ -54,7 +54,7 @@ Every interval includes zero. Section 18 would promote none of these, which is t
 
 Two bugs worth remembering, both found by measuring rather than by reading:
 - The model was scored on every test row while the market was scored only on the rows it priced. The unpriced matches are systematically harder, so the "gap" measured which rows each side skipped.
-- The ROI confidence interval was computed from aggregate return instead of per-bet profit, and reported EPL h2h as [−0.20%, −0.03%] — an interval excluding zero, exactly the condition Section 18 promotes on. Correctly computed it includes zero.
+- The ROI confidence interval was computed from aggregate return instead of per-bet profit, and reported EPL h2h as [−0.20%, −0.03%] — an interval excluding zero, exactly the condition Section 19 promotes on. Correctly computed it includes zero.
 
 ### Phase 3 — Phase A lifecycle and paper trading (in progress)
 
@@ -79,9 +79,9 @@ uv run python -m better_bettor.status epl      # phase, calibration, ROI, bankro
   construction, not by a flag.
 - `settle.py` — three states. Void comes from the fixture's status, never from a
   missing score; an unpublished result stays open.
-- `status.py` — hit rate, unit ROI and calibration kept apart (Section 17), each
+- `status.py` — hit rate, unit ROI and calibration kept apart (Section 18), each
   with its own denominator. `--advance` moves A → B and records why; it stops
-  there, because B → C is the Section 18 gate.
+  there, because B → C is the Section 19 gate.
 - Ledger writes/reads in `storage/db.py`; `paper.calibration_error` alongside
   the criteria it feeds.
 
@@ -180,7 +180,7 @@ A self-improving sports prediction and paper-trading research system: ingest liv
 
 These override convenience or "just make it work" shortcuts at every phase:
 
-- Paper-trading only until the Section 18 promotion gate passes. No real-money order ever submits before that.
+- Paper-trading only until the Section 19 promotion gate passes. No real-money order ever submits before that.
 - Even post-gate, real-money execution requires an explicit, logged, per-market manual "arm" step — never auto-start from a metric crossing a threshold.
 - Real-money execution only against a bookmaker with an official, documented API for programmatic bet placement. Never scrape/reverse-engineer a bookmaker's own UI.
 - Never automate on suspected inside/manipulated-outcome information — exclude the source entirely, don't just down-weight it.
@@ -199,12 +199,13 @@ These override convenience or "just make it work" shortcuts at every phase:
 - **Lifecycle (Section 11):** Phase A (observation-only, zero bets, shadow predictions) → Phase B (active paper-betting) → Phase C (gate-cleared, handoff-ready but still paper until armed) — gated per market/league, not globally.
 - **Paper-trading engine (Section 12):** one continuous bankroll per market/strategy across model versions, fractional-Kelly staking ramped in gradually, void/cancelled outcomes handled as a distinct settlement state.
 - **Risk safeguards (Section 13):** paper mode optimizes for uninterrupted learning (no loss-limit pauses); real-money mode gets the full protective stack (loss limits, consecutive-loss pause, correlated-exposure caps per event).
-- **Promotion gate (Section 18):** CLV where measurable (else a stricter substitute bar), unit-based ROI with a confidence interval excluding zero, minimum correlation-aware sample size, drawdown checks — gated per market/league, and re-checked continuously (demotion is automatic if a market stops qualifying).
-- **Explainability (Section 16) & dashboard (Section 17):** every pick gets a plain-language, template-based reasoning (SHAP-driven; no required LLM dependency) and a calibration-earned confidence tier; dashboard separates raw hit-rate from unit-based P&L and shows phase/gate/safeguard status per market.
-- **Real-money execution (Section 19):** single `ExecutionAdapter` interface, one concrete implementation against a bookmaker's official API, recommend-only by default.
-- **Suggested stack (Section 20):** Python (pandas/polars, scikit-learn + LightGBM/XGBoost), Postgres/TimescaleDB, an event-stream layer alongside polling, Telethon/Pyrogram, Scrapling, Docker per-service. Explicitly a recommendation, not a requirement. **No required runtime dependency on any LLM/AI API** — the two optional LLM upgrade points (tip parsing, pick explanations) must default to non-AI implementations.
+- **Promotion gate (Section 19):** CLV where measurable (else a stricter substitute bar), unit-based ROI with a confidence interval excluding zero, minimum correlation-aware sample size, drawdown checks — gated per market/league, and re-checked continuously (demotion is automatic if a market stops qualifying).
+- **Behavioral analysis (Section 17 — new, and nothing is built yet):** population-level study of *why bettors in general* behave as they do, mined from betting-splits data (bet-count % vs money % per side) and paired with cited behavioural-science research — loss-chasing/break-even effect, gambler's fallacy, variable-ratio reinforcement, near-miss, illusion of control, sunk cost — plus an honest structural + behavioural account of the house edge. Explicitly **never** about the user's own bets, never a bet trigger, never a safeguard input, never marketing. **Blocked until a source carrying betting splits is connected**, and the spec says to flag it as pending rather than fake it with placeholder data.
+- **Explainability (Section 16) & dashboard (Section 18):** every pick gets a plain-language, template-based reasoning (SHAP-driven; no required LLM dependency) and a calibration-earned confidence tier; dashboard separates raw hit-rate from unit-based P&L and shows phase/gate/safeguard status per market.
+- **Real-money execution (Section 20):** single `ExecutionAdapter` interface, one concrete implementation against a bookmaker's official API, recommend-only by default.
+- **Suggested stack (Section 21):** Python (pandas/polars, scikit-learn + LightGBM/XGBoost), Postgres/TimescaleDB, an event-stream layer alongside polling, Telethon/Pyrogram, Scrapling, Docker per-service. Explicitly a recommendation, not a requirement. **No required runtime dependency on any LLM/AI API** — the two optional LLM upgrade points (tip parsing, pick explanations) must default to non-AI implementations.
 
-## Delivery order (Section 22)
+## Delivery order (Section 23)
 
 Build and check in after each phase — don't build silently across many phases at once:
 
@@ -223,11 +224,11 @@ Build and check in after each phase — don't build silently across many phases 
 12. Real-money execution adapter, recommend-only, only after 1-11 are working and reviewed.
 13. Test coverage lands alongside each phase above, not as a separate final step.
 
-## Session continuity (Section 22)
+## Session continuity (Section 23)
 
 This build spans many sessions. Commit small and often. Keep this file's "Project status" and phase-progress notes current *during* the session (what's done, what's in-progress and its exact state, open questions for the user, known issues) so a new session can resume from this file plus the repo state without re-explanation.
 
-**Pushing is paused (set 2026-08-22, by the user).** Do **not** run `git push`. Commits accumulate locally as a backlog and the user pushes them in batches, roughly one per day, to spread the history out over time. This overrides Section 22's "push every few commits": that guidance assumed the remote was the resume point, so while pushing is paused the *local* repo plus this file is the resume point instead — and the machine is a single point of failure until the backlog is pushed.
+**Pushing is paused (set 2026-08-22, by the user).** Do **not** run `git push`. Commits accumulate locally as a backlog and the user pushes them in batches, roughly one per day, to spread the history out over time. This overrides Section 23's "push every few commits": that guidance assumed the remote was the resume point, so while pushing is paused the *local* repo plus this file is the resume point instead — and the machine is a single point of failure until the backlog is pushed.
 
 At the end of a session, report the backlog instead of pushing it:
 

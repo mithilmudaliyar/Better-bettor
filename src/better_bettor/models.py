@@ -4,7 +4,7 @@ Everything ingested from any source is converted into these types before it
 reaches storage, so downstream code never sees a provider's native shape.
 
 Two rules are enforced *at construction* rather than by convention, so invalid
-data cannot exist in the system at all (Section 21 sanity bounds):
+data cannot exist in the system at all (Section 22 sanity bounds):
 
   - decimal odds must be > 1.0
   - every timestamp must be timezone-aware UTC
@@ -17,7 +17,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
-# Section 21: "reject and flag decimal odds <= 1.0". A quote at exactly 1.0
+# Section 22: "reject and flag decimal odds <= 1.0". A quote at exactly 1.0
 # implies a 100% probability and a zero-profit bet; below it is nonsense.
 MIN_DECIMAL_ODDS = 1.0
 
@@ -125,7 +125,7 @@ class OddsQuote(BaseModel):
 
     @property
     def idempotency_key(self) -> str:
-        """Section 21: a retried request or overlapping scheduler run must never
+        """Section 22: a retried request or overlapping scheduler run must never
         double-write. Keyed on the identity of the observation itself."""
         return "|".join(
             (
@@ -141,7 +141,7 @@ class OddsQuote(BaseModel):
 
 
 def require_utc(value: datetime, field: str) -> datetime:
-    """Section 21: UTC everywhere internally, converted to local only for display.
+    """Section 22: UTC everywhere internally, converted to local only for display.
 
     A naive datetime is rejected rather than assumed to be UTC — silently
     guessing a timezone is exactly the kind of assumption that makes

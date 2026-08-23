@@ -9,7 +9,7 @@ safe to automate; the one transition that is never automatic is the Section 2
 arm step into real money, which does not live in this file and will not.
 
 The numbers are deliberately kept apart rather than blended into a single
-score. Section 17 asks for exactly this separation: raw hit rate flatters a
+score. Section 18 asks for exactly this separation: raw hit rate flatters a
 model that backs favourites, unit ROI is what pays, and calibration is what
 says the probabilities mean anything. A market can look good on one and bad on
 the others, and that pattern is the diagnosis.
@@ -64,7 +64,7 @@ def summarize(
     bankroll: float | None,
     now: datetime | None = None,
 ) -> MarketStatus:
-    """Turn the settled log into the numbers Section 17 wants separated.
+    """Turn the settled log into the numbers Section 18 wants separated.
 
     `hit_rate` counts only decided predictions, and `roi` only the ones that
     carried a stake. Those are different denominators on purpose: a Phase A
@@ -137,7 +137,7 @@ def advance(conn, status: MarketStatus) -> str | None:
     """Move a market from A to B when it has cleared the bars. Returns the
     reason recorded, or None if nothing changed.
 
-    Only A -> B. B -> C is the Section 18 promotion gate, which is graded on
+    Only A -> B. B -> C is the Section 19 promotion gate, which is graded on
     CLV and a confidence interval excluding zero rather than on the Phase A
     bars, and it is not this function's decision to make.
     """

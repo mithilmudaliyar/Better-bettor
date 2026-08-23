@@ -8,7 +8,7 @@ Two rules are enforced here rather than left to callers:
   - Asking for a league a provider does not cover raises, instead of returning
     a plausible-looking default. Silently ingesting the wrong league is exactly
     the kind of quiet corruption Section 2 forbids.
-  - A market must declare whether CLV is measurable for it (Section 18), so the
+  - A market must declare whether CLV is measurable for it (Section 19), so the
     promotion gate can substitute a stricter bar where it is not — rather than
     treating "CLV unavailable" as "CLV passed".
 """
@@ -127,12 +127,12 @@ def _market(raw: dict, league_key: str) -> MarketSpec:
     if not key:
         raise ValueError(f"a market in league {league_key!r} is missing its key")
     if "clv_measurable" not in raw:
-        # Section 18 depends on this being a deliberate declaration. Defaulting
+        # Section 19 depends on this being a deliberate declaration. Defaulting
         # it either way would quietly decide how the promotion gate treats the
         # market, so an omission is an error instead.
         raise ValueError(
             f"market {key!r} in league {league_key!r} must declare clv_measurable "
-            "(Section 18): a market with no closing line needs a stricter bar, "
+            "(Section 19): a market with no closing line needs a stricter bar, "
             "not a silently waived one"
         )
     return MarketSpec(

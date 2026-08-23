@@ -4,7 +4,7 @@
 
 A settlement is a new fact about the world, so it is appended rather than
 folded back into the prediction it settles — the prediction row says what was
-believed and at what price, and that must stay true afterwards (Section 21).
+believed and at what price, and that must stay true afterwards (Section 22).
 
 Three states, not two. A void returns the stake and counts as neither a win nor
 a loss; a run of voids scored as pushes at evens would quietly flatter the win

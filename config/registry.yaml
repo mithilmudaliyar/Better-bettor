@@ -12,7 +12,7 @@
 # provider_keys matters more than it looks: every provider names the same
 # league differently. Getting this wrong silently ingests the wrong league.
 #
-# clv_measurable (Section 18): markets that open and settle within minutes have
+# clv_measurable (Section 19): markets that open and settle within minutes have
 # no meaningful closing line. Where this is false the promotion gate must
 # substitute a stricter evidentiary bar (larger sample, higher ROI significance)
 # rather than waiving the criterion. "CLV unavailable" is never "CLV passed".

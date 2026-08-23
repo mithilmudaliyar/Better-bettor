@@ -1,6 +1,6 @@
-# TimescaleDB for the append-only time-series store (Sections 3, 21).
+# TimescaleDB for the append-only time-series store (Sections 3, 22).
 #
-# Bound to 127.0.0.1 on purpose: Section 21 requires the control plane not be
+# Bound to 127.0.0.1 on purpose: Section 22 requires the control plane not be
 # network-exposed by default. Change this only alongside real authentication.
 
 services:
