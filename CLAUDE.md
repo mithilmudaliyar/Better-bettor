@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-**Phases 0-7 and 9 complete.** Phase 5 (safeguards, buckets, tiers, explainability,
+**Phases 0-9 complete** (8 as a measured audit with its blockers named, not as a built micro-market catalog — see Phase 8 below). Phase 5 (safeguards, buckets, tiers, explainability,
 dashboard) and Phase 6 (always-on service, autopilot toggle, watchdog) are built
 and exercised against live odds. The Phase A observation loop runs end to end;
 the Section 19 market gate and the Section 10 model gate both exist and both
@@ -634,6 +634,69 @@ Three details worth keeping:
   Otherwise one fixture fills the top-3 with copies of itself at prices no
   longer on offer.
 
+### Phase 8 — the micro-market catalog, audited rather than assumed
+
+Delivery-order item 8 says to expand a connected sport's catalog "before
+assuming this scales cleanly to every sport". `catalog.py` is that check, as a
+repeatable command:
+
+```bash
+uv run python -m better_bettor.catalog epl            # last 6h of quotes
+uv run python -m better_bettor.catalog epl --hours 24
+```
+
+**EPL, measured 2026-08-24: 57 distinct markets are already being quoted, and 5
+are modelled.** Section 6's micro-market catalog is not missing from the data —
+correct score, half-time/full-time, team totals, goal-interval and both-halves
+markets are all ingested and stored on every tick. What is missing is the
+ability to *use* them.
+
+So the report grades what can be **validated**, not what is quoted, because
+Section 8 allows walk-forward validation only. Five states, and the ones that
+look alike are the point:
+
+| state | meaning |
+|---|---|
+| MODELLED | translated, and the model factory has a definition |
+| TRANSLATED | translated, no definition — work, not a blocker |
+| NO_HISTORY | the archive was read and never carried it. Not fixable in code |
+| ARCHIVE_UNKNOWN | the league has no archive rows at all, so nothing is known |
+| UNTRANSLATED | the provider's name means nothing to us yet |
+
+UNTRANSLATED is not NO_HISTORY: one says the archive lacks the past, the other
+says we have not read the present, and only the second is one line of code.
+
+**The actionable finding is Asian handicap.** EPL's archive holds **28,944 AH
+rows**, Cloudbet quotes the market live (2,384 quotes in six hours), and
+`canonical` has no alias for it — so a market the system could already be
+modelling is invisible to it. It would never have shown up in a
+what-is-quoted listing, because it is not being translated off the board.
+
+**And it is not one more `MarketDefinition` entry, which is the item-8 answer.**
+Two obstacles, both measured, both now recorded in `MarketDefinition`'s own
+docstring — which is where the optimistic version of this claim was written:
+
+1. **The line is per fixture, not per market.** `MarketDefinition.point` is one
+   value for every match, which holds for Over/Under 2.5 and fails for a
+   handicap. The archive carries **28 distinct AH lines from −3.75 to +3**.
+   `point` would have to become a property of the row, and `label_for` take it
+   as an argument rather than read it off `self`.
+2. **52% of AH rows are quarter-lines** (−0.75, +1.25, …), which split the stake
+   and settle in five states — win, half-win, push, half-loss, loss.
+   `label_for` returns one label and `settlements.result` holds three. The money
+   is already expressible (`settlements.returned` is an amount), but the
+   training label and the hit-rate count are not.
+
+**The model factory scales cleanly to fixed-line markets and does not, as
+written, to variable-line ones.** That is the answer item 8 asked for, and it is
+a better one than a rushed Asian handicap model with 52% of its labels wrong.
+
+The in-play half of item 8 (event-driven triggers) is **not started and is
+blocked upstream**: the archive carries only h2h, totals and asian_handicap, all
+pre-match, so no in-play micro-market can be walk-forward validated at all. The
+freshness-check half already exists — `db.latest_quote_rows` enforces an age
+bound in SQL, so a book that stopped quoting cannot masquerade as a live price.
+
 ### Known issues — open
 
 **6 duplicate Phase A prediction rows in the working database** (15 rows, 9
@@ -730,6 +793,15 @@ open item, not a completed one, and the ordering above is coverage only.
   requests/hour against odds-api.io's 100; all nine is 117 and the guard refuses
   it. Verified, not estimated: repeated verification ticks in one hour during
   Phase 6 did trip its 429.
+- **Asian handicap is the one market with history the pipeline cannot reach.**
+  28,944 EPL archive rows, quoted live, no alias, no definition. Doing it
+  properly means two changes with real blast radius, both scoped under Phase 8:
+  the line becomes a property of the row rather than of the market, and the
+  settlement model grows the half-win/half-loss states quarter-lines need.
+  **Half-lines only (±0.5, ±1.5, …) would avoid the second entirely** — 64,058
+  archive rows, no push, clean binary labels — and is the honest first slice if
+  a smaller one is wanted. Do not ship the quarter-lines with binary labels;
+  52% of the training data would be silently mislabelled.
 - **Find a signal the market has not already absorbed.** Three independent
   attempts have now failed in the same direction, which is itself the strongest
   result the project has:
@@ -844,6 +916,7 @@ uv run python -m better_bettor.service run epl          # the always-on loop
 uv run python -m better_bettor.service run epl --once   # one tick, then exit
 
 uv run python -m better_bettor.gate epl                 # now covers EVERY modelled market
+uv run python -m better_bettor.catalog epl              # Section 6 catalog: what can be validated
 ```
 
 Docker (PowerShell, not Bash — see gotcha above):

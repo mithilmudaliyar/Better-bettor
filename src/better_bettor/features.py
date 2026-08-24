@@ -40,8 +40,29 @@ class MarketDefinition:
 
     Two markets is where hand-building each one starts to duplicate itself, so
     the difference between them lives here rather than in branches through the
-    pipeline. Adding Both Teams To Score or Asian handicap is another entry,
-    not another copy of the feature store.
+    pipeline. Adding Both Teams To Score is another entry, not another copy of
+    the feature store.
+
+    **Asian handicap is not, and measuring that was the point of the item-8
+    audit** (`catalog.py`). This shape assumes a market's line is a property of
+    the MARKET - one `point` for every match - which holds for Over/Under 2.5
+    and fails for a handicap, whose line is set per fixture. The archive carries
+    28 distinct AH lines from -3.75 to +3, so `point` would have to become a
+    property of the row, and `label_for` would need it passed in rather than
+    reading it off `self`.
+
+    There is a second obstacle behind that one, and it is larger: **52% of the
+    archive's AH rows are quarter-lines** (-0.75, +1.25, ...), which split the
+    stake and settle in five states - win, half-win, push, half-loss, loss.
+    `label_for` returns one label and `settlements.result` holds three states.
+    The money is already expressible (`settlements.returned` is an amount), but
+    the training label and the hit-rate count are not.
+
+    So the model factory scales cleanly to fixed-line markets and does not, as
+    written, to variable-line ones. That is a real answer to Section 23's
+    "before assuming this scales cleanly", and it is recorded here rather than
+    only in a commit message because this docstring is where the optimistic
+    version of it was written down.
     """
 
     key: str  # the market_key as stored in historical_odds
