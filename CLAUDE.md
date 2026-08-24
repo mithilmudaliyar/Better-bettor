@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-**Phases 0-6 complete.** Phase 5 (safeguards, buckets, tiers, explainability,
+**Phases 0-7 and 9 complete.** Phase 5 (safeguards, buckets, tiers, explainability,
 dashboard) and Phase 6 (always-on service, autopilot toggle, watchdog) are built
 and exercised against live odds. The Phase A observation loop runs end to end;
 the Section 19 market gate and the Section 10 model gate both exist and both
@@ -578,6 +578,62 @@ A fourth, smaller: **`dashboard.py` was the only CLI in the package not calling
 clean shell at all. It raised on the missing DSN before rendering a panel. No
 test covers `main`, which is why it survived.
 
+### Phase 7 — gate metrics per market (done)
+
+Delivery-order item 7: the four Section 19 metrics "computed **and visible** per
+market". Computed was Phase 5's `gate.py`; visible was not — the report covered
+one league and one market per invocation, and the dashboard had no gate panel.
+
+- `gate <league>` covers every modelled market in the league now. `--market` is
+  repeatable for one.
+- `gate.summary_panel` gives one row per market — sample, ROI interval,
+  drawdown, CLV, verdict — and **composes** `GateAssessment` rather than
+  grading anything itself, so it cannot disagree with the gate that promotes.
+- The dashboard carries it, for modelled markets only.
+
+Four cell states, and the two that look alike are not: `+` met, `x` failed,
+`?` **not measured**, `.` not checked at all. `?` blocks exactly as `x` does.
+CLV is deliberately unmeasured on the dashboard — it retrains per market at ~a
+minute each — and the panel says so, which also means **the dashboard verdict is
+at most as permissive as the real gate, never more, by construction**.
+
+### Phase 9 — live recommendations, and the number the ledger never stored
+
+Delivery-order item 9's second half. The cross-sport leaderboard already
+existed; the top-1-3 ranking appeared nowhere, though `confidence.py` had the
+machinery from Phase 5. The dashboard now carries Section 15's two display
+modes, rendered by `confidence.render` so a pick's tier on the panel is the tier
+the handoff report gives it.
+
+**Wiring it up exposed a hole in the ledger, and it is the interesting part.**
+The panel needs what the MARKET thought per pick, and that was never stored.
+Recovering it from the logged rows *looks* possible — `predict` logs every
+outcome — and is wrong: `odds_at_prediction` is the **best price across books**,
+so de-vigging one fixture's logged outcomes de-vigs a best-of-N book whose
+overround is near zero. Verified rather than assumed: one live fixture's h2h
+rows span 1xbet, betfair_ex_uk and smarkets. Every edge computed that way would
+be inflated.
+
+So `predictions` gained `market_probability` — the de-vigged cross-book
+consensus, the same feature the model was compared against, written by `predict`
+from the feature row it already had. **Verified live: model 0.562 vs market
+0.514 on Fulham v Chelsea Away.**
+
+Three details worth keeping:
+
+- **Nullable, and NULL stays NULL.** Rows predating the column read as
+  insufficient-data, and `assess` now says "none was recorded" rather than "the
+  market did not price this outcome" — the second is a claim about the market,
+  and only one of the two ways NULL arrives justifies it.
+- **The bound is one constraint on both paths.** Written inline in `CREATE
+  TABLE` it would apply only to fresh databases, leaving `schema.sql` describing
+  two schemas that differ in what they refuse. It is `NOT VALID` deliberately:
+  Postgres still enforces it on every INSERT, and skipping the retroactive scan
+  keeps the file appliable to an append-only table that ever accepted a bad row.
+- **One outcome seen on many ticks is one candidate, at the newest price.**
+  Otherwise one fixture fills the top-3 with copies of itself at prices no
+  longer on offer.
+
 ### Known issues — open
 
 **6 duplicate Phase A prediction rows in the working database** (15 rows, 9
@@ -786,6 +842,8 @@ uv run python -m better_bettor.service status           # Section 22 watchdog re
 uv run python -m better_bettor.service on --reason "…"  # Section 11 autopilot toggle
 uv run python -m better_bettor.service run epl          # the always-on loop
 uv run python -m better_bettor.service run epl --once   # one tick, then exit
+
+uv run python -m better_bettor.gate epl                 # now covers EVERY modelled market
 ```
 
 Docker (PowerShell, not Bash — see gotcha above):
