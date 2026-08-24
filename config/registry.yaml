@@ -74,6 +74,18 @@ sports:
             display_name: Match Odds (1X2)
             clv_measurable: true
             in_play: false
+          # Modelled and backtested on all nine leagues since Phase 2, and
+          # registered nowhere until 2026-08-24 - so the live loop had never
+          # predicted a totals outcome anywhere. Found by the Phase 6 coverage
+          # report on its first run, not by a test.
+          #
+          # clv_measurable verified against the archive rather than assumed:
+          # historical_odds carries 198,162 opening and 198,339 closing totals
+          # prices, proportionally better covered than h2h's own closing side.
+          - key: totals
+            display_name: Over/Under 2.5 Goals
+            clv_measurable: true
+            in_play: false
           - key: soccer.match_odds/period=ft
             display_name: Match Odds (Cloudbet, full time)
             clv_measurable: true
@@ -104,6 +116,18 @@ sports:
         markets:
           - key: h2h
             display_name: Match Odds (1X2)
+            clv_measurable: true
+            in_play: false
+          # Modelled and backtested on all nine leagues since Phase 2, and
+          # registered nowhere until 2026-08-24 - so the live loop had never
+          # predicted a totals outcome anywhere. Found by the Phase 6 coverage
+          # report on its first run, not by a test.
+          #
+          # clv_measurable verified against the archive rather than assumed:
+          # historical_odds carries 198,162 opening and 198,339 closing totals
+          # prices, proportionally better covered than h2h's own closing side.
+          - key: totals
+            display_name: Over/Under 2.5 Goals
             clv_measurable: true
             in_play: false
 
@@ -139,6 +163,18 @@ sports:
             display_name: Match Odds (1X2)
             clv_measurable: true
             in_play: false
+          # Modelled and backtested on all nine leagues since Phase 2, and
+          # registered nowhere until 2026-08-24 - so the live loop had never
+          # predicted a totals outcome anywhere. Found by the Phase 6 coverage
+          # report on its first run, not by a test.
+          #
+          # clv_measurable verified against the archive rather than assumed:
+          # historical_odds carries 198,162 opening and 198,339 closing totals
+          # prices, proportionally better covered than h2h's own closing side.
+          - key: totals
+            display_name: Over/Under 2.5 Goals
+            clv_measurable: true
+            in_play: false
 
       efl_league_two:
         display_name: EFL League Two
@@ -151,6 +187,18 @@ sports:
         markets:
           - key: h2h
             display_name: Match Odds (1X2)
+            clv_measurable: true
+            in_play: false
+          # Modelled and backtested on all nine leagues since Phase 2, and
+          # registered nowhere until 2026-08-24 - so the live loop had never
+          # predicted a totals outcome anywhere. Found by the Phase 6 coverage
+          # report on its first run, not by a test.
+          #
+          # clv_measurable verified against the archive rather than assumed:
+          # historical_odds carries 198,162 opening and 198,339 closing totals
+          # prices, proportionally better covered than h2h's own closing side.
+          - key: totals
+            display_name: Over/Under 2.5 Goals
             clv_measurable: true
             in_play: false
 
@@ -167,6 +215,18 @@ sports:
             display_name: Match Odds (1X2)
             clv_measurable: true
             in_play: false
+          # Modelled and backtested on all nine leagues since Phase 2, and
+          # registered nowhere until 2026-08-24 - so the live loop had never
+          # predicted a totals outcome anywhere. Found by the Phase 6 coverage
+          # report on its first run, not by a test.
+          #
+          # clv_measurable verified against the archive rather than assumed:
+          # historical_odds carries 198,162 opening and 198,339 closing totals
+          # prices, proportionally better covered than h2h's own closing side.
+          - key: totals
+            display_name: Over/Under 2.5 Goals
+            clv_measurable: true
+            in_play: false
 
       la_liga:
         display_name: Spanish La Liga
@@ -179,6 +239,18 @@ sports:
         markets:
           - key: h2h
             display_name: Match Odds (1X2)
+            clv_measurable: true
+            in_play: false
+          # Modelled and backtested on all nine leagues since Phase 2, and
+          # registered nowhere until 2026-08-24 - so the live loop had never
+          # predicted a totals outcome anywhere. Found by the Phase 6 coverage
+          # report on its first run, not by a test.
+          #
+          # clv_measurable verified against the archive rather than assumed:
+          # historical_odds carries 198,162 opening and 198,339 closing totals
+          # prices, proportionally better covered than h2h's own closing side.
+          - key: totals
+            display_name: Over/Under 2.5 Goals
             clv_measurable: true
             in_play: false
 
@@ -195,6 +267,18 @@ sports:
             display_name: Match Odds (1X2)
             clv_measurable: true
             in_play: false
+          # Modelled and backtested on all nine leagues since Phase 2, and
+          # registered nowhere until 2026-08-24 - so the live loop had never
+          # predicted a totals outcome anywhere. Found by the Phase 6 coverage
+          # report on its first run, not by a test.
+          #
+          # clv_measurable verified against the archive rather than assumed:
+          # historical_odds carries 198,162 opening and 198,339 closing totals
+          # prices, proportionally better covered than h2h's own closing side.
+          - key: totals
+            display_name: Over/Under 2.5 Goals
+            clv_measurable: true
+            in_play: false
 
       serie_a:
         display_name: Italian Serie A
@@ -209,6 +293,18 @@ sports:
             display_name: Match Odds (1X2)
             clv_measurable: true
             in_play: false
+          # Modelled and backtested on all nine leagues since Phase 2, and
+          # registered nowhere until 2026-08-24 - so the live loop had never
+          # predicted a totals outcome anywhere. Found by the Phase 6 coverage
+          # report on its first run, not by a test.
+          #
+          # clv_measurable verified against the archive rather than assumed:
+          # historical_odds carries 198,162 opening and 198,339 closing totals
+          # prices, proportionally better covered than h2h's own closing side.
+          - key: totals
+            display_name: Over/Under 2.5 Goals
+            clv_measurable: true
+            in_play: false
 
       ligue_1:
         display_name: French Ligue 1
@@ -221,6 +317,18 @@ sports:
         markets:
           - key: h2h
             display_name: Match Odds (1X2)
+            clv_measurable: true
+            in_play: false
+          # Modelled and backtested on all nine leagues since Phase 2, and
+          # registered nowhere until 2026-08-24 - so the live loop had never
+          # predicted a totals outcome anywhere. Found by the Phase 6 coverage
+          # report on its first run, not by a test.
+          #
+          # clv_measurable verified against the archive rather than assumed:
+          # historical_odds carries 198,162 opening and 198,339 closing totals
+          # prices, proportionally better covered than h2h's own closing side.
+          - key: totals
+            display_name: Over/Under 2.5 Goals
             clv_measurable: true
             in_play: false
 

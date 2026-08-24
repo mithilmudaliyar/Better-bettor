@@ -241,12 +241,40 @@ def budget_error(rate: float, budget: int, *, interval_seconds: int) -> str | No
 
 @dataclass(frozen=True)
 class TickResult:
-    """One market's turn within one tick."""
+    """One league's turn within one tick, across every market it modelled."""
 
     league_key: str
-    market_key: str
+    markets: tuple[str, ...]
     outcome: str  # success | failed | skipped, matching the schema's CHECK
     detail: str
+
+    @property
+    def market_label(self) -> str:
+        return ",".join(self.markets) if self.markets else "-"
+
+
+def modelled_markets(league) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Split a league's registry catalog into what has a model and what does not.
+
+    Section 6's catalog is deliberately broader than the model factory: the
+    registry lists Cloudbet's native `soccer.asian_handicap/period=ft` and
+    friends so ingestion can store them, while `features.MARKETS` holds the two
+    the pipeline actually fits. Running a cycle for a market with no
+    MarketDefinition raises KeyError, and a live run recorded four of six EPL
+    markets as *failed* on exactly that - which reads as a broken pipeline
+    rather than as a catalog entry nothing has been built for yet.
+
+    Returned as two tuples rather than one filtered list so the uncovered half
+    stays visible. Silently dropping it would make "we do not model this" and
+    "this market does not exist" the same output.
+    """
+    from better_bettor.features import MARKETS
+
+    keys = tuple(m.key for m in league.markets)
+    return (
+        tuple(k for k in keys if k in MARKETS),
+        tuple(k for k in keys if k not in MARKETS),
+    )
 
 
 def tick(
@@ -280,13 +308,13 @@ def tick(
             detail=why,
             started_at=now,
         )
-        return [TickResult("-", "-", "skipped", why)]
+        return [TickResult("-", (), "skipped", why)]
 
     results: list[TickResult] = []
     for league_key in league_keys:
         league = registry.leagues.get(league_key)
         if league is None:
-            results.append(TickResult(league_key, "-", "failed", "unregistered league"))
+            results.append(TickResult(league_key, (), "failed", "unregistered league"))
             db.record_run(
                 conn,
                 provider=SERVICE_PROVIDER,
@@ -297,13 +325,33 @@ def tick(
                 started_at=now,
             )
             continue
-        for market in league.markets:
-            results.append(_run_market(conn, league_key, market.key))
+        markets, _uncovered = modelled_markets(league)
+        if not markets:
+            # Skipped, not failed: a league whose whole catalog is unmodelled is
+            # a gap in the model factory, not a fault in this tick.
+            detail = "no modelled market in this league's catalog"
+            results.append(TickResult(league_key, (), "skipped", detail))
+            db.record_run(
+                conn,
+                provider=SERVICE_PROVIDER,
+                outcome="skipped",
+                league_key=league_key,
+                trigger_reason="scheduled",
+                detail=detail,
+                started_at=now,
+            )
+            continue
+        results.append(_run_league(conn, league_key, markets))
     return results
 
 
-def _run_market(conn, league_key: str, market_key: str) -> TickResult:
-    """One league/market cycle, with its crash converted into a recorded failure.
+def _run_league(conn, league_key: str, markets: tuple[str, ...]) -> TickResult:
+    """One league's cycle, with its crash converted into a recorded failure.
+
+    One call for every market, because `cycle.run` ingests once per call and a
+    call per market would re-fetch the same board once per market - which a live
+    run proved is not theoretical: six markets exhausted odds-api.io's hourly
+    allowance inside a single tick.
 
     Broad `except` for the same reason `cycle._step` has one, applied a level
     up: `cycle.run` opens its own connection, so a database outage raises out of
@@ -315,7 +363,7 @@ def _run_market(conn, league_key: str, market_key: str) -> TickResult:
 
     started = datetime.now(UTC)
     try:
-        steps = cycle.run(league_key, market=market_key)
+        steps = cycle.run(league_key, markets=markets)
         failed = [s for s in steps if not s.ok]
         detail = "; ".join(f"{s.name}: {s.summary}" for s in steps)
         if failed:
@@ -333,10 +381,34 @@ def _run_market(conn, league_key: str, market_key: str) -> TickResult:
         outcome=outcome,
         league_key=league_key,
         trigger_reason="scheduled",
-        detail=f"{market_key}: {detail}"[:4000],
+        detail=f"{','.join(markets)}: {detail}"[:4000],
         started_at=started,
     )
-    return TickResult(league_key, market_key, outcome, detail)
+    return TickResult(league_key, markets, outcome, detail)
+
+
+def coverage_report(registry: Registry, league_keys: list[str]) -> str:
+    """What the loop will and will not cover, printed once at startup.
+
+    Once, not per tick: which markets have models is a fact about the
+    configuration, not an event. But it is printed, because a loop quietly
+    covering two of a league's six catalogued markets looks identical to one
+    covering all six, and the difference only surfaces months later as a market
+    with no history.
+    """
+    lines = ["coverage:"]
+    for league_key in league_keys:
+        league = registry.leagues.get(league_key)
+        if league is None:
+            lines.append(f"  {league_key:<18}unregistered - this tick will fail")
+            continue
+        modelled, uncovered = modelled_markets(league)
+        note = f"  {league_key:<18}{len(modelled)}/{len(modelled) + len(uncovered)} "
+        note += f"catalogued market(s) modelled: {', '.join(modelled) or 'none'}"
+        lines.append(note)
+        if uncovered:
+            lines.append(f"    {'':<16}no model yet: {', '.join(uncovered)}")
+    return "\n".join(lines)
 
 
 class _Stopper:
@@ -372,6 +444,7 @@ def serve(
     from better_bettor.storage import db
 
     registry = registry or load_registry()
+    print(coverage_report(registry, league_keys), flush=True)
     stopper = _Stopper()
     while True:
         with db.connect() as conn:
@@ -380,7 +453,7 @@ def serve(
         for result in results:
             print(
                 f"[{stamp}] {result.outcome:<8}"
-                f"{result.league_key}/{result.market_key}  {result.detail}",
+                f"{result.league_key}/{result.market_label}  {result.detail}",
                 flush=True,
             )
         if once or stopper.stopping:

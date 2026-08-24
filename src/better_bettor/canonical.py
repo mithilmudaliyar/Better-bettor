@@ -18,9 +18,12 @@ Two rules, both from Section 2's "no silent assumptions":
   - **An unrecognised market or outcome returns None.** It is not guessed at,
     and it is not quietly dropped into a nearby bucket. The caller counts the
     Nones and reports them.
-  - **Only mappings observed in a real payload are listed.** Cloudbet's totals
-    market almost certainly exists under some key; until one has actually been
-    seen it is absent here, so a wrong guess cannot silently mis-price a market.
+  - **Only mappings observed in a real payload are listed.** A guess that
+    happens to be wrong mis-prices a market silently, so a key earns its place
+    here by turning up in a stored payload and nowhere else. Cloudbet's totals
+    market was the standing example of one that had not: added 2026-08-24 as
+    ``soccer.total_goals/period=ft``, after 2,786 of its quotes were found in
+    ``odds_quotes`` with ``over``/``under`` at a 2.5 line among them.
 """
 
 from __future__ import annotations
@@ -39,6 +42,9 @@ MARKET_ALIASES = {
     "ML": MATCH_ODDS,                      # odds-api.io
     "totals": TOTALS,                      # The Odds API
     "Totals": TOTALS,                      # odds-api.io
+    # Cloudbet quotes every line from 1.25 up; `_is_modelled` keeps only 2.5,
+    # so the other lines are rejected rather than folded into this one.
+    "soccer.total_goals/period=ft": TOTALS,  # Cloudbet
 }
 
 # Provider outcome word -> our outcome name, for the markets whose outcomes are

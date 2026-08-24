@@ -206,10 +206,10 @@ def step(name, *, ok=True, summary="ok", error=None):
 def loop(monkeypatch):
     """Patch db and cycle out from under the loop. Returns (fakedb, calls)."""
     fake = FakeDB()
-    calls: list[tuple[str, str]] = []
+    calls: list[tuple[str, tuple[str, ...]]] = []
 
-    def fake_cycle(league, *, market):
-        calls.append((league, market))
+    def fake_cycle(league, *, markets):
+        calls.append((league, tuple(markets)))
         return [step("ingest")]
 
     monkeypatch.setattr(
@@ -257,11 +257,69 @@ def test_a_toggle_that_was_never_set_reads_off_not_on(loop):
 
 def test_every_league_and_market_gets_a_turn(loop):
     _, calls = loop
-    registry = FakeRegistry(epl=fake_league("h2h", "totals"), la_liga=fake_league("h2h"))
+    registry = FakeRegistry(
+        epl=fake_league("h2h", "totals"), la_liga=fake_league("h2h")
+    )
 
     tick(None, registry, ["epl", "la_liga"], now=NOW)
 
-    assert calls == [("epl", "h2h"), ("epl", "totals"), ("la_liga", "h2h")]
+    assert calls == [("epl", ("h2h", "totals")), ("la_liga", ("h2h",))]
+
+
+def test_the_board_is_ingested_once_per_league_not_once_per_market(loop):
+    """The regression test for a bug a live run found and 529 tests did not.
+
+    Calling the cycle per market re-ingests the same board per market: a
+    six-market EPL turn fetched it six times and exhausted odds-api.io's
+    hourly allowance inside one tick, while the rate-limit guard was counting
+    one. One call carrying every market is what makes the guard's arithmetic
+    true, so the count of calls is the thing worth asserting.
+    """
+    _, calls = loop
+
+    tick(None, FakeRegistry(epl=fake_league("h2h", "totals")), ["epl"], now=NOW)
+
+    assert len(calls) == 1
+    assert calls[0][1] == ("h2h", "totals")
+
+
+def test_a_market_with_no_model_is_not_run_and_not_called_a_failure(loop):
+    """Section 6's catalog is broader than the model factory on purpose.
+
+    A live tick recorded four of six EPL markets as *failed* because the
+    registry lists Cloudbet's native market names and `predict` raises KeyError
+    on them. Failed reads as a broken pipeline; the truth is a catalog entry
+    nothing has been built for yet, and the two send a reader to different
+    places.
+    """
+    _, calls = loop
+    league = fake_league("h2h", "soccer.asian_handicap/period=ft", "totals")
+
+    results = tick(None, FakeRegistry(epl=league), ["epl"], now=NOW)
+
+    assert calls == [("epl", ("h2h", "totals"))]
+    assert results[0].outcome == "success"
+
+
+def test_a_league_with_no_modelled_market_is_skipped_rather_than_failed(loop):
+    fake, calls = loop
+    league = fake_league("soccer.anytime_goalscorer/period=ft")
+
+    results = tick(None, FakeRegistry(epl=league), ["epl"], now=NOW)
+
+    assert calls == []
+    assert results[0].outcome == "skipped"
+    assert fake.runs[0]["outcome"] == "skipped"
+
+
+def test_coverage_names_the_markets_it_will_not_cover(loop):
+    """Silently covering two of six looks identical to covering all six."""
+    league = fake_league("h2h", "soccer.asian_handicap/period=ft")
+
+    report = service.coverage_report(FakeRegistry(epl=league), ["epl"])
+
+    assert "1/2" in report
+    assert "soccer.asian_handicap/period=ft" in report
 
 
 def test_a_crashing_cycle_does_not_end_the_tick(loop, monkeypatch):
@@ -270,7 +328,7 @@ def test_a_crashing_cycle_does_not_end_the_tick(loop, monkeypatch):
     that found nothing."""
     fake, _ = loop
 
-    def explode(league, *, market):
+    def explode(league, *, markets):
         if league == "epl":
             raise RuntimeError("provider down")
         return [step("ingest")]
@@ -290,7 +348,7 @@ def test_a_failed_step_is_recorded_as_failed_not_as_an_empty_turn(loop, monkeypa
     summarised as a step that found nothing."""
     fake, _ = loop
 
-    def half_failing(_league, *, market):
+    def half_failing(_league, *, markets):
         return [
             step("ingest"),
             step(
@@ -337,7 +395,7 @@ def test_serve_keeps_ticking_when_every_tick_fails(monkeypatch):
         ticks["n"] += 1
         if ticks["n"] >= 500:
             raise KeyboardInterrupt  # ends the test, not the mechanism
-        return [TickResult("epl", "h2h", "failed", "provider down")]
+        return [TickResult("epl", ("h2h",), "failed", "provider down")]
 
     monkeypatch.setattr("better_bettor.storage.db.connect", fake_connect)
     monkeypatch.setattr(service, "tick", failing_tick)
@@ -355,7 +413,7 @@ def test_serve_once_runs_exactly_one_tick(monkeypatch):
 
     def one_tick(*_a, **_k):
         ticks["n"] += 1
-        return [TickResult("epl", "h2h", "success", "ok")]
+        return [TickResult("epl", ("h2h",), "success", "ok")]
 
     monkeypatch.setattr("better_bettor.storage.db.connect", fake_connect)
     monkeypatch.setattr(service, "tick", one_tick)

@@ -24,7 +24,7 @@ from __future__ import annotations
 import argparse
 import sys
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -74,13 +74,24 @@ def _step(name: str, work: Callable[[], str]) -> StepResult:
 
 
 def run(
-    league: str, *, market: str = MATCH_ODDS, dry_run: bool = False
+    league: str,
+    *,
+    markets: Sequence[str] = (MATCH_ODDS,),
+    dry_run: bool = False,
 ) -> list[StepResult]:
-    """One full turn.
+    """One full turn over one league, covering every market named.
 
     Order matters: ingest before predict so the model sees the freshest board,
     and settle last so a fixture that finished during this turn is resolved in
     it rather than waiting for the next one.
+
+    **Ingest runs once for the league, not once per market**, and that is why
+    this takes a list rather than a single market. One board carries every
+    market on it, so re-fetching per market buys nothing and costs a multiple
+    of the quota: a live six-market EPL turn re-ingested the same board six
+    times and exhausted odds-api.io's hourly allowance inside one tick. The
+    rate-limit budget in `service` counts one ingest per league per tick, and
+    this is what makes that count true.
     """
     from better_bettor import ingest as ingest_module
     from better_bettor import predict as predict_module
@@ -90,23 +101,29 @@ def run(
         _step("ingest", lambda: _describe_ingest(ingest_module.ingest(league, None)))
     ]
 
+    # Tag step names with the market only when there is more than one, so the
+    # single-market CLI output is unchanged.
+    def name(step: str, market: str) -> str:
+        return step if len(markets) == 1 else f"{step}[{market}]"
+
     with db.connect() as conn:
-        results.append(
-            _step(
-                "predict",
-                lambda: _describe_predict(
-                    *predict_module.run(conn, league, market=market, dry_run=dry_run)
-                ),
+        for market in markets:
+            results.append(
+                _step(
+                    name("predict", market),
+                    lambda m=market: _describe_predict(
+                        *predict_module.run(conn, league, market=m, dry_run=dry_run)
+                    ),
+                )
             )
-        )
-        results.append(
-            _step(
-                "settle",
-                lambda: _describe_settle(
-                    settle_module.run(conn, league, market=market)
-                ),
+            results.append(
+                _step(
+                    name("settle", market),
+                    lambda m=market: _describe_settle(
+                        settle_module.run(conn, league, market=m)
+                    ),
+                )
             )
-        )
     return results
 
 
@@ -153,7 +170,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    results = run(args.league, market=args.market, dry_run=args.dry_run)
+    results = run(args.league, markets=[args.market], dry_run=args.dry_run)
     print(render(args.league, args.market, results, now=datetime.now(UTC)))
     # Non-zero when ANY step failed, so a scheduler notices. A turn where every
     # step ran and found nothing to do is a success, not a failure.

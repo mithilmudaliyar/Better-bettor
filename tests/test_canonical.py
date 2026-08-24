@@ -74,6 +74,24 @@ def test_totals_only_translate_at_the_line_that_was_modelled():
     assert selection("totals", "Over", point=None) is None
 
 
+def test_cloudbets_totals_market_translates_at_2_5_and_nowhere_else():
+    """Added 2026-08-24 once real payloads carried it, per the module's rule.
+
+    Its absence was not cosmetic. Cloudbet was one of only three books pricing
+    totals on the live board, and the three-book consensus minimum meant that
+    with its quotes untranslated the count sat at two - so the live loop
+    declined to predict a single totals outcome, for any league, from the day
+    the market was modelled. A missing alias read as a market with no liquidity.
+    """
+    assert selection("soccer.total_goals/period=ft", "over", point=2.5) == (
+        "totals",
+        "Over",
+    )
+    # Cloudbet quotes 1.25 upward on the same key. Only one line is our market.
+    assert selection("soccer.total_goals/period=ft", "over", point=1.75) is None
+    assert selection("soccer.total_goals/period=ft", "under", point=3.5) is None
+
+
 def test_an_unknown_market_returns_none_rather_than_a_guess():
     assert selection("soccer.anytime_goalscorer/period=ft", "Haaland") is None
     assert selection("h2h", "Liverpool") is None
