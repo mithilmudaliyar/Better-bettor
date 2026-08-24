@@ -23,6 +23,7 @@ from better_bettor.gate import (
     family_size_for,
     ledger_from,
     render,
+    summary_panel,
 )
 from better_bettor.paper import Phase
 from better_bettor.registry import load_registry
@@ -463,3 +464,64 @@ def test_an_unmeasured_criterion_renders_differently_from_a_failed_one():
     # The unmeasured one must not print as FAIL, or a data gap reads as a
     # model verdict.
     assert text.count("FAIL") == 1
+
+
+# --------------------------------------------------------------------------
+# Section 23 item 7: the four metrics visible PER MARKET, in one view
+# --------------------------------------------------------------------------
+
+
+def test_the_summary_shows_one_row_per_market_with_all_four_metrics():
+    panel = summary_panel(
+        [graded(market_key="h2h"), graded(market_key="totals")],
+        phases={("epl", "h2h"): Phase.PAPER, ("epl", "totals"): Phase.PAPER},
+    )
+
+    assert "epl/h2h" in panel
+    assert "epl/totals" in panel
+    for column in ("bets", "ROI CI", "drawdn", "CLV", "verdict"):
+        assert column in panel
+
+
+def test_the_summary_verdict_agrees_with_the_gate_it_summarises():
+    """Composed, never recomputed. A summary that graded markets its own way
+    would eventually disagree with the gate that promotes on them, and then the
+    interesting question is which one is lying."""
+    passing = graded()
+    failing = graded(ledger(bets=3))
+
+    assert passing.passed and not failing.passed
+    panel = summary_panel([passing, failing])
+
+    assert panel.count("PASS") == 1
+    assert panel.count("HELD") == 1
+
+
+def test_an_unmeasured_clv_shows_as_unknown_rather_than_absent():
+    """Two different claims. Absent says the gate does not check this; unknown
+    says it does and is still waiting. Only the second is a reason to go and
+    run something.
+
+    They also arrive under different criterion names - `clv_significant` once
+    an interval exists, plain `clv` when it does not - so a summary looking for
+    only the first renders the unmeasured case as absent.
+    """
+    unmeasured = graded(clv_interval=None, clv_beat_rate=None, clv_covers_vig=None)
+
+    panel = summary_panel([unmeasured])
+
+    assert "? n/a" in panel
+    assert ". " not in panel.split("verdict")[1]
+
+
+def test_the_summary_says_when_it_did_not_measure_clv():
+    """A CLV column of `??` with no explanation reads as a data fault rather
+    than as a cost this view declined to pay."""
+    panel = summary_panel([graded()], clv_measured=False)
+
+    assert "NOT measured in this view" in panel
+    assert "at most as" in panel  # never more permissive than the real gate
+
+
+def test_a_summary_with_no_markets_says_so_rather_than_rendering_an_empty_table():
+    assert "No market has been observed yet" in summary_panel([])

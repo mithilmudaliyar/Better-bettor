@@ -31,7 +31,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from better_bettor import buckets, risk, service, status
+from better_bettor import buckets, gate, risk, service, status
 from better_bettor.paper import Result
 from better_bettor.registry import Registry, load_registry
 
@@ -307,6 +307,12 @@ def render(
     # bets no band covered describes a strategy nobody ran.
     bucket_uncovered: int = 0,
     service_health: service.ServiceHealth | None = None,
+    gate_assessments: list[gate.GateAssessment] | None = None,
+    phases: dict[tuple[str, str], gate.Phase] | None = None,
+    # Whether the CLV criteria in `gate_assessments` were actually measured.
+    # The panel states it either way, because a CLV column of `??` with no
+    # explanation reads as a data fault rather than as a cost this view declined.
+    gate_clv_measured: bool = False,
     now: datetime | None = None,
 ) -> str:
     """The whole report, panels in Section 18's order."""
@@ -323,6 +329,12 @@ def render(
             _service_panel(service_health, now),
             "",
             _phase_panel(market_statuses),
+            "",
+            gate.summary_panel(
+                gate_assessments or [],
+                phases=phases,
+                clv_measured=gate_clv_measured,
+            ),
             "",
             hit_rate_panel(leaderboard(per_market)),
             "",
@@ -385,6 +397,9 @@ def main(argv: list[str] | None = None) -> int:
     rows_by_market: dict[tuple[str, str], list[dict]] = {}
     statuses: list[status.MarketStatus] = []
     safeguards: list[risk.SafeguardStatus] = []
+    assessments: list[gate.GateAssessment] = []
+    phases: dict[tuple[str, str], gate.Phase] = {}
+    family_size = gate.family_size_for(registry)
 
     service_health: service.ServiceHealth | None = None
     with db.connect() as conn:
@@ -394,22 +409,42 @@ def main(argv: list[str] | None = None) -> int:
             if league is None:
                 print(f"unregistered league: {league_key}")
                 continue
-            for market in league.markets:
-                rows = db.settled_predictions(conn, league_key, market.key)
-                rows_by_market[(league_key, market.key)] = rows
-                market_status = status.status_for(conn, league_key, market.key)
+            # Only the markets the pipeline models. Section 6's catalog also
+            # lists provider-native keys that ingestion stores and nothing
+            # predicts; a row of dashes for each is noise, not information.
+            modelled, _uncovered = service.modelled_markets(league)
+            for market_key in modelled:
+                rows = db.settled_predictions(conn, league_key, market_key)
+                rows_by_market[(league_key, market_key)] = rows
+                market_status = status.status_for(conn, league_key, market_key)
                 if market_status is not None:
                     statuses.append(market_status)
+                    phases[(league_key, market_key)] = market_status.phase
+                assessments.append(
+                    gate.assess(
+                        gate.ledger_from(rows),
+                        league_key=league_key,
+                        market_key=market_key,
+                        clv_measurable=league.market(market_key).clv_measurable,
+                        family_size=family_size,
+                        # Left unmeasured on purpose - see `clv_measured=False`
+                        # below. None blocks, so this view can only ever be
+                        # stricter than the gate, never more permissive.
+                        clv_beat_rate=None,
+                        clv_interval=None,
+                        clv_covers_vig=None,
+                    )
+                )
                 safeguards.append(
                     risk.assess(
                         league_key=league_key,
-                        market_key=market.key,
+                        market_key=market_key,
                         # Nothing is armed. Section 20's arm step is manual and
                         # has never been taken, so this is a fact rather than a
                         # default - and the panel reads paper mode because of it.
                         armed=False,
                         exposure=risk.Exposure(
-                            bankroll=db.current_bankroll(conn, league_key, market.key),
+                            bankroll=db.current_bankroll(conn, league_key, market_key),
                             open_stake=0.0,
                         ),
                         now=datetime.now(UTC),
@@ -427,6 +462,8 @@ def main(argv: list[str] | None = None) -> int:
             bucket_stats=bucket_stats,
             bucket_uncovered=uncovered,
             service_health=service_health,
+            gate_assessments=assessments,
+            phases=phases,
         )
     )
     return 0

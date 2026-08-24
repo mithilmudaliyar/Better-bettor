@@ -528,7 +528,11 @@ def main(argv: list[str] | None = None) -> int:
     load_dotenv(Path(__file__).resolve().parents[2] / ".env")
     parser = argparse.ArgumentParser(description="Section 19 promotion gate.")
     parser.add_argument("league")
-    parser.add_argument("--market", default="h2h")
+    parser.add_argument(
+        "--market",
+        action="append",
+        help="repeatable. Default: every modelled market in the league.",
+    )
     parser.add_argument(
         "--apply",
         action="store_true",
@@ -551,52 +555,182 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     registry = load_registry()
-    spec = registry.league(args.league).market(args.market)
+    league = registry.league(args.league)
     family_size = family_size_for(registry)
+    # Every market the pipeline models for this league, unless one was named.
+    # Section 23 item 7 asks for the metrics visible per market, and reporting
+    # one market per invocation makes the other markets a thing you have to
+    # remember to go and look at.
+    market_keys = args.market or [m.key for m in league.markets if m.key in MARKETS]
+    if not market_keys:
+        print(f"{args.league} has no modelled market to gate.")
+        return 1
 
+    exit_code = 0
     with db.connect() as conn:
-        current = db.current_phase(conn, args.league, args.market)
-        if current is None:
-            print(
-                f"{args.league}/{args.market} has never been observed - there is "
-                "nothing to gate. Run predict and settle first."
+        for index, market_key in enumerate(market_keys):
+            if index:
+                print()
+            exit_code |= _gate_one(
+                conn, args, league, market_key, family_size=family_size
             )
-            return 1
-        phase = Phase(current[0])
+    return exit_code
 
-        beat_rate, interval, covers_vig = (
-            args.clv_beat_rate,
-            (args.clv_low, args.clv_high)
-            if args.clv_low is not None and args.clv_high is not None
-            else None,
-            args.clv_covers_vig,
-        )
-        window = "supplied on the command line" if interval else None
-        # Measure it rather than asking for it. The flags stay as an override,
-        # because a number measured elsewhere is sometimes the one you want to
-        # grade against - but the default must not be "whatever was typed".
-        if interval is None and not args.skip_clv and spec.clv_measurable:
-            beat_rate, interval, covers_vig, window = clv_inputs_for(
-                conn, args.league, args.market, family_size=family_size
-            )
 
-        assessment = assess(
-            ledger_from(db.settled_predictions(conn, args.league, args.market)),
-            league_key=args.league,
-            market_key=args.market,
-            clv_measurable=spec.clv_measurable,
-            family_size=family_size,
-            clv_beat_rate=beat_rate,
-            clv_interval=interval,
-            clv_covers_vig=covers_vig,
+def _gate_one(conn, args, league, market_key: str, *, family_size: int) -> int:
+    spec = league.market(market_key)
+    current = db.current_phase(conn, league.key, market_key)
+    if current is None:
+        print(
+            f"{league.key}/{market_key} has never been observed - there is "
+            "nothing to gate. Run predict and settle first."
         )
-        print(render(assessment, phase=phase, clv_window=window))
-        if args.apply:
-            recorded = apply(conn, assessment, phase)
-            print()
-            print(f"  recorded: {recorded}" if recorded else "  no phase change")
+        return 1
+    phase = Phase(current[0])
+
+    beat_rate, interval, covers_vig = (
+        args.clv_beat_rate,
+        (args.clv_low, args.clv_high)
+        if args.clv_low is not None and args.clv_high is not None
+        else None,
+        args.clv_covers_vig,
+    )
+    window = "supplied on the command line" if interval else None
+    # Measure it rather than asking for it. The flags stay as an override,
+    # because a number measured elsewhere is sometimes the one you want to
+    # grade against - but the default must not be "whatever was typed".
+    if interval is None and not args.skip_clv and spec.clv_measurable:
+        beat_rate, interval, covers_vig, window = clv_inputs_for(
+            conn, league.key, market_key, family_size=family_size
+        )
+
+    assessment = assess(
+        ledger_from(db.settled_predictions(conn, league.key, market_key)),
+        league_key=league.key,
+        market_key=market_key,
+        clv_measurable=spec.clv_measurable,
+        family_size=family_size,
+        clv_beat_rate=beat_rate,
+        clv_interval=interval,
+        clv_covers_vig=covers_vig,
+    )
+    print(render(assessment, phase=phase, clv_window=window))
+    if args.apply:
+        recorded = apply(conn, assessment, phase)
+        print()
+        print(f"  recorded: {recorded}" if recorded else "  no phase change")
     return 0
 
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# --------------------------------------------------------------------------
+# Section 23 item 7: the four metrics computed and visible PER MARKET, in one
+# view rather than one invocation each.
+# --------------------------------------------------------------------------
+
+
+def _criterion(assessment: GateAssessment, *names: str) -> Criterion | None:
+    """The first of `names` present on the assessment.
+
+    Several names, because CLV arrives under different ones depending on how
+    much is known: `clv_significant` once an interval exists, plain `clv` when
+    it has not been measured or is not measurable for the market. Looking for
+    only the first renders an unmeasured CLV as an *absent* one, and those are
+    different claims - absent says the gate does not check it, unmeasured says
+    the gate checks it and is still waiting.
+    """
+    by_name = {c.name: c for c in assessment.criteria}
+    return next((by_name[n] for n in names if n in by_name), None)
+
+
+# One character each, so a metric and its verdict fit one cell without the
+# word PASS appearing twice on a row meaning two different things.
+_CELL_MARK = {True: "+", False: "x", None: "?"}
+
+
+def _cell(criterion: Criterion | None, width: int) -> str:
+    """One metric as a mark plus its number, clipped to `width`.
+
+    `.` means the criterion was not part of this assessment at all; `?` means it
+    was and could not be measured. Collapsing those two would merge "not checked
+    here" with "unknown", and only the second is a reason to go and run
+    something.
+    """
+    if criterion is None:
+        return ".".rjust(width)
+    text = f"{_CELL_MARK[criterion.met]} {_short(criterion)}"
+    return text[: width - 1].rjust(width)
+
+
+def _short(criterion: Criterion) -> str:
+    """The number out of the criterion's sentence, for a table cell.
+
+    Deliberately crude - the full sentence lives in `render`, and this view is
+    an index into it rather than a replacement. What it must never do is turn an
+    unmeasured criterion into a plausible-looking figure, which is why None
+    short-circuits before any parsing.
+    """
+    if criterion.met is None:
+        return "n/a"
+    for token in criterion.detail.replace("/", " ").split():
+        if any(ch.isdigit() for ch in token):
+            return token.strip("[],;")
+    return "ok" if criterion.met else "no"
+
+
+SUMMARY_HELP = (
+    "The four Section 19 metrics per market. `+` met, `x` failed, `?` NOT\n"
+    "  measured - and `?` blocks exactly as `x` does, because an absent\n"
+    "  measurement is not a passing one."
+)
+
+
+def summary_panel(
+    assessments: list[GateAssessment],
+    *,
+    phases: dict[tuple[str, str], Phase] | None = None,
+    clv_measured: bool = True,
+) -> str:
+    """One row per market: sample size, ROI interval, drawdown, CLV, verdict.
+
+    Composed from the same `GateAssessment` the single-market report renders, so
+    this view can never disagree with the gate that promotes on it - which is
+    the rule the dashboard already follows for ROI.
+    """
+    lines = [
+        "PROMOTION GATE (Section 19)",
+        "",
+        f"  {SUMMARY_HELP}",
+    ]
+    if not clv_measured:
+        # Said plainly, because a CLV column of `??` with no explanation reads
+        # as a data problem rather than as a measurement this view declined to
+        # spend a minute per market on.
+        lines += [
+            "",
+            "  CLV is NOT measured in this view - it retrains per market and costs",
+            "  about a minute each. Every verdict here is therefore at most as",
+            "  permissive as the real gate, never more. Run `gate <league>` for it.",
+        ]
+    if not assessments:
+        return "\n".join(lines + ["", "  No market has been observed yet."])
+    header = (
+        f"  {'market':<22}{'phase':>6}{'bets':>9}{'ROI CI':>10}"
+        f"{'drawdn':>9}{'CLV':>10}{'verdict':>10}"
+    )
+    lines += ["", header]
+    for a in assessments:
+        phase = (phases or {}).get((a.league_key, a.market_key))
+        lines.append(
+            f"  {a.league_key + '/' + a.market_key:<22}"
+            f"{(phase.value if phase else '?'):>6}"
+            f"{_cell(_criterion(a, 'min_settled_bets'), 9)}"
+            f"{_cell(_criterion(a, 'roi'), 10)}"
+            f"{_cell(_criterion(a, 'drawdown'), 9)}"
+            f"{_cell(_criterion(a, 'clv_significant', 'clv'), 10)}"
+            f"{('PASS' if a.passed else 'HELD'):>10}"
+        )
+    return "\n".join(lines)
