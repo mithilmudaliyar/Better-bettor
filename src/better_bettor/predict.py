@@ -82,6 +82,23 @@ class Pick:
         return self.probability * self.price - 1.0
 
     @property
+    def market_probability(self) -> float | None:
+        """What the market thought, de-vigged, at this moment.
+
+        The cross-book consensus - the same feature the model was given, so the
+        edge computed against it later is the edge the model actually claimed.
+        Logged rather than recomputed downstream because it cannot be recovered
+        from the stored row: `price` is the BEST price across books, and
+        de-vigging a set of best prices de-vigs a book with no overround.
+
+        None when the feature is missing, and it stays None. A fixture too
+        thinly priced for a consensus has no market probability, which is not
+        the same as one of 0.5.
+        """
+        value = self.row.features.get(f"consensus_prob_{self.outcome_name.lower()}")
+        return None if value is None else float(value)
+
+    @property
     def idempotency_key(self) -> str:
         """Same fixture, same outcome, same book, same price -> same key.
 
@@ -359,6 +376,7 @@ def _log(conn, picks: list[Pick], *, version: str, phase: Phase, market_key: str
             odds_at_prediction=pick.price,
             bookmaker_key=pick.bookmaker_key,
             stake=pick.stake,
+            market_probability=pick.market_probability,
             idempotency_key=pick.idempotency_key,
         )
         if prediction_id is None:

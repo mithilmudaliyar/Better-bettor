@@ -272,6 +272,23 @@ CREATE TABLE IF NOT EXISTS predictions (
     -- the Phase A exit check becomes impossible to evaluate.
     odds_at_prediction    DOUBLE PRECISION NOT NULL CHECK (odds_at_prediction > 1.0),
     bookmaker_key         TEXT NOT NULL,
+    -- What the MARKET thought, de-vigged, at the same moment: the cross-book
+    -- consensus the model was compared against. Nullable, because rows written
+    -- before this column existed genuinely do not have it and must not be
+    -- given a reconstructed one.
+    --
+    -- It is stored rather than derived later because it is NOT derivable from
+    -- the rest of the row. `odds_at_prediction` is the BEST price across books
+    -- (that is the price the bet could have been taken at), so de-vigging the
+    -- logged outcomes of one fixture de-vigs a best-of-N book whose overround
+    -- is near zero - a different quantity wearing the same name, and one that
+    -- would inflate every edge computed from it. Section 15's confidence tiers
+    -- and every edge display need the real one.
+    -- The bound lives in the ALTER below rather than here, so that a database
+    -- created fresh and one upgraded in place end up with the SAME constraint.
+    -- Written inline it would apply only to new databases, and this file would
+    -- describe two schemas that differ in what they refuse.
+    market_probability    DOUBLE PRECISION,
     -- Zero in Phase A by definition. A stake here is a simulated stake; real
     -- money never reaches this table (Section 2).
     stake                 DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (stake >= 0),
@@ -279,6 +296,34 @@ CREATE TABLE IF NOT EXISTS predictions (
     PRIMARY KEY (id, predicted_at),
     UNIQUE (idempotency_key, predicted_at)
 );
+
+-- For databases created before the column existed. Existing rows keep NULL,
+-- which reads as "not recorded" everywhere downstream rather than as zero.
+ALTER TABLE predictions
+    ADD COLUMN IF NOT EXISTS market_probability DOUBLE PRECISION;
+
+-- Section 22's sanity bounds, applied on both paths. Postgres has no
+-- ADD CONSTRAINT IF NOT EXISTS, and this file is re-run against live
+-- databases, so the guard is explicit rather than tolerated as an error.
+--
+-- NOT VALID is deliberate and is not a weaker constraint for new data: Postgres
+-- enforces it on every INSERT and UPDATE either way. What it skips is the
+-- retroactive scan of rows already written. That matters here because
+-- `predictions` is append-only by trigger, so a pre-existing violation could
+-- not be corrected without disabling the audit trail's own guard - and the
+-- schema file would then refuse to apply, on every future run, to any database
+-- that ever accepted one bad row. Guarding the future without rewriting the
+-- past is the same rule the append-only trigger exists to enforce.
+DO $$
+BEGIN
+    ALTER TABLE predictions ADD CONSTRAINT predictions_market_probability_range
+        CHECK (market_probability IS NULL
+               OR (market_probability > 0 AND market_probability < 1))
+        NOT VALID;
+EXCEPTION
+    WHEN duplicate_object THEN NULL;
+END
+$$;
 
 SELECT create_hypertable('predictions', 'predicted_at', if_not_exists => TRUE);
 

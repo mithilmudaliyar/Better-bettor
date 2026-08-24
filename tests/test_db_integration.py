@@ -429,3 +429,49 @@ def test_a_stale_tick_is_not_returned_as_a_live_price(conn, run_id):
         "an age bound it is indistinguishable from a live one"
     )
     assert len(db.latest_quote_rows(conn, event_key, max_age_minutes=60 * 72)) == 1
+
+
+def test_the_market_probability_is_stored_and_read_back(conn, run_id):
+    """What the market thought, alongside what the model thought.
+
+    Not derivable from the rest of the row, which is why it is a column:
+    `odds_at_prediction` is the BEST price across books, so de-vigging the
+    logged outcomes of a fixture de-vigs a book with no overround and inflates
+    every edge computed from it.
+    """
+    _log_prediction(conn, run_id, market_probability=0.512)
+    conn.commit()
+
+    row = next(
+        r
+        for r in db.open_predictions(conn, "epl", market_key="h2h")
+        if r["event_key"] == f"ek-{run_id}"
+    )
+
+    assert float(row["market_probability"]) == pytest.approx(0.512)
+
+
+def test_a_prediction_without_a_market_probability_stores_null_not_zero(conn, run_id):
+    """A fixture too thinly priced for a consensus has no market probability.
+
+    Zero would be a claim - that the market gave the outcome no chance - and
+    every edge computed against it would be enormous and fabricated.
+    """
+    _log_prediction(conn, run_id)
+    conn.commit()
+
+    row = next(
+        r
+        for r in db.open_predictions(conn, "epl", market_key="h2h")
+        if r["event_key"] == f"ek-{run_id}"
+    )
+
+    assert row["market_probability"] is None
+
+
+def test_an_impossible_market_probability_is_refused_by_the_database(conn, run_id):
+    """Section 22's sanity bounds. A probability of 1.4 is a malformed feed or
+    a bug, and it must not reach a feature or a confidence tier."""
+    with pytest.raises(psycopg.errors.CheckViolation):
+        _log_prediction(conn, run_id, market_probability=1.4)
+    conn.rollback()

@@ -31,7 +31,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from better_bettor import buckets, gate, risk, service, status
+from better_bettor import buckets, confidence, gate, risk, service, status
 from better_bettor.paper import Result
 from better_bettor.registry import Registry, load_registry
 
@@ -253,6 +253,31 @@ def calibration_panel(rows: list[dict], *, bins: int = 10) -> str:
     return "\n".join(lines)
 
 
+def recommendations_panel(
+    picks: list[confidence.RankedPick], *, top_n: int = confidence.DEFAULT_TOP_N
+) -> str:
+    """Section 18's live recommendations panel: Section 15's two display modes.
+
+    The full browsable candidate list and the filtered top N, from
+    `confidence.render` rather than rendered again here - the tier a pick
+    carries in this panel has to be the same tier the handoff report gives it,
+    and two renderers is how that stops being true.
+
+    An empty panel says nothing is open, which is not the same as nothing being
+    worth backing; `confidence.render` already distinguishes those two below.
+    """
+    lines = ["LIVE RECOMMENDATIONS (Sections 15, 18)", ""]
+    if not picks:
+        return "\n".join(
+            lines
+            + [
+                "  Nothing open. No fixture currently has an unsettled prediction -",
+                "  which is not the same as every candidate having been rejected.",
+            ]
+        )
+    return "\n".join(lines + [_indent(confidence.render(picks, top_n=top_n))])
+
+
 def _phase_panel(statuses: list[status.MarketStatus]) -> str:
     lines = ["PHASE STATUS (Section 11)", ""]
     if not statuses:
@@ -313,6 +338,7 @@ def render(
     # The panel states it either way, because a CLV column of `??` with no
     # explanation reads as a data fault rather than as a cost this view declined.
     gate_clv_measured: bool = False,
+    open_picks: list[confidence.RankedPick] | None = None,
     now: datetime | None = None,
 ) -> str:
     """The whole report, panels in Section 18's order."""
@@ -327,6 +353,8 @@ def render(
             f"BETTER-BETTOR DASHBOARD    {now:%Y-%m-%d %H:%M UTC}",
             "",
             _service_panel(service_health, now),
+            "",
+            recommendations_panel(open_picks or []),
             "",
             _phase_panel(market_statuses),
             "",
@@ -398,6 +426,7 @@ def main(argv: list[str] | None = None) -> int:
     statuses: list[status.MarketStatus] = []
     safeguards: list[risk.SafeguardStatus] = []
     assessments: list[gate.GateAssessment] = []
+    open_rows: list[dict] = []
     phases: dict[tuple[str, str], gate.Phase] = {}
     family_size = gate.family_size_for(registry)
 
@@ -416,6 +445,9 @@ def main(argv: list[str] | None = None) -> int:
             for market_key in modelled:
                 rows = db.settled_predictions(conn, league_key, market_key)
                 rows_by_market[(league_key, market_key)] = rows
+                open_rows += db.open_predictions(
+                    conn, league_key, market_key=market_key
+                )
                 market_status = status.status_for(conn, league_key, market_key)
                 if market_status is not None:
                     statuses.append(market_status)
@@ -453,6 +485,10 @@ def main(argv: list[str] | None = None) -> int:
 
     all_rows = [row for rows in rows_by_market.values() for row in rows]
     bucket_stats, uncovered = buckets.summarize(buckets.bets_from_paper(all_rows))
+    # Section 15's ranking is graded against the SAME odds-bucket history the
+    # confidence tiers are earned from, so it is built after the buckets rather
+    # than inside the loop above.
+    open_picks = confidence.picks_from_open(open_rows, bucket_stats)
     print(
         render(
             market_statuses=statuses,
@@ -464,6 +500,7 @@ def main(argv: list[str] | None = None) -> int:
             service_health=service_health,
             gate_assessments=assessments,
             phases=phases,
+            open_picks=open_picks,
         )
     )
     return 0

@@ -17,6 +17,7 @@ from better_bettor.confidence import (
     assess,
     best_bets,
     bucket_for_price,
+    picks_from_open,
     render,
 )
 
@@ -246,3 +247,72 @@ def test_a_pick_with_no_measurable_edge_renders_without_inventing_one():
 
 def test_nothing_at_all_says_so():
     assert render([]) == "No candidate picks."
+
+
+# --------------------------------------------------------------------------
+# Section 18's live recommendations, built from the open ledger
+# --------------------------------------------------------------------------
+
+
+def open_row(outcome, *, at, price=2.0, model=0.55, market=0.50, market_key="h2h"):
+    return {
+        "event_key": "epl:2026-08-24:fulham:chelsea",
+        "market_key": market_key,
+        "outcome_name": outcome,
+        "predicted_at": at,
+        "predicted_probability": model,
+        "odds_at_prediction": price,
+        "market_probability": market,
+    }
+
+
+def test_one_outcome_seen_on_many_ticks_is_one_candidate_at_the_newest_price():
+    """The loop re-predicts an open fixture every tick, so the ledger holds a
+    snapshot per tick. Ranking all of them lets one fixture fill a "best bets
+    right now" list with copies of itself at prices no longer on offer."""
+    rows = [
+        open_row("Home", at=1, price=2.00),
+        open_row("Home", at=2, price=2.10),
+        open_row("Home", at=3, price=2.20),
+    ]
+
+    picks = picks_from_open(rows, [])
+
+    assert len(picks) == 1
+    assert picks[0].price == 2.20
+
+
+def test_a_pick_with_no_recorded_market_probability_is_insufficient_data():
+    """Rows written before the ledger stored what the market thought. Not
+    no-bet: no-bet claims an evaluation, and none happened."""
+    picks = picks_from_open([open_row("Home", at=1, market=None)], [])
+
+    assert picks[0].assessment.tier is Tier.INSUFFICIENT_DATA
+    assert picks[0].assessment.edge is None
+    assert "recorded" in picks[0].assessment.reason
+
+
+def test_the_edge_comes_from_the_stored_market_probability_not_from_the_price():
+    """`odds_at_prediction` is the BEST price across books, so 1/price is not
+    the market's view - de-vigging a set of best prices de-vigs a book with no
+    overround and inflates every edge. The stored consensus is the comparison."""
+    picks = picks_from_open([open_row("Home", at=1, price=2.00, model=0.55, market=0.50)], [])
+
+    # 0.55 - 0.50, not 0.55 - (1 / 2.00).
+    assert picks[0].assessment.edge == pytest.approx(0.05)
+
+
+def test_outcomes_of_the_same_fixture_are_separate_candidates():
+    rows = [open_row("Home", at=1), open_row("Away", at=1)]
+
+    assert len(picks_from_open(rows, [])) == 2
+
+
+def test_the_same_outcome_in_different_markets_is_not_deduplicated():
+    """Over in totals and Home in h2h share a fixture and nothing else."""
+    rows = [
+        open_row("Home", at=1, market_key="h2h"),
+        open_row("Over", at=1, market_key="totals"),
+    ]
+
+    assert len(picks_from_open(rows, [])) == 2

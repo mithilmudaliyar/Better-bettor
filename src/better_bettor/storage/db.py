@@ -458,6 +458,10 @@ def insert_prediction(
     odds_at_prediction: float,
     bookmaker_key: str,
     stake: float = 0.0,
+    # The de-vigged cross-book consensus at the same moment. None means it was
+    # not available, which stays None rather than becoming a reconstructed
+    # number - see the column comment in schema.sql.
+    market_probability: float | None = None,
     idempotency_key: str,
     predicted_at: datetime | None = None,
 ) -> int | None:
@@ -490,8 +494,9 @@ def insert_prediction(
             INSERT INTO predictions (predicted_at, event_key, league_key, market_key,
                                      outcome_name, model_version, phase,
                                      predicted_probability, odds_at_prediction,
-                                     bookmaker_key, stake, idempotency_key)
-            SELECT %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                                     bookmaker_key, stake, market_probability,
+                                     idempotency_key)
+            SELECT %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
             WHERE NOT EXISTS (
                 SELECT 1 FROM predictions WHERE idempotency_key = %s
             )
@@ -500,7 +505,7 @@ def insert_prediction(
             (
                 predicted_at or datetime.now(UTC), event_key, league_key, market_key,
                 outcome_name, model_version, phase, probability, odds_at_prediction,
-                bookmaker_key, stake, idempotency_key,
+                bookmaker_key, stake, market_probability, idempotency_key,
                 idempotency_key,
             ),
         )
@@ -523,6 +528,7 @@ def open_predictions(
             """
             SELECT p.id, p.predicted_at, p.event_key, p.league_key, p.market_key,
                    p.outcome_name, p.predicted_probability, p.odds_at_prediction,
+                   p.bookmaker_key, p.market_probability,
                    p.stake, p.phase, r.home_goals, r.away_goals, e.status
             FROM predictions p
             LEFT JOIN settlements s ON s.prediction_id = p.id
@@ -654,7 +660,7 @@ def settled_predictions(
         cur.execute(
             """
             SELECT p.predicted_at, p.event_key, p.outcome_name,
-                   p.predicted_probability,
+                   p.predicted_probability, p.market_probability,
                    p.odds_at_prediction, p.stake, p.phase, p.model_version,
                    s.result, s.returned, s.closing_odds
             FROM predictions p

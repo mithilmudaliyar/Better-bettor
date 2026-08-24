@@ -71,9 +71,16 @@ def assess(
     """The tier this pick has earned.
 
     `market_probability` is the de-vigged market implied probability. None means
-    the market did not price this outcome, which is INSUFFICIENT_DATA - there is
-    nothing to have an edge *over*, and calling it no-bet would claim an
-    evaluation that never happened.
+    no such number is on hand, which is INSUFFICIENT_DATA - there is nothing to
+    have an edge *over*, and calling it no-bet would claim an evaluation that
+    never happened.
+
+    The message says "none was recorded" rather than "the market did not price
+    it", because None now arrives two ways: the market genuinely did not price
+    the outcome, or the pick was logged before the ledger stored what the market
+    thought. Both leave this function with nothing to measure against, and only
+    the first is a claim about the market - so the wording states the one thing
+    that is true in both cases.
 
     `bucket` is this price band's historical record from Section 14. None, or a
     band with too few bets, caps the pick below HIGH: the tier is a claim about
@@ -83,7 +90,8 @@ def assess(
         return Assessment(
             Tier.INSUFFICIENT_DATA,
             None,
-            "the market did not price this outcome, so there is no edge to measure",
+            "no de-vigged market probability was recorded for this pick, so "
+            "there is no edge to measure",
         )
 
     edge = probability - market_probability
@@ -209,3 +217,55 @@ def render(picks: list[RankedPick], *, top_n: int = DEFAULT_TOP_N) -> str:
             for i, p in enumerate(top, 1)
         ]
     return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------
+# Section 18's live recommendations panel, built from open predictions
+# --------------------------------------------------------------------------
+
+
+def picks_from_open(
+    rows: list[dict], bucket_stats: list[BucketStats]
+) -> list[RankedPick]:
+    """Turn unsettled predictions into ranked candidates.
+
+    **One outcome observed many times is one candidate, at the newest price.**
+    The loop re-predicts an open fixture on every tick, so the ledger holds a
+    snapshot per tick. Ranking all of them would let a single fixture fill a
+    "best bets right now" list with four copies of itself, three of them at
+    prices no longer on offer - so only the most recent row per (event, market,
+    outcome) survives.
+
+    **The market probability is read, never re-derived.** It cannot be recovered
+    from these rows: `odds_at_prediction` is the BEST price across books, and
+    de-vigging a set of best prices de-vigs a book whose overround is near zero,
+    which inflates every edge computed from it. A row written before the column
+    existed has None, and None is INSUFFICIENT_DATA - the pick is not evaluated
+    against a guess.
+    """
+    newest: dict[tuple[str, str, str], dict] = {}
+    for row in rows:
+        key = (row["event_key"], row["market_key"], row["outcome_name"])
+        seen = newest.get(key)
+        if seen is None or row["predicted_at"] > seen["predicted_at"]:
+            newest[key] = row
+
+    picks: list[RankedPick] = []
+    for (event_key, market_key, outcome_name), row in newest.items():
+        price = float(row["odds_at_prediction"])
+        market_probability = row.get("market_probability")
+        picks.append(
+            RankedPick(
+                label=f"{event_key} {outcome_name} ({market_key})",
+                assessment=assess(
+                    probability=float(row["predicted_probability"]),
+                    price=price,
+                    market_probability=(
+                        None if market_probability is None else float(market_probability)
+                    ),
+                    bucket=bucket_for_price(price, bucket_stats),
+                ),
+                price=price,
+            )
+        )
+    return picks
