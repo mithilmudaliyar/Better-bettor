@@ -4,8 +4,18 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-**Phases 0-5 complete. Phase 4 (champion/challenger) and Phase 5 (safeguards,
-odds buckets, confidence tiers, explainability, dashboard) built and exercised. The Phase A observation loop runs end to end against live odds; the Section 19 market gate and the Section 10 model gate both exist and both currently refuse to promote anything, which is them working.**
+**Phases 0-6 complete.** Phase 5 (safeguards, buckets, tiers, explainability,
+dashboard) and Phase 6 (always-on service, autopilot toggle, watchdog) are built
+and exercised against live odds. The Phase A observation loop runs end to end;
+the Section 19 market gate and the Section 10 model gate both exist and both
+currently refuse to promote anything, which is them working.
+
+**Phase 6's one live tick found three defects that 553 passing tests did not**,
+including one shipping since Phase 2: `totals` was modelled and backtested on
+all nine leagues and registered on none of them, so the live loop had never
+predicted a single Over/Under outcome. Written up under Phase 6 below. The
+pattern is now four for four — every phase that has been run against real odds
+has found something no test did.
 
 ### Phase 1 — data layer (done, verified against live sources and a live DB)
 
@@ -470,6 +480,104 @@ placeholder patterns, and an empty calibration panel says "which is not
 'perfectly calibrated'". The safeguard panel reads paper mode because nothing is
 armed — a fact about the manual arm step never having been taken, not a default.
 
+### Phase 6 — always-on service, autopilot toggle, watchdog (done)
+
+Delivery-order item 6. `service.py` plus one append-only table, `autopilot_log`.
+
+```bash
+uv run python -m better_bettor.service status                  # the watchdog readout
+uv run python -m better_bettor.service on --reason "..."       # Section 11 toggle
+uv run python -m better_bettor.service run epl                 # the loop
+uv run python -m better_bettor.service run epl --once          # one tick, then exit
+uv run python -m better_bettor.service off --reason "..."
+```
+
+**The toggle starts a pipeline; it does not authorise a bet.** Real money still
+needs Section 20's per-market arm step, and there is no code path from this
+module to it — not a disabled one, an absent one. A toggle that has never been
+flipped reads OFF, because a default-on autopilot would start itself.
+
+**The watchdog reads two clocks and keeping them apart is the whole design.**
+"Is the process alive" and "is work getting done" are different questions, and a
+service paused by the toggle answers yes to the first and no to the second. One
+clock renders that as a dead service — sending someone to restart a loop running
+exactly as instructed — or renders a genuinely dead service as a deliberate
+pause, which is worse, because it promises the loop will resume when the toggle
+is flipped and nothing is there to notice. So **a paused loop still writes a
+heartbeat tick with outcome `skipped`**, and silence means silence.
+
+Five states, and the ones that look redundant are not: `NEVER_STARTED` is
+distinct from `DEAD` (stale implies it used to run), and `FAILING` — alive,
+ticking, nothing landing — is distinct from both. `PAUSED` counts as healthy;
+reporting deliberate idleness as a fault is how an indicator gets ignored.
+
+Ticks reuse `ingestion_runs` rather than adding a health table: it already
+carries the tri-state outcome and is already what `last_successful_tick` reads.
+A second health table would be a second answer to one question.
+
+**The rate-limit guard is calibrated off the connectors, not assumed.** Cloudbet
+and the-odds-api cost one request per league; odds-api.io fetches a listing plus
+one `/odds` call per priced event, so its cost scales with the round. Costing
+every provider uniformly puts nine leagues hourly at 27/hour and inside the free
+plan — and the note further down this file records that exact configuration
+overrunning it. Counted properly it is **117/hour and refused**, with the
+refusal naming an interval that would fit. A guard that passes the case its own
+documentation warns about is worse than no guard, because it is trusted.
+
+Process-level restart stays with the supervisor or container runtime, as Section
+22 says. What this owes them is a loop that does not die of a bad tick: 500
+consecutive failing ticks and it is still going, tested.
+
+Three of the five health states were verified against the live database
+(`NEVER_STARTED` → `PAUSED` → `RUNNING`); `DEAD` and `FAILING` need time travel
+and are covered by unit tests. **The toggle is currently OFF** — it was turned
+on to verify a live tick and turned back off, because no scheduler is registered
+and an ON toggle with nothing running would read DEAD within three hours.
+
+### Three defects one live tick found, and 553 tests did not (2026-08-24)
+
+All from running `service run epl --once` and reading the output. The third had
+been shipping since Phase 2.
+
+1. **The board was re-ingested once per market.** `cycle.run` took a single
+   market and did ingest+predict+settle for it, so a six-market league fetched
+   the same board six times — the live tick exhausted odds-api.io's 100/hour
+   allowance inside one turn while the new guard confidently counted 13/hour.
+   `cycle.run` now takes a market *list* and ingests once, which is what makes
+   the guard's arithmetic true rather than merely plausible.
+2. **Markets with no model were recorded as failures.** Section 6's registry
+   catalog is deliberately broader than the model factory, and `predict` raises
+   `KeyError` on anything without a `MarketDefinition`. Four of six EPL markets
+   logged as `failed`, which reads as a broken pipeline rather than a catalog
+   entry nothing has been built for. Skipped now, and `service` prints its
+   coverage at startup — a loop quietly covering one of five markets looks
+   exactly like one covering all five.
+3. **`totals` was modelled, backtested on all nine leagues, and registered in
+   none of them — so the live loop had never predicted a totals outcome
+   anywhere.** The coverage report from fix 2 found it on its first run. Two
+   things were missing, both now verified against real data:
+   - the registry entry, on all nine leagues. `clv_measurable: true` checked
+     against the archive: **198,162 opening and 198,339 closing totals prices**,
+     proportionally better covered than h2h's own closing side (613k of 1.39M).
+   - **Cloudbet's totals alias in `canonical.py`.** That module's standing rule
+     is that only mappings seen in a real payload are listed, and its docstring
+     named Cloudbet's totals as *the* example of one not yet seen. It has now
+     been seen: `soccer.total_goals/period=ft`, 2,786 quotes, `over`/`under`
+     with a 2.5 line among them. Its absence was not cosmetic — Cloudbet was one
+     of only three books pricing totals live, so the untranslated third left the
+     consensus at two books, below the three-book minimum, and the loop declined
+     every totals fixture. **A missing alias read as a market with no
+     liquidity.**
+
+Verified after the fix: `predict epl --market totals` returns two priced
+outcomes on Fulham v Chelsea, both at negative edge — consistent with every
+other measurement here.
+
+A fourth, smaller: **`dashboard.py` was the only CLI in the package not calling
+`load_dotenv`**, so the Section 18 dashboard could not reach the database from a
+clean shell at all. It raised on the missing DSN before rendering a panel. No
+test covers `main`, which is why it survived.
+
 ### Known issues — open
 
 **6 duplicate Phase A prediction rows in the working database** (15 rows, 9
@@ -536,21 +644,36 @@ open item, not a completed one, and the ordering above is coverage only.
 
 ### Next, in order
 
-- **Put `cycle` on a schedule.** The loop is one command now and still has to be
-  invoked. Phase A needs 14 days and 200 resolved predictions before
-  `status --advance` moves anything, and that clock only runs if something calls
-  `cycle`. The registration command, **not run — this modifies the machine and
-  is the user's call**:
+- **Start the loop, and decide how it stays started.** Phase 6 removed the need
+  for an external scheduler to call `cycle` in a loop — `service run epl` is the
+  loop, it survives a bad tick, and it enforces the quota budget itself. What it
+  does *not* do is survive a reboot or a crash of the process, which Section 22
+  leaves to a supervisor deliberately. Two steps, **neither run — both modify
+  the machine and are the user's call**:
 
   ```powershell
-  schtasks /create /tn "BetterBettor-EPL" /sc hourly `
-    /tr "cmd /c cd /d C:\Users\mithi\Projects\Better-bettor && uv run python -m better_bettor.cycle epl >> logs\cycle.log 2>&1"
+  # 1. Turn the toggle on. Currently OFF; verified on and off during Phase 6.
+  uv run python -m better_bettor.service on --reason "start EPL observation"
+
+  # 2. Keep the loop running across reboots. Either a scheduled task...
+  schtasks /create /tn "BetterBettor" /sc onstart /ru "$env:USERNAME" `
+    /tr "cmd /c cd /d C:\Users\mithi\Projects\Better-bettor && uv run python -m better_bettor.service run epl >> logs\service.log 2>&1"
   ```
 
-  **Do not schedule it faster than the board changes.** The idempotency fix
-  means repeat ticks no longer inflate the resolved count, so extra frequency
-  buys nothing but quota — and odds-api.io's free plan is 100 requests/hour.
-  Hourly is comfortably inside it for one league; nine leagues hourly is not.
+  ...or `restart: unless-stopped` on a container, which is the other half of
+  what Section 22 asks for. Neither is built here because both already exist and
+  are better than anything this repo would grow into.
+
+  **Watch it with `service status`, not by whether the terminal is open.** That
+  is the readout Phase 6 exists for, and DEAD means the supervisor is not doing
+  its job — flipping the toggle will not help.
+
+  **Do not schedule it faster than the board changes.** Phase A's 200-resolved
+  bar is not reachable faster by ticking more often — the idempotency fix sees
+  to that — so extra frequency buys nothing but quota. One league hourly is 13
+  requests/hour against odds-api.io's 100; all nine is 117 and the guard refuses
+  it. Verified, not estimated: repeated verification ticks in one hour during
+  Phase 6 did trip its 429.
 - **Find a signal the market has not already absorbed.** Three independent
   attempts have now failed in the same direction, which is itself the strongest
   result the project has:
@@ -658,6 +781,11 @@ uv run python -m better_bettor.champion retrain epl --window 3800   # Section 10
 uv run python -m better_bettor.champion review          # analyse the overfit-suspect log
 uv run python -m better_bettor.buckets epl              # Section 14 odds-bucket table
 uv run python -m better_bettor.dashboard                # Section 18, every market
+
+uv run python -m better_bettor.service status           # Section 22 watchdog readout
+uv run python -m better_bettor.service on --reason "…"  # Section 11 autopilot toggle
+uv run python -m better_bettor.service run epl          # the always-on loop
+uv run python -m better_bettor.service run epl --once   # one tick, then exit
 ```
 
 Docker (PowerShell, not Bash — see gotcha above):

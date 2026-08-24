@@ -27,6 +27,9 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
+
+from dotenv import load_dotenv
 
 from better_bettor import buckets, risk, service, status
 from better_bettor.paper import Result
@@ -367,6 +370,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Leagues to report on. Default: every registered league.",
     )
     args = parser.parse_args(argv)
+
+    # Every other CLI in the package does this and this one did not, so the
+    # dashboard could not reach the database from a clean shell at all - it
+    # raised on the missing DSN before rendering a single panel. Found by
+    # running it; no test covers `main`, since the fixtures go in below it.
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
     from better_bettor.storage import db
 

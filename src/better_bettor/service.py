@@ -557,8 +557,9 @@ def main(argv: list[str] | None = None) -> int:
         with db.connect() as conn:
             db.set_autopilot(conn, enabled=args.command == "on", reason=args.reason)
         print(f"autopilot {args.command} - {args.reason}")
-        print("This starts the pipeline. It does not arm real money: Section 20's")
-        print("per-market arm step is separate and has not been taken.")
+        if args.command == "on":
+            print("This starts the pipeline. It does not arm real money:")
+            print("Section 20's per-market arm step is separate, and untaken.")
         return 0
 
     if args.command == "status":
