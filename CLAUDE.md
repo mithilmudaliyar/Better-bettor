@@ -959,12 +959,54 @@ open item, not a completed one, and the ordering above is coverage only.
      so expect them to score like the rest.
   5. ~~Closing-line consensus as a training target~~ and ~~team news~~: closed,
      numbers above.
-- **La Liga totals is worth one look.** It is the only one of the eighteen whose
-  corrected interval excludes zero, on the losing side (-8.38%,
-  [-16.16%, -0.59%]), and the per-side diagnostic above shows why: the model
-  says 0.551 on Over where the market says 0.444 and the truth is 43.9%. A
-  market the system reliably loses on is information — either the features are
-  wrong for it diagnosably, or that book's totals line is unusually sharp.
+- ~~La Liga totals is worth one look~~ **looked at, and diagnosed. The features
+  are wrong for it, the reason is structural, and the fix still does not clear
+  Section 10.** Two measurements did it.
+
+  **First: 70% of the totals training rows have no price at all.** The archive's
+  match results start in 2005; its *odds* do not. h2h prices begin in 2012 and
+  totals and asian_handicap in 2019, so of 77,274 matches only 49,108 (64%) carry
+  an h2h price and 23,115 (30%) a totals one. sklearn says so out loud and it had
+  never been read: `Skipping features without any observed values: [0 1]` on the
+  first fold, where indices 0 and 1 are `consensus_prob_over/under` — **that
+  fold's model is trained with no price information whatsoever**, on 4,848 rows
+  that all predate the totals archive.
+
+  **Second: La Liga is the only league where the base rate moved the wrong way.**
+  Over 2.5 rate, pre-2019 vs the priced era:
+
+  | league | pre-2019 | 2019 on | shift |
+  |---|---|---|---|
+  | **la_liga** | 0.5054 | **0.4688** | **−0.0366** |
+  | efl_champ | 0.4793 | 0.4721 | −0.0072 |
+  | efl_league_two | 0.4736 | 0.4667 | −0.0069 |
+  | efl_league_one | 0.4849 | 0.4908 | +0.0059 |
+  | scottish_prem | 0.4979 | 0.5218 | +0.0239 |
+  | serie_a | 0.4867 | 0.5225 | +0.0357 |
+  | epl | 0.5089 | 0.5479 | +0.0389 |
+  | bundesliga | 0.5485 | 0.6144 | +0.0658 |
+  | ligue_1 | 0.4386 | 0.5236 | +0.0851 |
+
+  Put together: the model learns "Over ≈ 50.5%" from 5,109 La Liga matches with
+  **no price feature to anchor it**, then predicts an era where Over hits 46.9%.
+  That is precisely the observed symptom — model 0.551 on Over, market 0.444,
+  truth 43.9% — and it is not that the book's line is unusually sharp.
+
+  **The fix was tested through Section 10 rather than eyeballed, and refused.**
+  `champion retrain la_liga --market totals --window 2800` (roughly the priced
+  era) scored **0.6760 against the champion's 0.6783** — better by 0.0023, and
+  better than the roll-10y challenger's 0.6788, so it is the best variant tried.
+  95% CI **[−0.0049, +0.0006]** over 1,566 validation rows: quarantined, attempt
+  1 of 3. Second time the gate has refused a La Liga totals challenger, and both
+  times the challenger was motivated by a mechanism that is now confirmed in the
+  data. **A confirmed mechanism is not a confirmed improvement**, and 1,566
+  validation rows cannot resolve 0.0023.
+
+  **The general lesson is worth more than the league.** Every window experiment
+  in this file is partly a *priced-era* experiment and does not look like one:
+  "expanding vs rolling" and "trained on rows that have a price vs rows that do
+  not" are confounded, because the price era is the recent era by construction.
+  Read the roll-10y sweep with that in mind.
 - ~~Backfill the two markets across the seven new leagues~~ **done** — totals is
   backtested on all nine, so the 18-combination family is measured rather than
   assumed. Table above.
