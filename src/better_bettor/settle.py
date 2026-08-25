@@ -32,7 +32,11 @@ VOID_STATUSES = frozenset({"postponed", "abandoned", "cancelled"})
 
 
 def outcome_won(
-    definition: MarketDefinition, outcome_name: str, home_goals: int, away_goals: int
+    definition: MarketDefinition,
+    outcome_name: str,
+    home_goals: int,
+    away_goals: int,
+    point: float | None = None,
 ) -> bool:
     """Did this selection win, given the score?
 
@@ -40,8 +44,25 @@ def outcome_won(
     copy of the scoring logic here. One rule per market, in one place: a totals
     line that changed would otherwise have to be remembered in two files, and
     the one that was forgotten would settle bets wrong without ever failing.
+
+    A market whose line is per fixture cannot be settled without that line, and
+    an unlabelable line (a handicap that pushed or split the stake) cannot be
+    settled into a won/lost pair at all. Both raise. The alternative is what
+    this signature used to do by accident once `label_for` gained a None: every
+    handicap bet would compare against None, miss, and settle as a LOSS - money
+    paid out wrongly, with no error anywhere to notice it.
     """
-    label = definition.label_for(int(home_goals), int(away_goals))
+    if definition.line_is_per_fixture and point is None:
+        raise ValueError(
+            f"{definition.key} settles against a per-fixture line and none was "
+            "given - refusing to settle rather than assume one"
+        )
+    label = definition.label_for(int(home_goals), int(away_goals), point)
+    if label is None:
+        raise ValueError(
+            f"{definition.key} at line {point} does not settle into two states "
+            f"({definition.labels}); it pushes or splits the stake"
+        )
     return definition.labels[definition.outcomes.index(outcome_name)] == label
 
 

@@ -43,46 +43,82 @@ class MarketDefinition:
     pipeline. Adding Both Teams To Score is another entry, not another copy of
     the feature store.
 
-    **Asian handicap is not, and measuring that was the point of the item-8
-    audit** (`catalog.py`). This shape assumes a market's line is a property of
-    the MARKET - one `point` for every match - which holds for Over/Under 2.5
-    and fails for a handicap, whose line is set per fixture. The archive carries
-    28 distinct AH lines from -3.75 to +3, so `point` would have to become a
-    property of the row, and `label_for` would need it passed in rather than
-    reading it off `self`.
+    **A market's line is not always a property of the market.** Over/Under 2.5
+    carries one `point` for every match; an Asian handicap's line is set per
+    fixture, and the archive holds 28 distinct ones from -3.75 to +3. So `point`
+    here is the market's line *where it has a fixed one*, and
+    `line_is_per_fixture` says it does not - in which case the line arrives with
+    the row and `label_for` must be given it.
 
-    There is a second obstacle behind that one, and it is larger: **52% of the
-    archive's AH rows are quarter-lines** (-0.75, +1.25, ...), which split the
-    stake and settle in five states - win, half-win, push, half-loss, loss.
-    `label_for` returns one label and `settlements.result` holds three states.
-    The money is already expressible (`settlements.returned` is an amount), but
-    the training label and the hit-rate count are not.
+    `label_for` returns **None for a line it cannot label cleanly**, which is
+    the second half of the item-8 finding made structural. An Asian handicap
+    settles in five states - win, half-win, push, half-loss, loss - and only a
+    HALF line (+/-0.5, +/-1.5, ...) collapses to the two that a label and
+    `settlements.result` can express. An integer line pushes; a quarter line
+    splits the stake. Both are refused here rather than filtered by a WHERE
+    clause somewhere upstream, because a filter is something a caller can
+    forget and 52% of the archive's AH rows are quarter-lines - forgetting it
+    mislabels the majority of the training data silently.
 
-    So the model factory scales cleanly to fixed-line markets and does not, as
-    written, to variable-line ones. That is a real answer to Section 23's
-    "before assuming this scales cleanly", and it is recorded here rather than
-    only in a commit message because this docstring is where the optimistic
-    version of it was written down.
+    So the model factory scales cleanly to fixed-line markets, and to the
+    subset of a variable-line market that settles in two states. The rest of
+    the handicap archive needs a settlement model with fractional results,
+    which `settlements.result` does not have.
     """
 
     key: str  # the market_key as stored in historical_odds
     outcomes: tuple[str, ...]  # the publisher's outcome names, in order
     labels: tuple[str, ...]  # our label alphabet, aligned to `outcomes`
-    point: float | None = None  # the line, where the market has one
+    point: float | None = None  # the line, where the MARKET has a fixed one
+    # Whether the line belongs to the fixture instead. When true, `point` is
+    # None and every caller that needs a line must carry one alongside the row.
+    line_is_per_fixture: bool = False
 
-    def label_for(self, home_goals: int, away_goals: int) -> str:
+    def label_for(
+        self, home_goals: int, away_goals: int, point: float | None = None
+    ) -> str | None:
+        """The settled label, or None if this line has no clean binary one.
+
+        None is a real answer and not an error: a handicap at an integer line
+        pushes and at a quarter line splits the stake, and neither is
+        expressible as one of `labels`. Callers drop such rows rather than
+        guessing a side for them.
+        """
+        line = self.point if point is None else point
         if self.key == MATCH_ODDS:
             if home_goals > away_goals:
                 return "H"
             return "A" if away_goals > home_goals else "D"
         if self.key == TOTALS:
             # The publisher's 2.5 lines cannot push, so there is no third state.
-            return "O" if home_goals + away_goals > self.point else "U"
+            return "O" if home_goals + away_goals > line else "U"
+        if self.key == ASIAN_HANDICAP:
+            if not _is_half_line(line):
+                return None
+            # The handicap is stated from the home side, as football-data ships
+            # it: a favourite carries a negative line. A half line makes the
+            # margin a non-zero half-integer, so there is no third state.
+            return "H" if home_goals - away_goals + line > 0 else "A"
         raise ValueError(f"no label rule for market {self.key!r}")
 
 
 MATCH_ODDS = "h2h"
 TOTALS = "totals"
+ASIAN_HANDICAP = "asian_handicap"
+
+
+def _is_half_line(line: float | None) -> bool:
+    """Whether a handicap line settles in exactly two states.
+
+    True only for +/-0.5, +/-1.5 and so on. An integer line can push and a
+    quarter line splits the stake, and the archive's lines are all multiples of
+    0.25, so doubling them is exact in binary and needs no tolerance.
+    """
+    if line is None:
+        return False
+    doubled = line * 2
+    return doubled == int(doubled) and int(doubled) % 2 != 0
+
 
 MARKETS = {
     MATCH_ODDS: MarketDefinition(
@@ -90,6 +126,14 @@ MARKETS = {
     ),
     TOTALS: MarketDefinition(
         key=TOTALS, outcomes=("Over", "Under"), labels=("O", "U"), point=2.5
+    ),
+    # The first variable-line market. Half lines only, and that is enforced by
+    # `label_for` returning None elsewhere rather than by a filter here.
+    ASIAN_HANDICAP: MarketDefinition(
+        key=ASIAN_HANDICAP,
+        outcomes=("Home", "Away"),
+        labels=("H", "A"),
+        line_is_per_fixture=True,
     ),
 }
 
@@ -164,7 +208,10 @@ class FeatureRow:
     home_team: str
     away_team: str
     features: dict[str, float | None]
-    label: str  # 'H' | 'D' | 'A'
+    label: str  # one of the market definition's `labels`
+    # The fixture's line, for a market whose line is per fixture. None
+    # otherwise, which is not the same as a line of zero.
+    point: float | None = None
 
 
 def build_features(
@@ -222,7 +269,14 @@ def _accumulate(
         home_key, away_key = match["home_team"], match["away_team"]
         home, away = state[home_key], state[away_key]
 
-        if home.played >= min_history and away.played >= min_history:
+        # The line rides on the match for a variable-line market, and is None
+        # for every other one. `label_for` is the single place that decides
+        # whether it can be labelled at all.
+        point = match.get("point") if definition.line_is_per_fixture else None
+        label = definition.label_for(
+            int(match["home_goals"]), int(match["away_goals"]), point
+        )
+        if label is not None and home.played >= min_history and away.played >= min_history:
             rows.append(
                 FeatureRow(
                     event_key=match["event_key"],
@@ -236,9 +290,8 @@ def _accumulate(
                             odds_by_event.get(match["event_key"], {}), definition, benchmark
                         ),
                     },
-                    label=definition.label_for(
-                        int(match["home_goals"]), int(match["away_goals"])
-                    ),
+                    label=label,
+                    point=point,
                 )
             )
 

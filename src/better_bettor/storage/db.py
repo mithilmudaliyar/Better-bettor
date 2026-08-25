@@ -27,6 +27,7 @@ from typing import Any
 
 import psycopg
 
+from better_bettor.features import MARKETS
 from better_bettor.models import (
     Event,
     HistoricalOdds,
@@ -344,7 +345,26 @@ def load_training_matches(
     rather than one chosen line. Section 8 wants cross-bookmaker consensus and
     outlier pricing as features, and both need the spread across books; picking
     a single book here would throw that away before the feature store sees it.
+
+    **For a market whose line is per fixture, one line has to be chosen, and it
+    is the OPENING one.** The archive stores a handicap's open and close as
+    separate rows when the line moves between them, so flattening by outcome
+    name would let a closing price at -2.25 overwrite an opening price at -2 and
+    hand the feature store two different questions under one name. Measured
+    across 25,334 archive handicap events: **no event has two books quoting
+    different lines at the same moment** - the line is a property of the fixture
+    and the clock, not of the book - and the line moves open-to-close on 8,795
+    of them. Rows at any other line are dropped, so an event whose line moved
+    has no closing price here at all. That is the honest reading: there was no
+    closing price *for the market that opened*, and `closing_prob_*` says None
+    rather than quoting a neighbouring market's.
+
+    The chosen line is returned on each match as `point`, because it is what
+    settles the bet and the feature store cannot label the row without it.
     """
+    definition = MARKETS.get(market_key)
+    per_fixture = definition is not None and definition.line_is_per_fixture
+
     with conn.cursor() as cur:
         cur.execute(
             """
@@ -359,9 +379,27 @@ def load_training_matches(
         columns = [d.name for d in cur.description]
         matches = [dict(zip(columns, row, strict=True)) for row in cur.fetchall()]
 
+        opening_line: dict[str, float] = {}
+        if per_fixture:
+            cur.execute(
+                """
+                SELECT o.event_key, min(o.point)
+                FROM historical_odds o
+                JOIN match_results r USING (event_key)
+                WHERE r.league_key = %s AND o.market_key = %s
+                  AND o.open_odds IS NOT NULL AND o.point IS NOT NULL
+                GROUP BY o.event_key
+                """,
+                (league_key, market_key),
+            )
+            opening_line = {event: float(point) for event, point in cur.fetchall()}
+            for match in matches:
+                match["point"] = opening_line.get(match["event_key"])
+
         cur.execute(
             """
-            SELECT o.event_key, o.bookmaker_key, o.outcome_name, o.open_odds, o.close_odds
+            SELECT o.event_key, o.bookmaker_key, o.outcome_name, o.point,
+                   o.open_odds, o.close_odds
             FROM historical_odds o
             JOIN match_results r USING (event_key)
             WHERE r.league_key = %s AND o.market_key = %s
@@ -369,7 +407,13 @@ def load_training_matches(
             (league_key, market_key),
         )
         odds: dict[str, dict[str, dict[str, dict[str, float | None]]]] = {}
-        for event_key, book, outcome, open_odds, close_odds in cur.fetchall():
+        for event_key, book, outcome, point, open_odds, close_odds in cur.fetchall():
+            if per_fixture and (
+                event_key not in opening_line
+                or point is None
+                or float(point) != opening_line[event_key]
+            ):
+                continue
             odds.setdefault(event_key, {}).setdefault(book, {})[outcome] = {
                 "open": open_odds,
                 "close": close_odds,

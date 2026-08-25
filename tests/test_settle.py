@@ -7,7 +7,7 @@ that is wrong, and neither of which raises.
 
 import pytest
 
-from better_bettor.features import MARKETS, MATCH_ODDS, TOTALS
+from better_bettor.features import ASIAN_HANDICAP, MARKETS, MATCH_ODDS, TOTALS
 from better_bettor.paper import Result
 from better_bettor.settle import outcome_won, settle_prediction
 
@@ -107,3 +107,32 @@ def test_a_zero_stake_shadow_prediction_settles_through_the_same_path():
     settlement = settle_prediction(prediction(stake=0.0), definition=H2H)
     assert settlement.result is Result.WON
     assert settlement.returned == 0.0
+
+
+# --------------------------------------------------------------------------
+# A per-fixture line is not optional (Section 12)
+# --------------------------------------------------------------------------
+
+AH = MARKETS[ASIAN_HANDICAP]
+
+
+def test_a_handicap_will_not_settle_without_the_line_it_was_struck_at():
+    # The trap this guard exists for: `label_for` returns None for a line it
+    # cannot label, and a missing line used to compare against None, miss, and
+    # settle the bet as a LOSS. A wrong payout with nothing raised anywhere.
+    with pytest.raises(ValueError, match="per-fixture line"):
+        outcome_won(AH, "Home", 2, 1)
+
+
+@pytest.mark.parametrize("point", [0.0, -1.0, -0.25, 0.75])
+def test_a_handicap_that_pushes_or_splits_refuses_to_settle(point):
+    with pytest.raises(ValueError, match="two states"):
+        outcome_won(AH, "Home", 2, 1, point)
+
+
+def test_a_half_line_handicap_settles_both_sides_consistently():
+    # 2-1 with the home team giving 1.5 goals: the handicap loses.
+    assert outcome_won(AH, "Home", 2, 1, -1.5) is False
+    assert outcome_won(AH, "Away", 2, 1, -1.5) is True
+    assert outcome_won(AH, "Home", 2, 1, -0.5) is True
+    assert outcome_won(AH, "Away", 2, 1, -0.5) is False

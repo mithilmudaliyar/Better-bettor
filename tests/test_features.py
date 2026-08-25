@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from better_bettor.features import (
+    ASIAN_HANDICAP,
     ELO_START,
     FORM_WINDOW,
     TOTALS,
@@ -408,3 +409,55 @@ def test_a_fixture_with_no_kickoff_at_all_is_an_error_not_a_guess():
             _season(),
             [{"event_key": "x", "league_key": "epl", "home_team": "A", "away_team": "B"}],
         )
+
+
+# --------------------------------------------------------------------------
+# A variable-line market (Section 6 model factory, item 8's blocker)
+# --------------------------------------------------------------------------
+
+
+def ah(day, home_goals, away_goals, point):
+    """One handicap fixture, with the line as a property of the ROW."""
+    row = match(day, "A", "B", home_goals, away_goals)
+    row["point"] = point
+    return row
+
+
+def test_a_half_line_handicap_settles_from_the_home_perspective():
+    # -0.5 gives away half a goal, so it is exactly "did the home team win".
+    # +0.5 is "did the home team avoid losing". Both verified against the
+    # archive: at -0.5 the cover rate equals the home-win rate to four places.
+    rows = build_features(
+        [ah(0, 2, 1, -0.5), ah(7, 1, 1, -0.5), ah(14, 1, 1, 0.5), ah(21, 0, 2, 1.5)],
+        min_history=0,
+        market=ASIAN_HANDICAP,
+    )
+    assert [r.label for r in rows] == ["H", "A", "H", "A"]
+
+
+def test_the_line_rides_on_the_row_so_one_market_carries_many_lines():
+    # The thing that made this market not fit: two fixtures, same market,
+    # different lines, and the same score settling opposite ways.
+    rows = build_features(
+        [ah(0, 1, 0, -1.5), ah(7, 1, 0, 1.5)], min_history=0, market=ASIAN_HANDICAP
+    )
+    assert [r.label for r in rows] == ["A", "H"]
+    assert [r.point for r in rows] == [-1.5, 1.5]
+
+
+@pytest.mark.parametrize("point", [-1.0, 0.0, 2.0, -0.25, 0.75, 1.25, -3.75, None])
+def test_an_unlabelable_line_is_dropped_rather_than_guessed_a_side(point):
+    # Integer lines push and quarter lines split the stake; `settlements.result`
+    # holds neither. 52% of the archive's handicap rows are quarter-lines, so a
+    # market that silently picked a side here would mislabel most of its own
+    # training data. Dropped in `label_for`, not by a caller's WHERE clause.
+    rows = build_features([ah(0, 1, 0, point)], min_history=0, market=ASIAN_HANDICAP)
+    assert rows == []
+
+
+def test_a_fixed_line_market_ignores_a_line_offered_on_the_row():
+    # Over/Under 2.5 owns its line. A stray `point` on the match must not
+    # silently move the market being modelled.
+    rows = build_features([ah(0, 2, 1, 5.5)], min_history=0, market=TOTALS)
+    assert [r.label for r in rows] == ["O"]
+    assert rows[0].point is None
