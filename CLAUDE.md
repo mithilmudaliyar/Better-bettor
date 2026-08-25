@@ -4,7 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-**Phases 0-9 complete** (8 as a measured audit with its blockers named, not as a built micro-market catalog — see Phase 8 below). Phase 5 (safeguards, buckets, tiers, explainability,
+**Phases 0-9 complete.** Phase 8's blockers are no longer named-but-open: the
+model factory now takes a variable-line market, and Asian handicap was built,
+backtested on nine leagues and deliberately **not registered** — see Phase 8. Phase 5 (safeguards, buckets, tiers, explainability,
 dashboard) and Phase 6 (always-on service, autopilot toggle, watchdog) are built
 and exercised against live odds. The Phase A observation loop runs end to end;
 the Section 19 market gate and the Section 10 model gate both exist and both
@@ -691,11 +693,126 @@ docstring — which is where the optimistic version of this claim was written:
 written, to variable-line ones.** That is the answer item 8 asked for, and it is
 a better one than a rushed Asian handicap model with 52% of its labels wrong.
 
+**Both obstacles are now removed for the half-line slice, and the market was
+measured — see "Asian handicap, built and measured" below.** The short version:
+it works, it is not worth running, and the reason is more interesting than the
+result.
+
 The in-play half of item 8 (event-driven triggers) is **not started and is
 blocked upstream**: the archive carries only h2h, totals and asian_handicap, all
 pre-match, so no in-play micro-market can be walk-forward validated at all. The
 freshness-check half already exists — `db.latest_quote_rows` enforces an age
 bound in SQL, so a book that stopped quoting cannot masquerade as a live price.
+
+### Asian handicap, built and measured — and the reason not to run it
+
+The two obstacles above are gone. `MarketDefinition` carries
+`line_is_per_fixture`, `label_for` takes the line as an argument and **returns
+None for a line it cannot label**, and `db.load_training_matches` resolves each
+event's opening line and drops rows at any other one. `--market asian_handicap`
+backtests today. Three things had to be right, all measured:
+
+- **The line belongs to the fixture and the clock, not to the book.** Across
+  25,334 archive handicap events, **zero** have two books quoting different
+  lines at the same moment — so "the opening line" is well defined. It **moves**
+  open→close on 8,795 of them (34.7%), and the archive stores the two as
+  separate rows. Flattening by outcome name would let a close at −2.25 overwrite
+  an open at −2, which is two different questions under one name.
+- **An event whose line moved has no closing price here at all**, by
+  construction. That is the honest reading: there was no closing price *for the
+  market that opened*. It also means CLV is measurable on only the stable-line
+  subset — 230 to 605 events per league.
+- **The sign was verified, not reasoned about.** At line −0.5 the archive's
+  cover rate equals the home-win rate to four decimals (0.4797 both, EPL), while
+  the raw home-win rate swings 0.86 → 0.06 across lines and the cover rate stays
+  flat near 0.5. A flipped sign would swing with it.
+
+**Nine leagues, half opening lines only, Bonferroni-corrected for 27:**
+
+| league | model | market | gap | bets | ROI | 95% CI (corrected) |
+|---|---|---|---|---|---|---|
+| efl_league_one | **0.6904** | 0.6959 | **−0.0055** | 289 | +11.17% | [−6.42%, +28.76%] |
+| la_liga | **0.6880** | 0.6896 | **−0.0015** | 110 | −0.81% | [−30.43%, +28.81%] |
+| serie_a | 0.6920 | 0.6903 | +0.0016 | 152 | +9.24% | [−15.71%, +34.19%] |
+| epl | 0.6991 | 0.6950 | +0.0041 | 147 | +1.78% | [−23.26%, +26.82%] |
+| efl_champ | 0.6967 | 0.6911 | +0.0056 | 208 | −7.22% | [−28.52%, +14.08%] |
+| efl_league_two | 0.7051 | 0.6937 | +0.0115 | 305 | +3.30% | [−14.06%, +20.67%] |
+| bundesliga | 0.7201 | 0.6937 | +0.0264 | 57 | +5.18% | [−34.94%, +45.29%] |
+| ligue_1 | 0.7191 | 0.6911 | +0.0280 | 92 | −11.05% | [−42.06%, +19.96%] |
+| scottish_prem | — | — | — | — | — | refused: 379 rows cannot support 5 folds |
+
+**The model beats the market on two leagues — the first time in this project —
+and it means nothing, for a reason that is the actual finding.**
+
+`ln(2)` is **0.6931**. Every market number in that column sits within **0.0035**
+of it, in both directions; on four of the eight leagues the de-vigged handicap
+price is *worse* than a coin flip. **A handicap price carries essentially no
+information, because the bookmaker's view is in the LINE, not the price.** For
+1X2 the book says "Man City 1.20"; for a handicap it says "−1.5" and then prices
+both sides at about even money. So "the model beat the market" here reads, in
+full: *the model beat a coin flip by 0.0027 on 289 bets*. That is not the bar
+this project has been failing to clear for eighteen combinations — it is a much
+lower one, and clearing it is not evidence of anything.
+
+**Which raises the obvious next idea, so it was screened before being built.**
+If the price says nothing and the line says everything, feed the model the line.
+The project's own screening test asks whether the candidate signal is already
+priced, and whether what is left clears the vig:
+
+| measurement | value |
+|---|---|
+| pooled home cover rate, all half lines | **0.4838** (n = 5,945) |
+| deviation from a coin flip | −0.0162, **2.5σ** |
+| direction | anti-home at every line, +0.5 exactly even |
+| mean overround per handicap market (Pinnacle, open) | **0.02747** |
+| **flat Away bet at every half line, best of two books** | **ROI +0.27%, SE 1.26%** |
+| 95% CI, *uncorrected* | **[−2.20%, +2.74%]** |
+
+So the bias in the line is real at 2.5σ and **worth +0.27% ± 1.26%** once a
+price is attached — an interval that includes zero before any correction for the
+five lines and nine leagues searched. Fourth attempt, fourth time the same
+shape: **the signal is real, the price already has it, and the remainder is
+inside the noise.** Do not add the line as a feature.
+
+**And the market cannot be graded this decade even if it were interesting.**
+The archive's handicap coverage starts in 2019, not 2005 — 62 to 111 half-line
+events per league per year:
+
+| | efl_league_two | epl | scottish_prem |
+|---|---|---|---|
+| half-line events / year | 111.3 | 81.8 | 47.4 |
+| of which CLV-measurable (line stable) | 605 total | 399 total | 230 total |
+
+Section 19 needs **400 settled bets** and 150 distinct events before it will look
+at an ROI interval. At the backtest's observed rate of roughly two-thirds of a
+bet per labelable event, the *fastest* league reaches 400 bets in about **five
+and a half years** of live paper trading; the slowest never does. Scottish
+Premiership cannot even be backtested — 379 rows against a 5-fold walk-forward,
+and `walk_forward` **refuses rather than silently shrinking the window**, which
+is the guard working.
+
+**Decision: modelled, not registered.** `asian_handicap` is in `MARKETS` and
+backtestable on demand; it is **not** in `config/registry.yaml`, has **no**
+`canonical.py` alias, and the live loop does not predict it. Registering it
+would spend a quota request per tick on a market that cannot reach the gate's
+sample floor before ~2032.
+
+**One cost was paid and paid correctly.** `gate.family_size_for` counts the
+search space as `leagues × MARKETS`, so adding this market took the family from
+18 to 27 and every existing interval widened with it — EPL h2h went from
+[−7.88%, +1.99%] to [−10.78%, +4.89%]. That is not a side effect to route
+around: nine more searches really were run, and the gate charging for them is
+the entire reason it counts the space rather than a flag. The registry entry
+would not have changed it either way, which is why "don't register it" is a
+decision about quota and grading, not about the correction.
+
+**What is left of the handicap archive, and what it would take.** The half-line
+slice is 5,945 of 25,334 events. The other 19,389 — 17,553 quarter-line and
+8,201 integer-line — need `settlements.result` to hold half-win, push and
+half-loss, and the hit-rate panel to count a half-win as half. The money is
+already expressible (`settlements.returned` is an amount); the label and the
+count are not. Given the numbers above, that work buys access to a market whose
+price is a coin flip. It is recorded here as understood, not as pending.
 
 ### Known issues — open
 
@@ -793,16 +910,16 @@ open item, not a completed one, and the ordering above is coverage only.
   requests/hour against odds-api.io's 100; all nine is 117 and the guard refuses
   it. Verified, not estimated: repeated verification ticks in one hour during
   Phase 6 did trip its 429.
-- **Asian handicap is the one market with history the pipeline cannot reach.**
-  28,944 EPL archive rows, quoted live, no alias, no definition. Doing it
-  properly means two changes with real blast radius, both scoped under Phase 8:
-  the line becomes a property of the row rather than of the market, and the
-  settlement model grows the half-win/half-loss states quarter-lines need.
-  **Half-lines only (±0.5, ±1.5, …) would avoid the second entirely** — 64,058
-  archive rows, no push, clean binary labels — and is the honest first slice if
-  a smaller one is wanted. Do not ship the quarter-lines with binary labels;
-  52% of the training data would be silently mislabelled.
-- **Find a signal the market has not already absorbed.** Three independent
+- ~~Asian handicap~~ **done, and the answer is "modelled, not registered".**
+  The half-line slice is built, tested and backtested on nine leagues; the
+  numbers and the decision are under "Asian handicap, built and measured"
+  above. The one-line version: a handicap PRICE is a coin flip by construction
+  (every market log loss within 0.0035 of ln(2)), so beating it is not the bar
+  — and the LINE's real 2.5σ bias is worth +0.27% ± 1.26% once a price is
+  attached. The quarter- and integer-line remainder still needs fractional
+  settlement states; it is recorded as understood rather than pending, because
+  it buys access to a market whose price says nothing.
+- **Find a signal the market has not already absorbed.** **Four** independent
   attempts have now failed in the same direction, which is itself the strongest
   result the project has:
 
@@ -811,10 +928,12 @@ open item, not a completed one, and the ordering above is coverage only.
   | Elo/form/rest on top of the price (`blend`) | 9 of 18 combinations give the model **zero** weight; best gain 0.0013 |
   | Line movement as a training target | out-of-sample R² ~0, **negative in six of nine** |
   | Team news (53,813 absences) | +0.0002 log loss — **because the line already moves with injuries**, corr +0.105, p=8.9e-11 |
+  | The Asian handicap line's own bias | real at **2.5σ** (cover 0.4838, n=5,945) and worth **+0.27% ± 1.26%** once priced |
 
-  These are three different kinds of public information and the market has
-  absorbed all three. Assume the next public-data candidate will score the same
-  and demand evidence before spending on it.
+  These are four different kinds of public information — three of them
+  features, the fourth a market-structure bias with no model involved at all —
+  and the market has absorbed every one. Assume the next public-data candidate
+  will score the same and demand evidence before spending on it.
 
   **The screening test, which is cheap and should come first every time:** ask
   whether the *line already moves with the candidate signal* (the injury/drift
@@ -899,6 +1018,7 @@ uv run python -m better_bettor.ingest epl              # one live snapshot -> DB
 uv run python -m better_bettor.backfill epl 2223 2324  # historical seasons -> DB
 uv run python -m better_bettor.backtest epl            # walk-forward, match odds
 uv run python -m better_bettor.backtest epl --market totals
+uv run python -m better_bettor.backtest epl --market asian_handicap  # half lines only
 
 uv run python -m better_bettor.cycle epl               # one Phase A turn (ingest+predict+settle)
 uv run python -m better_bettor.clv epl --family-size 18 # closing-line value
