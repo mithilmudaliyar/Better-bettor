@@ -97,6 +97,7 @@ a good reminder of why Section 19 gates per market *and* per league.
 | **Cross-book consensus + outlier** | **The one thing that worked.** Halved to thirded the gap on all three league/market combinations at once. |
 | Opponent-adjusted form (result − Elo expectation over 5 matches) | Worse both as an addition (0.9746) and as a replacement for raw form (0.9745) vs 0.9739. Elo already carries opponent strength via `elo_diff`; this re-expresses it with five matches of noise attached. Recorded in `features.py`. |
 | **Dropping every book-population feature** | **The second thing that worked, and it was found by running against live odds rather than by backtesting.** Improved all three combinations at once *and* removed a train/serve skew. See Phase 3 below. |
+| **Team news (injuries/doubtfuls) as features** | **~Nothing over the closing price: +0.0002 log loss, weight 0.05 fitted on the test rows.** The reason is the finding: the line already moves with injuries between open and close (corr +0.1047, p=8.9e-11, n=3,818). Even a perfect injury-timing edge captures 0.48 probability points against a 1.09-point vig. Full numbers under "What team news is worth" in Phase 3. |
 | **Predicting the line's open→close drift instead of the match** | **Closed the avenue for the cost of one probe.** Walk-forward ridge on the same features, one row per (match, outcome), nine leagues: out-of-sample R² is ~0 and **six of nine are negative** — worse than predicting the mean. Best is la_liga at R²=0.0029 (corr 0.066), then serie_a 0.0021. Drift sd is ~0.022 everywhere, so there is variance to explain and these features do not explain it. Line movement is not more predictable than the match; it is *less*. |
 
 Two bugs worth remembering, both found by measuring rather than by reading:
@@ -227,7 +228,53 @@ bets precisely where the model is most above the market, so the bets are a
 sample of the model's largest positive errors — and the market being right
 *in that sample* is the finding.
 
-**Read the result precisely, because the model's own inputs matter here.** The
+**What team news is worth: ~nothing, and for a reason worth knowing.** Measured
+2026-08-23 on 53,813 API-FOOTBALL absences across 6,951 fixtures in six leagues
+(Scottish Premiership and both lower EFL tiers return *no* injury data at all).
+
+Graded against the **closing** price, never the opening one. Injury data is
+keyed to the fixture and reflects team news at kickoff, so the closing line is
+its contemporary; scoring it against an opening price from days earlier would
+hand the model information the baseline could not have had, and that look-ahead
+would look exactly like an edge. Test predictions pooled across leagues before
+fitting one blend weight — per-league weights would be six tests on a few
+hundred rows each, the exact trap Section 19 exists for.
+
+```
+POOLED, 2,304 test rows
+  closing market log loss   0.9777
+  best blend, base          w=0.00   0.9777   (gain +0.0000)
+  best blend, base+news     w=0.05   0.9775   (gain +0.0002)
+  what team news buys       +0.0002 log loss
+```
+
+**And here is why, which is the useful half.** The line itself moves with team
+news, between open and close, in the right direction:
+
+| measurement | value |
+|---|---|
+| corr(injury edge toward home, home open→close drift) | **+0.1047**, p = 8.9e-11, n = 3,818 |
+| slope | **+0.00103** probability points of home drift per net player out |
+| mean home drift when away is ≥3 players more depleted | +0.00480 (n = 704) |
+| benchmark vig per outcome | **0.01094** |
+
+The market prices injuries *before the close*. By the time a closing line
+exists the information is inside it, so a model handed the same injury data
+adds nothing to it. That is not a null result — it locates where the signal
+went.
+
+It also bounds what the avenue could ever have paid. Even a **perfect**
+injury-timing edge — knowing about a three-player imbalance and betting the
+opening line before it moved — captures 0.48 probability points against a
+1.09-point spread. **Less than half the vig.** Same shape as the CLV finding,
+now with a named mechanism: the signal is real, the market is faster, and the
+margin is wider than the prize.
+
+The remaining version of this idea is a *latency* race — reaching the news
+before the market reprices — and this plan cannot run it: no live seasons, no
+timestamp on the report itself, only on the fixture.
+
+**Read the blend result precisely, because the model's own inputs matter here.** The
 17 columns it actually receives are `consensus_prob_{home,draw,away}`, four Elo
 columns, six form columns, two rest-days and two matches-played. So **the model
 already has a price** — the cross-book consensus — and what it does *not* have
@@ -383,10 +430,9 @@ open item, not a completed one, and the ordering above is coverage only.
   zero. Test candidates *with `blend`* before investing in them: if the weight
   stays at zero, the signal is already in the price. Ranked by how likely they
   are to carry something the price does not:
-  1. **Team news before the market prices it** — the API-FOOTBALL connector
-     below. Lineups and injuries are the classic case of information that
-     reaches a price with a lag, and the lag is where any edge would live.
-     Confirmed-XI-vs-market timing is the specific thing to measure.
+  1. ~~Team news before the market prices it~~ **tested and closed, with a
+     mechanism.** See "What team news is worth" below — the answer is ~nothing,
+     and the reason is that the market absorbs it before the close.
   2. Telegram tips (Section 7) and betting splits (Section 17), both of which
      are non-price information by construction.
   3. Promoted/relegated team handling and per-book bias — cheap, but they are
