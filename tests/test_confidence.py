@@ -1,0 +1,248 @@
+"""Confidence tiers a pick has to earn (Section 15).
+
+Section 15 names two specific failures, and most of these tests are one or the
+other: a confident-sounding probability buying a tier it did not earn, and
+"could not evaluate" being reported as "evaluated and declined".
+"""
+
+import math
+
+import pytest
+
+from better_bettor.buckets import MIN_BUCKET_SAMPLE, BucketStats
+from better_bettor.confidence import (
+    Assessment,
+    RankedPick,
+    Tier,
+    assess,
+    best_bets,
+    bucket_for_price,
+    render,
+)
+
+
+def bucket(name="pick'em", *, bets=500, gap=0.0, low=1.90, high=2.30):
+    """A band whose actual win rate sits `gap` from its claimed one."""
+    predicted = 0.50
+    wins = round(bets * (predicted + gap))
+    return BucketStats(
+        name=name,
+        low=low,
+        high=high,
+        bets=bets,
+        wins=wins,
+        staked=float(bets),
+        returned=float(wins) * 2.0,
+        predicted_mean=predicted,
+    )
+
+
+def picked(label, tier, edge, price=2.0):
+    return RankedPick(label, Assessment(tier, edge, "because"), price)
+
+
+# --------------------------------------------------------------------------
+# A high number is not an edge
+# --------------------------------------------------------------------------
+
+
+def test_a_confident_probability_against_a_confident_market_is_no_bet():
+    # Section 15's own example: 70% against a market implying 68%.
+    a = assess(probability=0.70, price=1.43, market_probability=0.68, bucket=bucket())
+    assert a.tier is Tier.NO_BET
+    assert not a.bettable
+
+
+def test_a_modest_probability_with_a_real_edge_beats_a_big_one_without():
+    thin_but_high = assess(
+        probability=0.80, price=1.25, market_probability=0.79, bucket=bucket()
+    )
+    modest_but_wide = assess(
+        probability=0.30, price=3.30, market_probability=0.24, bucket=bucket()
+    )
+    assert thin_but_high.tier is Tier.NO_BET
+    assert modest_but_wide.bettable
+
+
+@pytest.mark.parametrize(
+    ("edge", "expected"),
+    [
+        (0.01, Tier.NO_BET),
+        (0.025, Tier.THIN),
+        (0.04, Tier.MODERATE),
+        (0.06, Tier.HIGH),
+    ],
+)
+def test_the_tier_tracks_the_edge_when_the_band_is_calibrated(edge, expected):
+    a = assess(
+        probability=0.50 + edge,
+        price=2.0,
+        market_probability=0.50,
+        bucket=bucket(gap=0.0),
+    )
+    assert a.tier is expected
+
+
+# --------------------------------------------------------------------------
+# A tier has to have earned its name
+# --------------------------------------------------------------------------
+
+
+def test_a_strong_edge_in_a_miscalibrated_band_is_capped_below_high():
+    # The number is big enough; the band has not hit its stated win rate. The
+    # system must not be able to call this a sure shot.
+    a = assess(
+        probability=0.60, price=2.0, market_probability=0.50, bucket=bucket(gap=-0.07)
+    )
+    assert a.tier is Tier.MODERATE
+    assert "capped below high confidence" in a.reason
+
+
+def test_a_strong_edge_in_a_calibrated_band_earns_high():
+    a = assess(
+        probability=0.60, price=2.0, market_probability=0.50, bucket=bucket(gap=0.0)
+    )
+    assert a.tier is Tier.HIGH
+    assert "hit its stated win rate" in a.reason
+
+
+def test_the_live_archive_earns_nothing_high_because_every_band_is_off():
+    """Section 14's real table: every bucket is 3-7 points too optimistic.
+
+    With that record, no edge however large can reach the top tier. That is the
+    mechanism working rather than a gap in it.
+    """
+    for gap in (-0.0570, -0.0395, -0.0304, -0.0720, -0.0683):
+        a = assess(
+            probability=0.75,
+            price=2.0,
+            market_probability=0.50,
+            bucket=bucket(gap=gap),
+        )
+        assert a.tier is not Tier.HIGH
+
+
+# --------------------------------------------------------------------------
+# Insufficient-data is not no-bet
+# --------------------------------------------------------------------------
+
+
+def test_an_unpriced_market_is_insufficient_data_not_no_bet():
+    # No-bet claims an evaluation. There was none: nothing to have an edge over.
+    a = assess(probability=0.60, price=2.0, market_probability=None, bucket=bucket())
+    assert a.tier is Tier.INSUFFICIENT_DATA
+    assert a.edge is None
+    assert not a.bettable
+
+
+def test_a_band_with_no_track_record_is_insufficient_data_not_no_bet():
+    # The edge may be perfectly real. What is missing is any record of whether
+    # this price band behaves as the model claims.
+    a = assess(
+        probability=0.60,
+        price=2.0,
+        market_probability=0.50,
+        bucket=bucket(bets=MIN_BUCKET_SAMPLE - 1),
+    )
+    assert a.tier is Tier.INSUFFICIENT_DATA
+    assert a.edge == pytest.approx(0.10)
+    assert "no track record" in a.reason
+
+
+def test_a_missing_bucket_is_insufficient_data_rather_than_assumed_good():
+    a = assess(probability=0.60, price=2.0, market_probability=0.50, bucket=None)
+    assert a.tier is Tier.INSUFFICIENT_DATA
+
+
+def test_no_bet_still_reports_the_edge_it_measured():
+    # It WAS evaluated, so the number that decided it belongs in the record.
+    a = assess(probability=0.51, price=2.0, market_probability=0.50, bucket=bucket())
+    assert a.tier is Tier.NO_BET
+    assert a.edge == pytest.approx(0.01)
+
+
+# --------------------------------------------------------------------------
+# Matching a price to its band
+# --------------------------------------------------------------------------
+
+
+def test_a_price_finds_its_own_band():
+    stats = [bucket("pick'em"), bucket("longshot", low=4.0, high=math.inf)]
+    assert bucket_for_price(2.0, stats).name == "pick'em"
+    assert bucket_for_price(9.0, stats).name == "longshot"
+
+
+def test_a_price_outside_every_band_finds_nothing():
+    assert bucket_for_price(0.5, [bucket()]) is None
+
+
+# --------------------------------------------------------------------------
+# Ranking
+# --------------------------------------------------------------------------
+
+
+def test_the_top_list_ranks_by_tier_before_edge_size():
+    # A big edge with no track record must not outrank a smaller earned one.
+    top = best_bets(
+        [picked("unearned", Tier.MODERATE, 0.20), picked("earned", Tier.HIGH, 0.06)]
+    )
+    assert [p.label for p in top] == ["earned", "unearned"]
+
+
+def test_within_a_tier_the_bigger_edge_comes_first():
+    top = best_bets(
+        [picked("small", Tier.MODERATE, 0.03), picked("big", Tier.MODERATE, 0.04)]
+    )
+    assert [p.label for p in top] == ["big", "small"]
+
+
+def test_unbettable_tiers_never_appear_in_the_top_list():
+    # The claim of a "best bets" list is that these were evaluated and found
+    # worth backing. Neither no-bet nor insufficient-data qualifies.
+    top = best_bets(
+        [
+            picked("nope", Tier.NO_BET, 0.01),
+            picked("unknown", Tier.INSUFFICIENT_DATA, 0.20),
+        ]
+    )
+    assert top == []
+
+
+def test_the_top_n_is_configurable():
+    picks = [picked(f"p{i}", Tier.MODERATE, 0.04) for i in range(10)]
+    assert len(best_bets(picks)) == 3
+    assert len(best_bets(picks, top_n=5)) == 5
+
+
+# --------------------------------------------------------------------------
+# Reporting
+# --------------------------------------------------------------------------
+
+
+def test_both_display_modes_are_shown():
+    text = render([picked("Fulham v Chelsea Away", Tier.MODERATE, 0.04)])
+    assert "All candidates" in text
+    assert "Best bets right now" in text
+
+
+def test_an_empty_top_list_explains_itself_rather_than_showing_nothing():
+    text = render([picked("nope", Tier.NO_BET, 0.005)])
+    assert "Every candidate is either no-bet or insufficient-data" in text
+
+
+def test_every_candidate_carries_its_reason():
+    text = render([picked("x", Tier.THIN, 0.021)])
+    assert "because" in text
+    assert str(Tier.THIN) in text
+
+
+def test_a_pick_with_no_measurable_edge_renders_without_inventing_one():
+    text = render(
+        [RankedPick("x", Assessment(Tier.INSUFFICIENT_DATA, None, "unpriced"), 2.0)]
+    )
+    assert "n/a" in text
+    assert "+0.0%" not in text
+
+
+def test_nothing_at_all_says_so():
+    assert render([]) == "No candidate picks."

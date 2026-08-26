@@ -1,0 +1,211 @@
+"""Confidence tiers a pick has to EARN (Section 15).
+
+A raw probability is not confidence. Section 15 is blunt about the two ways that
+goes wrong, and both are guarded here:
+
+  - **A high number is not an edge.** 70% against a market implying 68% is a
+    thin edge wearing a confident-sounding number. The tier comes from the edge
+    over the market, not from the probability alone.
+  - **A tier has to have earned its name.** "High confidence" is only available
+    where that odds bucket has actually hit its stated win rate over a real
+    sample - the Section 14 calibration check. The system must not be able to
+    call something a sure shot because the number was big.
+
+`INSUFFICIENT_DATA` is kept strictly apart from `NO_BET`. They sit next to each
+other in a list and mean opposite things: no-bet is a market that was evaluated
+and found not worth backing; insufficient-data is a market that could not be
+evaluated honestly at all. Collapsing them turns "we do not know" into "we
+checked", which is the failure Section 4 spends its whole length on.
+
+On the archive as it stands **nothing can reach HIGH**, because every odds
+bucket is miscalibrated (Section 14's table). That is the mechanism working.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import StrEnum
+
+from better_bettor.buckets import DEFAULT_BUCKETS, BucketStats, bucket_for
+
+# Edge over the de-vigged market, in probability points. Configurable, and a
+# starting point rather than a tuned answer.
+STRONG_EDGE = 0.05
+MODERATE_EDGE = 0.03
+THIN_EDGE = 0.02
+
+# How far a bucket's actual win rate may sit from its claimed one and still
+# count as having hit it. Matches the Section 14 table's own threshold.
+CALIBRATED_TOLERANCE = 0.02
+
+
+class Tier(StrEnum):
+    HIGH = "high-confidence/strong-edge"
+    MODERATE = "moderate-edge"
+    THIN = "thin-edge/near-coinflip"
+    NO_BET = "no-bet"
+    INSUFFICIENT_DATA = "insufficient-data"
+
+
+@dataclass(frozen=True)
+class Assessment:
+    tier: Tier
+    edge: float | None
+    reason: str
+
+    @property
+    def bettable(self) -> bool:
+        return self.tier in (Tier.HIGH, Tier.MODERATE, Tier.THIN)
+
+
+def assess(
+    *,
+    probability: float,
+    price: float,
+    market_probability: float | None,
+    bucket: BucketStats | None,
+    strong_edge: float = STRONG_EDGE,
+    moderate_edge: float = MODERATE_EDGE,
+    thin_edge: float = THIN_EDGE,
+) -> Assessment:
+    """The tier this pick has earned.
+
+    `market_probability` is the de-vigged market implied probability. None means
+    the market did not price this outcome, which is INSUFFICIENT_DATA - there is
+    nothing to have an edge *over*, and calling it no-bet would claim an
+    evaluation that never happened.
+
+    `bucket` is this price band's historical record from Section 14. None, or a
+    band with too few bets, caps the pick below HIGH: the tier is a claim about
+    a track record, and there is no track record.
+    """
+    if market_probability is None:
+        return Assessment(
+            Tier.INSUFFICIENT_DATA,
+            None,
+            "the market did not price this outcome, so there is no edge to measure",
+        )
+
+    edge = probability - market_probability
+    if edge < thin_edge:
+        return Assessment(
+            Tier.NO_BET,
+            edge,
+            f"edge {edge:+.1%} is below the {thin_edge:.0%} floor - evaluated "
+            "and not worth backing",
+        )
+
+    if bucket is None or not bucket.trustworthy:
+        seen = 0 if bucket is None else bucket.bets
+        # Deliberately not NO_BET. The edge may well be real; what is missing is
+        # any record of whether this price band behaves as the model claims.
+        return Assessment(
+            Tier.INSUFFICIENT_DATA,
+            edge,
+            f"edge {edge:+.1%} at {price:.2f}, but this price band has only "
+            f"{seen} settled bet(s) - no track record to earn a tier from",
+        )
+
+    calibrated = (
+        bucket.calibration_gap is not None
+        and abs(bucket.calibration_gap) <= CALIBRATED_TOLERANCE
+    )
+    if edge >= strong_edge and calibrated:
+        return Assessment(
+            Tier.HIGH,
+            edge,
+            f"edge {edge:+.1%} in a band that has hit its stated win rate "
+            f"({bucket.name}, gap {bucket.calibration_gap:+.1%} over "
+            f"{bucket.bets} bets)",
+        )
+    if edge >= strong_edge:
+        # The size is there and the track record is not. Section 15 refuses to
+        # let a big number buy the top tier on its own.
+        return Assessment(
+            Tier.MODERATE,
+            edge,
+            f"edge {edge:+.1%} would be strong, but the {bucket.name} band is "
+            f"{bucket.label} - capped below high confidence",
+        )
+    if edge >= moderate_edge:
+        return Assessment(Tier.MODERATE, edge, f"edge {edge:+.1%} at {price:.2f}")
+    return Assessment(
+        Tier.THIN, edge, f"edge {edge:+.1%} at {price:.2f} - near a coinflip"
+    )
+
+
+def bucket_for_price(
+    price: float,
+    stats: list[BucketStats],
+    *,
+    buckets: tuple[tuple[str, float, float], ...] = DEFAULT_BUCKETS,
+) -> BucketStats | None:
+    """This price's historical band, or None if no band covers it."""
+    name = bucket_for(price, buckets)
+    return {s.name: s for s in stats}.get(name) if name else None
+
+
+# --------------------------------------------------------------------------
+# Ranking (Section 15's two display modes)
+# --------------------------------------------------------------------------
+
+DEFAULT_TOP_N = 3
+
+# Only bettable tiers are ranked at all. An insufficient-data pick has no place
+# in a "best bets right now" list, because the whole claim of that list is that
+# these were evaluated.
+_TIER_ORDER = {Tier.HIGH: 0, Tier.MODERATE: 1, Tier.THIN: 2}
+
+
+@dataclass(frozen=True)
+class RankedPick:
+    label: str
+    assessment: Assessment
+    price: float
+
+    @property
+    def sort_key(self) -> tuple[int, float]:
+        return (
+            _TIER_ORDER.get(self.assessment.tier, 9),
+            -(self.assessment.edge or 0.0),
+        )
+
+
+def best_bets(
+    picks: list[RankedPick], *, top_n: int = DEFAULT_TOP_N
+) -> list[RankedPick]:
+    """The top N across everything currently open, tier first then edge size.
+
+    Tier before edge on purpose: a big edge in a band with no track record is
+    exactly the pick Section 15 does not want at the top of a list, and sorting
+    by edge alone would put it there.
+    """
+    bettable = [p for p in picks if p.assessment.bettable]
+    return sorted(bettable, key=lambda p: p.sort_key)[:top_n]
+
+
+def render(picks: list[RankedPick], *, top_n: int = DEFAULT_TOP_N) -> str:
+    """Both display modes: the full browsable list, then the filtered top N."""
+    if not picks:
+        return "No candidate picks."
+
+    lines = ["All candidates", ""]
+    for p in sorted(picks, key=lambda p: p.sort_key):
+        edge = "n/a".rjust(8) if p.assessment.edge is None else f"{p.assessment.edge:+.1%}".rjust(8)
+        lines.append(f"  {p.label:<40}{p.price:>7.2f}{edge}  {p.assessment.tier}")
+        lines.append(f"      {p.assessment.reason}")
+
+    top = best_bets(picks, top_n=top_n)
+    lines += ["", f"Best bets right now (top {top_n})", ""]
+    if not top:
+        lines += [
+            "  None. Every candidate is either no-bet or insufficient-data, and",
+            "  neither belongs in a list whose claim is that these were",
+            "  evaluated and found worth backing.",
+        ]
+    else:
+        lines += [
+            f"  {i}. {p.label}  {p.price:.2f}  {p.assessment.tier}"
+            for i, p in enumerate(top, 1)
+        ]
+    return "\n".join(lines)
