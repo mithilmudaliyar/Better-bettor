@@ -4,7 +4,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-**Phases 0-3 complete. Phase 4 (champion/challenger) built and exercised. The Phase A observation loop runs end to end against live odds; the Section 19 market gate and the Section 10 model gate both exist and both currently refuse to promote anything, which is them working.**
+**Phases 0-5 complete. Phase 4 (champion/challenger) and Phase 5 (safeguards,
+odds buckets, confidence tiers, explainability, dashboard) built and exercised. The Phase A observation loop runs end to end against live odds; the Section 19 market gate and the Section 10 model gate both exist and both currently refuse to promote anything, which is them working.**
 
 ### Phase 1 — data layer (done, verified against live sources and a live DB)
 
@@ -391,6 +392,84 @@ are indistinguishable afterwards. `champion review` reads sample size,
 divergence and the interval, and says outright that whether a transfer window or
 a rule change explains an entry is a human's call rather than labelling it.
 
+### Phase 5 — safeguards, buckets, tiers, explainability, dashboard (done)
+
+Delivery-order item 5, all five parts. Two of them (`buckets.py` Section 14 and
+`confidence.py` Section 15) landed in earlier commits; the three below complete
+it.
+
+```bash
+uv run python -m better_bettor.dashboard          # every registered market
+uv run python -m better_bettor.dashboard epl      # one league
+```
+
+**`risk.py` — Section 13, and the dividing line the code was getting wrong.**
+The protective stack turns on when real money is at stake, which means when a
+market is **armed** (Section 20) — *not* when it reaches Phase C. A gate-cleared
+market nobody has armed is still paper-trading. So paper-mode breakers are not
+configured off, they are **structurally absent**: `assess` returns an empty
+breaker tuple and `may_bet` is unconditionally True. The load-bearing test runs
+**500 consecutive paper losses** with the bankroll wiped out several times over
+through the real code path and asserts betting is still allowed — a config
+default is something someone can change by accident, a missing code path is not.
+The same 500 losses pause the same market once armed.
+
+`Breaker.tripped` is a tri-state and **None blocks exactly as True does**, for
+the opposite reason: True found a problem, None does not know whether there is
+one. An unknown bankroll therefore pauses real-money betting rather than reading
+as within limits. Voids neither break nor extend a losing streak, and the loss
+windows are **net rather than gross** — ten losses and eleven wins in a window
+has lost nothing, and a breaker counting only losses would pause a market that
+was making money.
+
+**`explain.py` — Section 16, and SHAP without the `shap` package.** Section 16
+asks for SHAP-driven plain-English reasoning with zero required runtime LLM
+dependency. It turns out the second requirement makes the first *cheaper*: the
+model is a logistic regression behind a `StandardScaler`, and for a linear model
+the SHAP value of feature j against a mean baseline is exactly
+`coef[class,j] * (x_j - mean_j) / scale_j`. That is not an approximation of SHAP,
+it **is** SHAP for this model class, in one multiply. A sampling explainer would
+have been slower, dependent and less accurate at once.
+
+The test proves it rather than asserting it: contributions plus intercept must
+reproduce sklearn's own `decision_function` to 1e-9, for both the binary and
+three-class fits. A feature at the training mean contributes exactly zero. A
+non-linear pipeline **raises** instead of degrading — a quietly approximate
+explanation is worse than none, because it reads identically.
+
+Two things the phrasing refuses to do. It never converts a logit contribution
+into probability points (the conversion is not linear, and a stated "+4%" would
+be wrong undetectably). And an **imputed feature is labelled imputed** — `_fit`
+adds a missingness indicator precisely so "no form history" stays distinct from
+"form sits at the median", and the explanation is the exact point where a human
+would otherwise read the median as measured. Templates carry a rising *and*
+falling phrase per column, because low rest days is fixture congestion rather
+than a negative amount of rest; a test asserts all 17 columns the model actually
+receives have one, so a rename surfaces as a gap instead of a plausible sentence
+about the wrong thing.
+
+**`dashboard.py` — Section 18, and two panels that say they cannot be shown.**
+Win rate and profitability are two panels with two denominators and no shared
+row: the hit-rate panel contains no money, the unit panel contains no win
+counts, both asserted. The unit panel carries Section 18's worked example
+verbatim. The load-bearing test builds the disagreement both ways — 10 wins at
+3.00 plus 10 losses is 50% and **+10 units**; 18 wins at 1.05 plus 2 losses is
+**90%** and a loss — and the leaderboard ranks on money, so the worse hit rate
+leads.
+
+The module **composes** rather than recomputes: every panel is an existing
+renderer, because a dashboard computing ROI its own way would eventually
+disagree with the gate that promotes on it, and then the interesting question is
+which one is lying. Absent stays distinct from zero throughout — a Phase A
+market has a hit rate and no ROI and sorts *below* a losing Phase B market, since
+letting None sort as zero would put every unstaked market on top and read as a
+ranking it is not.
+
+Section 17's behavioural panel **says blocked** rather than rendering plausible
+placeholder patterns, and an empty calibration panel says "which is not
+'perfectly calibrated'". The safeguard panel reads paper mode because nothing is
+armed — a fact about the manual arm step never having been taken, not a default.
+
 ### Known issues — open
 
 **6 duplicate Phase A prediction rows in the working database** (15 rows, 9
@@ -577,6 +656,8 @@ uv run python -m better_bettor.gate epl --apply        # ...and record the promo
 uv run python -m better_bettor.blend --all             # how much weight the model deserves
 uv run python -m better_bettor.champion retrain epl --window 3800   # Section 10 model gate
 uv run python -m better_bettor.champion review          # analyse the overfit-suspect log
+uv run python -m better_bettor.buckets epl              # Section 14 odds-bucket table
+uv run python -m better_bettor.dashboard                # Section 18, every market
 ```
 
 Docker (PowerShell, not Bash — see gotcha above):
