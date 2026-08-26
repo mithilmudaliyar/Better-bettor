@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-**Phases 0-2 complete. Phase 3 in progress — the Phase A observation loop runs end to end against live odds.**
+**Phases 0-3 complete. Phase 4 (champion/challenger) built and exercised. The Phase A observation loop runs end to end against live odds; the Section 19 market gate and the Section 10 model gate both exist and both currently refuse to promote anything, which is them working.**
 
 ### Phase 1 — data layer (done, verified against live sources and a live DB)
 
@@ -339,9 +339,57 @@ running `cycle` against real odds and reading the output.
   down: that one asked "is this a market we model?", this one forgot the LINE
   is part of that question.
 
-**392 tests passing, lint clean.** The registry now carries nine leagues
+**425 tests passing, lint clean.** The registry now carries nine leagues
 (E0/E1/E2/E3/SC0/SP1/D1/I1/F1); every provider key was confirmed against the
 live provider rather than recalled.
+
+
+### Phase 4 — champion/challenger retrain loop (built, Section 10)
+
+`champion.py` plus two append-only tables, `model_versions` and
+`overfit_suspects`. Delivery-order item 4.
+
+```bash
+uv run python -m better_bettor.champion retrain la_liga --market totals --window 3800
+uv run python -m better_bettor.champion retrain la_liga --market totals --window 3800 --apply
+uv run python -m better_bettor.champion review
+```
+
+**Not to be confused with `gate.py`.** That is Section 19 and decides whether a
+MARKET may move toward real money. This is Section 10 and decides which MODEL
+drives picks. A market can be nowhere near promotion while its model is
+retrained many times.
+
+The gate is a **paired bootstrap** on per-row log-loss differences, and *paired*
+is load-bearing: both models score the same matches, and match-to-match variance
+dwarfs the difference between two models. Resampling unpaired, the interval
+includes zero for every challenger forever — there is a test that demonstrates
+exactly that, because it looks like a detail and silently disables the whole
+mechanism. Validation is the most **recent** 20%, never a random split, which
+would train on matches played after the ones it validates on.
+
+**It refused its first challenger, and that is the useful part.** The window
+sweep showed roll-10y beating expanding on La Liga totals (0.6892 → 0.6861),
+which is what motivated the challenger. Properly tested against held-out recent
+data:
+
+```
+challenger 0.6788 vs champion 0.6783 (worse by 0.0006)
+95% CI [-0.0019, +0.0031] over 1,566 validation rows
+QUARANTINED (attempt 1 of 3) - the challenger is worse
+```
+
+The sweep's "win" was an average across folds; on the data that actually
+predicts the next match it does not hold, and it is inside the error bars
+either way. **Eyeballing eighteen numbers and keeping the best is exactly what
+Section 10 exists to prevent, and it caught me doing it.**
+
+Quarantined, never discarded — the next retrain re-tries against a larger
+window. Retirement takes three consecutive failures and is written to
+`model_versions` as a decision, because a silent drop and a considered rejection
+are indistinguishable afterwards. `champion review` reads sample size,
+divergence and the interval, and says outright that whether a transfer window or
+a rule change explains an entry is a human's call rather than labelling it.
 
 ### Known issues — open
 
@@ -527,6 +575,8 @@ uv run python -m better_bettor.clv epl --family-size 18 # closing-line value
 uv run python -m better_bettor.gate epl                # Section 19 gate, report only
 uv run python -m better_bettor.gate epl --apply        # ...and record the promotion/demotion
 uv run python -m better_bettor.blend --all             # how much weight the model deserves
+uv run python -m better_bettor.champion retrain epl --window 3800   # Section 10 model gate
+uv run python -m better_bettor.champion review          # analyse the overfit-suspect log
 ```
 
 Docker (PowerShell, not Bash — see gotcha above):
