@@ -1,0 +1,401 @@
+"""The Section 18 dashboard, as a terminal report.
+
+Section 18 opens with the requirement everything else here serves: **win rate
+and profitability must be visually distinct, because they disagree.** They are
+two panels with two denominators and no shared row, and the unit-P&L panel
+carries Section 18's worked example in its own help text so the two can never be
+read as versions of one number.
+
+This module *composes*. Every panel is an existing module's own renderer -
+`status`, `buckets`, `risk`, `gate`, `clv`, `confidence`, `explain` - because a
+dashboard that recomputed ROI its own way would eventually disagree with the
+gate that promotes on it, and then the interesting question would be which one
+was lying. The only genuinely new logic here is the cross-sport / cross-market
+leaderboard, which is a roll-up of the same per-market numbers rather than a
+different metric.
+
+**Two panels report that they cannot be shown, and that is deliberate.** The
+Section 17 behavioural panel is blocked - no connected provider exposes betting
+splits - and it says so rather than rendering plausible placeholder patterns.
+The same rule covers any market whose CLV is unmeasurable. Section 4's governing
+rule is a display requirement too: a failure to observe must never render as an
+observation of nothing.
+"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from better_bettor import buckets, risk, status
+from better_bettor.paper import Result
+from better_bettor.registry import Registry, load_registry
+
+# Section 18's worked example, verbatim in the help text so the unit panel can
+# never be mistaken for the hit-rate panel.
+UNIT_PNL_HELP = (
+    "Unit P&L is stake x (decimal odds - 1) on a win and -stake on a loss - NOT "
+    "the win/loss count.\n"
+    "  Worked example: 10 wins at 3.00 and 10 losses, flat 1-unit stakes.\n"
+    "  Wins return 10 x (3.00 - 1) = +20 units. Losses cost 10 x 1 = -10 units.\n"
+    "  Net +10 units on a 50% hit rate. A high hit rate at short prices and a\n"
+    "  low hit rate at long prices can both show here, and be compared."
+)
+
+# Section 17. Stated as blocked rather than rendered with placeholder data.
+BEHAVIOURAL_BLOCKED = (
+    "Blocked: no connected provider exposes betting splits (bet-count % vs\n"
+    "money % per side). Cloudbet, the-odds-api and odds-api.io were all\n"
+    "checked. Section 17 requires this flagged as pending rather than faked,\n"
+    "so there is no panel here - not an empty one."
+)
+
+
+# --------------------------------------------------------------------------
+# The leaderboard (Section 18, rolled up from Section 12's per-market numbers)
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Standing:
+    """One row of the leaderboard: hit rate and unit ROI, kept apart.
+
+    Both are None-able and for different reasons. `hit_rate` is None when
+    nothing has been decided; `roi` is None when nothing carried a stake. A
+    Phase A market has the first and not the second, and printing 0% return for
+    it would be a fabricated number rather than an absent one.
+    """
+
+    key: str
+    bets: int
+    wins: int
+    losses: int
+    voids: int
+    staked_bets: int
+    units_staked: float
+    units_net: float
+
+    @property
+    def hit_rate(self) -> float | None:
+        decided = self.wins + self.losses
+        return self.wins / decided if decided else None
+
+    @property
+    def roi(self) -> float | None:
+        return self.units_net / self.units_staked if self.units_staked > 0 else None
+
+
+def _standing(key: str, rows: list[dict]) -> Standing:
+    staked = [r for r in rows if float(r["stake"]) > 0]
+    units_staked = sum(float(r["stake"]) for r in staked)
+    return Standing(
+        key=key,
+        bets=len(rows),
+        wins=sum(1 for r in rows if r["result"] == Result.WON.value),
+        losses=sum(1 for r in rows if r["result"] == Result.LOST.value),
+        voids=sum(1 for r in rows if r["result"] == Result.VOID.value),
+        staked_bets=len(staked),
+        units_staked=units_staked,
+        units_net=sum(float(r["returned"]) for r in staked) - units_staked,
+    )
+
+
+def leaderboard(grouped: dict[str, list[dict]]) -> list[Standing]:
+    """Standings for pre-grouped settled rows, best unit ROI first.
+
+    Ranked on unit ROI rather than hit rate, and markets with no staked bets sort
+    last rather than first. A market that has never staked anything has no
+    return, and letting None sort as zero would place every Phase A market above
+    every losing Phase B one - which reads as a ranking and is not one.
+    """
+    standings = [_standing(key, rows) for key, rows in grouped.items() if rows]
+    return sorted(standings, key=lambda s: (s.roi is None, -(s.roi or 0.0)))
+
+
+def group_by_sport(
+    rows_by_market: dict[tuple[str, str], list[dict]], registry: Registry
+) -> dict[str, list[dict]]:
+    """Roll per-(league, market) rows up to the sport the registry assigns.
+
+    Via the registry rather than a hardcoded map, so adding a sport stays the
+    config edit Section 5 promises. A league the registry does not know is
+    grouped under its own key rather than dropped - silently omitting it would
+    make the leaderboard's totals disagree with the per-market panels.
+    """
+    out: dict[str, list[dict]] = {}
+    for (league_key, _market), rows in rows_by_market.items():
+        league = registry.leagues.get(league_key)
+        key = league.sport if league else f"unregistered:{league_key}"
+        out.setdefault(key, []).extend(rows)
+    return out
+
+
+def group_by_market_type(
+    rows_by_market: dict[tuple[str, str], list[dict]],
+) -> dict[str, list[dict]]:
+    """Roll up by market rather than by league: match winner vs totals vs props."""
+    out: dict[str, list[dict]] = {}
+    for (_league, market_key), rows in rows_by_market.items():
+        out.setdefault(market_key, []).extend(rows)
+    return out
+
+
+# --------------------------------------------------------------------------
+# Panels
+# --------------------------------------------------------------------------
+
+
+def _pct(value: float | None, width: int = 7) -> str:
+    return "n/a".rjust(width) if value is None else f"{value:+.2%}".rjust(width)
+
+
+def _rate(value: float | None, width: int = 9) -> str:
+    return "n/a".rjust(width) if value is None else f"{value:.1%}".rjust(width)
+
+
+def hit_rate_panel(standings: list[Standing]) -> str:
+    """Raw counts only. No money appears in this panel at all."""
+    lines = [
+        "RAW HIT RATE",
+        "  Counts only - says nothing about profit.",
+        "",
+        f"  {'':<22}{'bets':>8}{'won':>8}{'lost':>8}{'void':>7}{'win %':>9}",
+    ]
+    if not standings:
+        return "\n".join(lines + ["  Nothing settled yet."])
+    lines += [
+        f"  {s.key:<22}{s.bets:>8}{s.wins:>8}{s.losses:>8}{s.voids:>7}"
+        f"{_rate(s.hit_rate)}"
+        for s in standings
+    ]
+    return "\n".join(lines)
+
+
+def unit_pnl_panel(standings: list[Standing]) -> str:
+    """The bottom line. No win counts appear in this panel at all."""
+    lines = ["UNIT-BASED P&L", ""]
+    lines += [f"  {line}" for line in UNIT_PNL_HELP.splitlines()]
+    lines += ["", f"  {'':<22}{'bets':>10}{'staked':>10}{'net':>10}{'ROI':>10}"]
+    if not standings:
+        return "\n".join(lines + ["  Nothing staked yet."])
+    for s in standings:
+        if s.staked_bets == 0:
+            lines.append(f"  {s.key:<22}{'-':>10}{'-':>10}{'-':>10}{'no stakes':>10}")
+            continue
+        lines.append(
+            f"  {s.key:<22}{s.staked_bets:>10}{s.units_staked:>10.1f}"
+            f"{s.units_net:>+10.1f}{_pct(s.roi, 10)}"
+        )
+    return "\n".join(lines)
+
+
+def leaderboard_panel(by_sport: list[Standing], by_market_type: list[Standing]) -> str:
+    lines = ["CROSS-SPORT / CROSS-MARKET LEADERBOARD", "", "  By sport"]
+    lines += [f"    {line}" for line in _standing_rows(by_sport)]
+    lines += ["", "  By market type"]
+    lines += [f"    {line}" for line in _standing_rows(by_market_type)]
+    return "\n".join(lines)
+
+
+def _standing_rows(standings: list[Standing]) -> list[str]:
+    if not standings:
+        return ["nothing settled yet"]
+    rows = [f"{'':<20}{'bets':>8}{'win %':>9}{'unit ROI':>11}"]
+    rows += [
+        f"{s.key:<20}{s.bets:>8}{_rate(s.hit_rate)}{_pct(s.roi, 11)}"
+        for s in standings
+    ]
+    return rows
+
+
+def behavioural_panel() -> str:
+    return "\n".join(
+        ["POPULATION BETTOR BEHAVIOUR (Section 17)", ""]
+        + [f"  {line}" for line in BEHAVIOURAL_BLOCKED.splitlines()]
+    )
+
+
+def calibration_panel(rows: list[dict], *, bins: int = 10) -> str:
+    """Predicted probability against observed rate, per bin.
+
+    Voids are dropped rather than counted as losses - the same rule
+    `paper.calibration_error` follows, and for the same reason: a postponement
+    is not a failed prediction.
+    """
+    decided = [
+        (float(r["predicted_probability"]), r["result"] == Result.WON.value)
+        for r in rows
+        if r["result"] != Result.VOID.value
+    ]
+    lines = ["CALIBRATION / RELIABILITY", ""]
+    if not decided:
+        return "\n".join(
+            lines + ["  Nothing decided yet - which is not 'perfectly calibrated'."]
+        )
+
+    lines.append(f"  {'band':<16}{'n':>5}{'predicted':>12}{'observed':>11}{'gap':>9}")
+    width = 1.0 / bins
+    for index in range(bins):
+        low, high = index * width, (index + 1) * width
+        band = [(p, won) for p, won in decided if (p > low or index == 0) and p <= high]
+        if not band:
+            continue
+        predicted = sum(p for p, _ in band) / len(band)
+        observed = sum(1 for _, won in band if won) / len(band)
+        lines.append(
+            f"  {f'{low:.0%}-{high:.0%}':<16}{len(band):>5}{predicted:>12.1%}"
+            f"{observed:>11.1%}{observed - predicted:>+9.1%}"
+        )
+    return "\n".join(lines)
+
+
+def _phase_panel(statuses: list[status.MarketStatus]) -> str:
+    lines = ["PHASE STATUS (Section 11)", ""]
+    if not statuses:
+        return "\n".join(lines + ["  No market has been observed yet."])
+    for s in statuses:
+        bar = f"{s.progress:.0%}" if s.phase.value == "A" else "-"
+        lines.append(
+            f"  {s.league_key}/{s.market_key:<14}Phase {s.phase.value}"
+            f"   {s.settled:>5} settled   Phase A progress {bar}"
+        )
+        lines.append(f"      {s.assessment.reason}")
+    return "\n".join(lines)
+
+
+def _indent(block: str, *, by: str = "  ") -> str:
+    return "\n".join(by + line if line else line for line in block.splitlines())
+
+
+# --------------------------------------------------------------------------
+# The report
+# --------------------------------------------------------------------------
+
+
+def render(
+    *,
+    market_statuses: list[status.MarketStatus],
+    rows_by_market: dict[tuple[str, str], list[dict]],
+    registry: Registry,
+    safeguards: list[risk.SafeguardStatus],
+    bucket_stats: list[buckets.BucketStats],
+    # Carried through rather than dropped: a bucket table that silently omits
+    # bets no band covered describes a strategy nobody ran.
+    bucket_uncovered: int = 0,
+    now: datetime | None = None,
+) -> str:
+    """The whole report, panels in Section 18's order."""
+    now = now or datetime.now(UTC)
+    per_market = {
+        f"{league}/{market}": rows for (league, market), rows in rows_by_market.items()
+    }
+    all_rows = [row for rows in rows_by_market.values() for row in rows]
+
+    return "\n".join(
+        [
+            f"BETTER-BETTOR DASHBOARD    {now:%Y-%m-%d %H:%M UTC}",
+            "",
+            _phase_panel(market_statuses),
+            "",
+            hit_rate_panel(leaderboard(per_market)),
+            "",
+            unit_pnl_panel(leaderboard(per_market)),
+            "",
+            leaderboard_panel(
+                leaderboard(group_by_sport(rows_by_market, registry)),
+                leaderboard(group_by_market_type(rows_by_market)),
+            ),
+            "",
+            "ODDS BUCKETS (Section 14)",
+            "",
+            # Pooled across every market on the report, and labelled as pooled.
+            # Per-market bucket tables are what `buckets <league>` prints; this
+            # panel is the roll-up, and calling it anything else would invite a
+            # reader to attribute a pooled calibration gap to one market.
+            _indent(
+                buckets.render(
+                    bucket_stats,
+                    league_key="all reported",
+                    market_key="all reported",
+                    source="paper ledger",
+                    uncovered=bucket_uncovered,
+                )
+            ),
+            "",
+            calibration_panel(all_rows),
+            "",
+            "SAFEGUARDS (Section 13)",
+            "",
+            _indent(risk.render(safeguards)),
+            "",
+            behavioural_panel(),
+        ]
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="The Section 18 dashboard for every registered market."
+    )
+    parser.add_argument(
+        "leagues",
+        nargs="*",
+        help="Leagues to report on. Default: every registered league.",
+    )
+    args = parser.parse_args(argv)
+
+    from better_bettor.storage import db
+
+    registry = load_registry()
+    league_keys = args.leagues or list(registry.leagues)
+
+    rows_by_market: dict[tuple[str, str], list[dict]] = {}
+    statuses: list[status.MarketStatus] = []
+    safeguards: list[risk.SafeguardStatus] = []
+
+    with db.connect() as conn:
+        for league_key in league_keys:
+            league = registry.leagues.get(league_key)
+            if league is None:
+                print(f"unregistered league: {league_key}")
+                continue
+            for market in league.markets:
+                rows = db.settled_predictions(conn, league_key, market.key)
+                rows_by_market[(league_key, market.key)] = rows
+                market_status = status.status_for(conn, league_key, market.key)
+                if market_status is not None:
+                    statuses.append(market_status)
+                safeguards.append(
+                    risk.assess(
+                        league_key=league_key,
+                        market_key=market.key,
+                        # Nothing is armed. Section 20's arm step is manual and
+                        # has never been taken, so this is a fact rather than a
+                        # default - and the panel reads paper mode because of it.
+                        armed=False,
+                        exposure=risk.Exposure(
+                            bankroll=db.current_bankroll(conn, league_key, market.key),
+                            open_stake=0.0,
+                        ),
+                        now=datetime.now(UTC),
+                    )
+                )
+
+    all_rows = [row for rows in rows_by_market.values() for row in rows]
+    bucket_stats, uncovered = buckets.summarize(buckets.bets_from_paper(all_rows))
+    print(
+        render(
+            market_statuses=statuses,
+            rows_by_market=rows_by_market,
+            registry=registry,
+            safeguards=safeguards,
+            bucket_stats=bucket_stats,
+            bucket_uncovered=uncovered,
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

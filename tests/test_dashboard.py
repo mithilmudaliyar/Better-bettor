@@ -1,0 +1,288 @@
+"""Section 18's dashboard, and the disagreement it exists to display.
+
+The load-bearing test is `test_a_losing_market_can_have_the_better_hit_rate`.
+Section 18's whole premise is that win rate and profitability disagree, so the
+test builds two markets where they disagree in opposite directions and asserts
+the two panels rank them oppositely. A dashboard that quietly derived one from
+the other would still render - it would just be wrong in the one way this
+section is written to prevent.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from better_bettor import buckets, dashboard, risk
+from better_bettor.paper import Result
+from better_bettor.registry import League, MarketSpec, Registry
+
+NOW = datetime(2026, 8, 24, 12, 0, tzinfo=UTC)
+
+
+def _row(*, probability: float, price: float, result: Result, stake: float = 1.0):
+    if result is Result.WON:
+        returned = stake * price
+    elif result is Result.VOID:
+        returned = stake
+    else:
+        returned = 0.0
+    return {
+        "predicted_probability": probability,
+        "odds_at_prediction": price,
+        "stake": stake,
+        "result": result.value,
+        "returned": returned,
+    }
+
+
+def _registry() -> Registry:
+    return Registry(
+        leagues={
+            "epl": League(
+                key="epl",
+                sport="soccer",
+                display_name="Premier League",
+                provider_keys={},
+                markets=(
+                    MarketSpec(
+                        key="h2h",
+                        display_name="Match Odds",
+                        clv_measurable=True,
+                        in_play=False,
+                    ),
+                ),
+                team_aliases={},
+            )
+        },
+        odds_providers={},
+        stats_providers={},
+        news_providers={},
+    )
+
+
+# --------------------------------------------------------------------------
+# The disagreement
+# --------------------------------------------------------------------------
+
+
+def test_a_losing_market_can_have_the_better_hit_rate():
+    # Section 18's own example, and its mirror.
+    #   longshots: 10 wins at 3.00, 10 losses -> 50% hit rate, +10 units
+    #   chalk:     18 wins at 1.05, 2 losses  -> 90% hit rate, -1.1 units
+    longshots = [_row(probability=0.5, price=3.0, result=Result.WON)] * 10
+    longshots += [_row(probability=0.5, price=3.0, result=Result.LOST)] * 10
+    chalk = [_row(probability=0.9, price=1.05, result=Result.WON)] * 18
+    chalk += [_row(probability=0.9, price=1.05, result=Result.LOST)] * 2
+
+    standings = dashboard.leaderboard({"longshots": longshots, "chalk": chalk})
+    by_key = {s.key: s for s in standings}
+
+    assert by_key["chalk"].hit_rate == 0.9
+    assert by_key["longshots"].hit_rate == 0.5
+    assert by_key["longshots"].units_net == 10.0
+    assert by_key["chalk"].units_net < 0
+
+    # The leaderboard ranks on money, so the worse hit rate leads.
+    assert standings[0].key == "longshots"
+
+
+def test_the_worked_example_produces_the_numbers_section_18_states():
+    rows = [_row(probability=0.5, price=3.0, result=Result.WON)] * 10
+    rows += [_row(probability=0.5, price=3.0, result=Result.LOST)] * 10
+    s = dashboard.leaderboard({"m": rows})[0]
+    assert s.hit_rate == 0.5
+    assert s.units_net == 10.0
+    assert s.roi == 0.5
+
+
+def test_the_hit_rate_panel_contains_no_money():
+    rows = [_row(probability=0.5, price=3.0, result=Result.WON)] * 3
+    panel = dashboard.hit_rate_panel(dashboard.leaderboard({"m": rows}))
+    assert "win %" in panel
+    for word in ("unit", "ROI", "staked", "net"):
+        assert word not in panel
+
+
+def test_the_unit_panel_carries_the_worked_example_verbatim():
+    panel = dashboard.unit_pnl_panel([])
+    assert "10 x (3.00 - 1) = +20 units" in panel
+    assert "Net +10 units on a 50% hit rate" in panel
+
+
+def test_the_unit_panel_contains_no_win_counts():
+    rows = [_row(probability=0.5, price=3.0, result=Result.WON)] * 3
+    panel = dashboard.unit_pnl_panel(dashboard.leaderboard({"m": rows}))
+    assert "won" not in panel and "lost" not in panel
+
+
+# --------------------------------------------------------------------------
+# Absent is not zero
+# --------------------------------------------------------------------------
+
+
+def test_a_phase_a_market_has_a_hit_rate_and_no_roi():
+    # Zero-stake shadow predictions: observed, never wagered.
+    rows = [_row(probability=0.5, price=3.0, result=Result.WON, stake=0.0)] * 4
+    rows += [_row(probability=0.5, price=3.0, result=Result.LOST, stake=0.0)] * 4
+    s = dashboard.leaderboard({"epl/h2h": rows})[0]
+    assert s.hit_rate == 0.5
+    assert s.roi is None
+    assert "no stakes" in dashboard.unit_pnl_panel([s])
+
+
+def test_a_market_with_no_stakes_sorts_below_a_losing_one():
+    # None must not sort as zero, or every Phase A market outranks every losing
+    # Phase B one and the ordering reads as a ranking it is not.
+    unstaked = [_row(probability=0.5, price=3.0, result=Result.WON, stake=0.0)]
+    losing = [_row(probability=0.5, price=3.0, result=Result.LOST)]
+    standings = dashboard.leaderboard({"unstaked": unstaked, "losing": losing})
+    assert [s.key for s in standings] == ["losing", "unstaked"]
+
+
+def test_all_voids_gives_no_hit_rate_rather_than_zero():
+    rows = [_row(probability=0.5, price=3.0, result=Result.VOID)] * 5
+    s = dashboard.leaderboard({"m": rows})[0]
+    assert s.hit_rate is None
+    assert s.voids == 5
+
+
+def test_an_empty_calibration_panel_does_not_claim_perfect_calibration():
+    panel = dashboard.calibration_panel([])
+    assert "not 'perfectly calibrated'" in panel
+    assert "0.0%" not in panel
+
+
+def test_the_calibration_panel_shows_the_gap_it_measures():
+    # Says 90%, happens 50% of the time.
+    rows = [_row(probability=0.9, price=1.1, result=Result.WON)] * 5
+    rows += [_row(probability=0.9, price=1.1, result=Result.LOST)] * 5
+    panel = dashboard.calibration_panel(rows)
+    assert "90.0%" in panel
+    assert "50.0%" in panel
+    assert "-40.0%" in panel
+
+
+def test_voids_do_not_enter_the_calibration_panel():
+    rows = [_row(probability=0.5, price=2.0, result=Result.VOID)] * 5
+    assert "not 'perfectly calibrated'" in dashboard.calibration_panel(rows)
+
+
+# --------------------------------------------------------------------------
+# Roll-ups
+# --------------------------------------------------------------------------
+
+
+def test_sport_grouping_comes_from_the_registry():
+    rows = [_row(probability=0.5, price=2.0, result=Result.WON)]
+    grouped = dashboard.group_by_sport({("epl", "h2h"): rows}, _registry())
+    assert list(grouped) == ["soccer"]
+
+
+def test_an_unregistered_league_is_labelled_not_dropped():
+    rows = [_row(probability=0.5, price=2.0, result=Result.WON)]
+    grouped = dashboard.group_by_sport({("kabaddi", "h2h"): rows}, _registry())
+    assert list(grouped) == ["unregistered:kabaddi"]
+    # Dropping it would make the roll-up disagree with the per-market panels.
+    assert len(grouped["unregistered:kabaddi"]) == 1
+
+
+def test_market_type_grouping_pools_across_leagues():
+    rows = [_row(probability=0.5, price=2.0, result=Result.WON)]
+    grouped = dashboard.group_by_market_type(
+        {("epl", "h2h"): rows, ("la_liga", "h2h"): rows, ("epl", "totals"): rows}
+    )
+    assert sorted(grouped) == ["h2h", "totals"]
+    assert len(grouped["h2h"]) == 2
+
+
+# --------------------------------------------------------------------------
+# What cannot be shown
+# --------------------------------------------------------------------------
+
+
+def test_the_behavioural_panel_says_blocked_rather_than_rendering_placeholders():
+    panel = dashboard.behavioural_panel()
+    assert "Blocked" in panel
+    assert "betting splits" in panel
+    assert "pending rather than faked" in panel
+
+
+# --------------------------------------------------------------------------
+# The whole report
+# --------------------------------------------------------------------------
+
+
+def _safeguard() -> risk.SafeguardStatus:
+    return risk.assess(
+        league_key="epl",
+        market_key="h2h",
+        armed=False,
+        exposure=risk.Exposure(bankroll=1000.0, open_stake=0.0),
+        now=NOW,
+    )
+
+
+def test_the_report_renders_every_required_panel():
+    rows = [_row(probability=0.6, price=2.0, result=Result.WON)] * 4
+    rows += [_row(probability=0.6, price=2.0, result=Result.LOST)] * 4
+    report = dashboard.render(
+        market_statuses=[],
+        rows_by_market={("epl", "h2h"): rows},
+        registry=_registry(),
+        safeguards=[_safeguard()],
+        bucket_stats=buckets.summarize(buckets.bets_from_paper(rows))[0],
+        now=NOW,
+    )
+    for heading in (
+        "PHASE STATUS",
+        "RAW HIT RATE",
+        "UNIT-BASED P&L",
+        "CROSS-SPORT / CROSS-MARKET LEADERBOARD",
+        "ODDS BUCKETS",
+        "CALIBRATION / RELIABILITY",
+        "SAFEGUARDS",
+        "POPULATION BETTOR BEHAVIOUR",
+    ):
+        assert heading in report, f"missing panel: {heading}"
+
+
+def test_bets_no_bucket_covered_are_reported_rather_than_dropped():
+    # `buckets.summarize` returns the uncovered count precisely so it cannot be
+    # swallowed; the dashboard has to carry it or the table describes a strategy
+    # nobody ran.
+    report = dashboard.render(
+        market_statuses=[],
+        rows_by_market={},
+        registry=_registry(),
+        safeguards=[],
+        bucket_stats=[],
+        bucket_uncovered=7,
+        now=NOW,
+    )
+    assert "7" in report
+
+
+def test_the_safeguard_panel_reports_paper_mode_because_nothing_is_armed():
+    report = dashboard.render(
+        market_statuses=[],
+        rows_by_market={},
+        registry=_registry(),
+        safeguards=[_safeguard()],
+        bucket_stats=[],
+        now=NOW,
+    )
+    assert "no circuit breakers apply" in report
+    assert "TRIPPED" not in report
+
+
+def test_an_empty_report_states_that_nothing_has_been_observed():
+    report = dashboard.render(
+        market_statuses=[],
+        rows_by_market={},
+        registry=_registry(),
+        safeguards=[],
+        bucket_stats=[],
+        now=NOW,
+    )
+    assert "No market has been observed yet" in report
+    assert "Nothing settled yet" in report
