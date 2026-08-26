@@ -25,6 +25,7 @@ provider said; it never promotes a claim to fact.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -48,6 +49,18 @@ PROVIDER = "api_football"
 # rather than a policy, so if the plan changes this constant is the one edit.
 FREE_PLAN_SEASONS = range(2022, 2025)
 
+# The limit that actually bites, and it is NOT the daily one. 100/day is
+# generous for a season-at-a-time connector; 10/minute is not, and it is
+# enforced hard — a burst does not queue, it fails, and the failure arrives as
+# HTTP 200 with `errors.rateLimit` in the body like every other refusal here.
+#
+# Enforced in the CONNECTOR rather than left to callers, because the caller that
+# gets it wrong is the one making a hundred calls in a loop. A first attempt at
+# that loop slept between league-seasons instead of between requests, so it sent
+# them two at a time and lost 19 of 27 league-seasons to the limit.
+FREE_PLAN_REQUESTS_PER_MINUTE = 10
+_MIN_REQUEST_INTERVAL = 60.0 / FREE_PLAN_REQUESTS_PER_MINUTE
+
 # The provider's own words for how doubtful a player is. "Missing Fixture" is a
 # confirmed absence; "Questionable" is not. Mapping both to one bucket would
 # discard the distinction the market itself trades on.
@@ -66,6 +79,14 @@ class SeasonNotInPlan(SourceUnavailable):
     """
 
 
+class RateLimited(SourceUnavailable):
+    """The per-minute limit was hit.
+
+    Distinct from SeasonNotInPlan because the remedy differs: this one succeeds
+    if you wait, and a caller needs to tell "come back in a minute" from "never".
+    """
+
+
 class ApiFootballSource(NewsSource):
     provider = PROVIDER
 
@@ -76,13 +97,34 @@ class ApiFootballSource(NewsSource):
         client: httpx.Client | None = None,
         timeout: float = 30.0,
         allowed_seasons: range = FREE_PLAN_SEASONS,
+        min_request_interval: float = _MIN_REQUEST_INTERVAL,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         super().__init__()
         if not api_key:
             raise ValueError("api_football requires an API key")
         self._api_key = api_key
         self._allowed_seasons = allowed_seasons
+        self._min_request_interval = min_request_interval
+        # Injectable so the tests can assert the pacing without waiting for it.
+        self._sleep = sleep
+        self._last_request_at: float | None = None
         self._client = client or httpx.Client(timeout=timeout)
+
+    def _pace(self) -> None:
+        """Wait long enough that this request cannot breach the per-minute limit.
+
+        Section 2 requires respecting rate limits, and Section 22 requires
+        budgeting them rather than discovering them by being cut off. Sleeping
+        BEFORE the request rather than after means the interval is honoured even
+        when a caller interleaves other work between calls.
+        """
+        now = time.monotonic()
+        if self._last_request_at is not None:
+            wait = self._min_request_interval - (now - self._last_request_at)
+            if wait > 0:
+                self._sleep(wait)
+        self._last_request_at = time.monotonic()
 
     def fetch_team_news(
         self,
@@ -136,6 +178,7 @@ class ApiFootballSource(NewsSource):
         )
 
     def _get(self, path: str, params: dict[str, Any]) -> Any:
+        self._pace()
         try:
             response = self._client.get(
                 f"{BASE_URL}{path}",
@@ -163,8 +206,14 @@ class ApiFootballSource(NewsSource):
                 if isinstance(errors, str)
                 else "; ".join(f"{k}: {v}" for k, v in dict(errors).items())
             )
-            if "plan" in str(errors).lower():
+            lowered = str(errors).lower()
+            if "plan" in lowered:
                 raise SeasonNotInPlan(f"{path} refused by plan: {message}")
+            if "ratelimit" in lowered or "rate limit" in lowered:
+                # Distinct from a plan refusal because the remedy is different:
+                # this one succeeds if you simply wait, and the caller needs to
+                # be able to tell "come back in a minute" from "never".
+                raise RateLimited(f"{path} rate limited: {message}")
             raise SourceUnavailable(f"{path} returned errors: {message}")
 
         self._record_quota(*_quota_from(response.headers))

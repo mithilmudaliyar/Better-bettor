@@ -18,8 +18,10 @@ import pytest
 
 from better_bettor.models import Availability, Confirmation
 from better_bettor.sources.api_football import (
+    FREE_PLAN_REQUESTS_PER_MINUTE,
     FREE_PLAN_SEASONS,
     ApiFootballSource,
+    RateLimited,
     SeasonNotInPlan,
     index_fixtures,
     parse_team_news,
@@ -43,8 +45,12 @@ def fixtures():
     return payload("api_football_fixtures_epl_2023.json")
 
 
-def source_returning(*responses, headers=None):
-    """A connector wired to a transport that replays canned responses."""
+def source_returning(*responses, headers=None, slept=None):
+    """A connector wired to a transport that replays canned responses.
+
+    `slept` collects the pacing waits, so the rate limiter can be asserted
+    without a test that actually takes six seconds.
+    """
     queue = list(responses)
 
     def handler(_request):
@@ -52,7 +58,11 @@ def source_returning(*responses, headers=None):
         return httpx.Response(status, json=body, headers=headers or {})
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
-    return ApiFootballSource("test-key", client=client)
+    return ApiFootballSource(
+        "test-key",
+        client=client,
+        sleep=(slept.append if slept is not None else lambda _s: None),
+    )
 
 
 # --------------------------------------------------------------------------
@@ -216,6 +226,50 @@ def test_a_non_200_is_an_error_rather_than_an_empty_league():
 def test_the_allowed_seasons_are_the_ones_the_free_plan_was_measured_to_serve():
     # Probed on 2026-08-23: 2023 works, 2025 and 2026 are refused.
     assert list(FREE_PLAN_SEASONS) == [2022, 2023, 2024]
+
+
+# --------------------------------------------------------------------------
+# The limit that actually bites
+# --------------------------------------------------------------------------
+
+
+def test_the_connector_paces_itself_between_requests(injuries, fixtures):
+    """10/minute is the binding limit, not 100/day, and the connector enforces it.
+
+    Left to callers, the one that gets it wrong is the one making a hundred
+    calls in a loop. A first attempt slept between league-seasons rather than
+    between requests, sent them two at a time, and lost 19 of 27 league-seasons.
+    """
+    slept = []
+    source = source_returning((200, injuries), (200, fixtures), slept=slept)
+    source.fetch_team_news(39, 2023, canonical_key="epl")
+
+    # Two requests, so exactly one gap - and it must cover the interval.
+    assert len(slept) == 1
+    assert slept[0] == pytest.approx(60.0 / FREE_PLAN_REQUESTS_PER_MINUTE, rel=0.05)
+
+
+def test_the_first_request_is_not_delayed(injuries, fixtures):
+    slept = []
+    source = source_returning((200, injuries), (200, fixtures), slept=slept)
+    source.fetch_team_news(39, 2023, canonical_key="epl")
+    # One gap for two requests means nothing was waited for before the first.
+    assert len(slept) == 1
+
+
+def test_a_rate_limit_is_distinguished_from_a_plan_refusal():
+    # Both arrive as HTTP 200 with the refusal in the body, and they call for
+    # opposite responses: wait a minute, versus never try again.
+    limited = {
+        "errors": {"rateLimit": "Too many requests. Your rate limit is 10 "
+                                "requests per minute."},
+        "response": [],
+    }
+    source = source_returning((200, limited))
+    with pytest.raises(RateLimited) as excinfo:
+        source.fetch_team_news(39, 2023, canonical_key="epl")
+    assert not isinstance(excinfo.value, SeasonNotInPlan)
+    assert isinstance(excinfo.value, SourceUnavailable)
 
 
 # --------------------------------------------------------------------------
