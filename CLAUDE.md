@@ -291,7 +291,7 @@ running `cycle` against real odds and reading the output.
   down: that one asked "is this a market we model?", this one forgot the LINE
   is part of that question.
 
-**369 tests passing, lint clean.** The registry now carries nine leagues
+**392 tests passing, lint clean.** The registry now carries nine leagues
 (E0/E1/E2/E3/SC0/SP1/D1/I1/F1); every provider key was confirmed against the
 live provider rather than recalled.
 
