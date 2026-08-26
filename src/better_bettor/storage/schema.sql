@@ -364,3 +364,80 @@ CREATE TABLE IF NOT EXISTS market_phase (
 CREATE OR REPLACE TRIGGER market_phase_append_only
     BEFORE UPDATE OR DELETE ON market_phase
     FOR EACH ROW EXECUTE FUNCTION refuse_mutation();
+
+
+-- ---------------------------------------------------------------------------
+-- Section 10: champion/challenger, and the quarantine that keeps a failed
+-- challenger reviewable instead of deleted.
+-- ---------------------------------------------------------------------------
+
+-- Every model that has ever driven picks, or tried to. Section 22 requires
+-- model versions in the audit trail alongside the predictions they produced,
+-- and `predictions.model_version` is a bare string — this is what gives that
+-- string a lineage, a training window, and a reason for existing.
+CREATE TABLE IF NOT EXISTS model_versions (
+    league_key      TEXT NOT NULL,
+    market_key      TEXT NOT NULL,
+    version         TEXT NOT NULL,
+    -- 'challenger' is the state every model starts in. Nothing becomes champion
+    -- without passing the gate, so a row can never be born promoted.
+    role            TEXT NOT NULL CHECK (role IN ('champion', 'challenger', 'retired')),
+    recorded_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    trained_rows    INTEGER NOT NULL CHECK (trained_rows > 0),
+    trained_through TIMESTAMPTZ NOT NULL,
+    -- What actually defines this model: window, feature set, parameters. Stored
+    -- rather than reconstructed, because the code that built it will change and
+    -- a version whose definition can only be recovered by reading an old commit
+    -- is not an audit trail.
+    spec            JSONB NOT NULL,
+    reason          TEXT NOT NULL,
+    PRIMARY KEY (league_key, market_key, version, role, recorded_at)
+);
+
+CREATE OR REPLACE TRIGGER model_versions_append_only
+    BEFORE UPDATE OR DELETE ON model_versions
+    FOR EACH ROW EXECUTE FUNCTION refuse_mutation();
+
+CREATE INDEX IF NOT EXISTS model_versions_current_idx
+    ON model_versions (league_key, market_key, role, recorded_at DESC);
+
+-- The Section 10 overfit-suspect log. A challenger that fails the gate is
+-- QUARANTINED, never discarded: more data may yet resolve whether it was signal
+-- or noise, and a deleted challenger cannot be re-tried or reviewed.
+CREATE TABLE IF NOT EXISTS overfit_suspects (
+    id              BIGSERIAL,
+    logged_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    league_key      TEXT NOT NULL,
+    market_key      TEXT NOT NULL,
+    challenger      TEXT NOT NULL,
+    champion        TEXT NOT NULL,
+    -- Challenger minus champion validation log loss. Negative is an
+    -- improvement, because lower loss is better — signed this way round so the
+    -- interval below reads the same direction as the metric.
+    delta           DOUBLE PRECISION NOT NULL,
+    ci_low          DOUBLE PRECISION NOT NULL,
+    ci_high         DOUBLE PRECISION NOT NULL,
+    -- Section 10 names this explicitly: how far the challenger's training score
+    -- ran ahead of its validation score. A large divergence with a small delta
+    -- is the signature of fitting noise.
+    train_validation_divergence DOUBLE PRECISION,
+    validation_rows INTEGER NOT NULL CHECK (validation_rows >= 0),
+    window_start    TIMESTAMPTZ,
+    window_end      TIMESTAMPTZ,
+    -- What changed since the champion. Free text on purpose: the useful answer
+    -- is "rolling window instead of expanding", not a diff.
+    changed         TEXT NOT NULL,
+    -- How many consecutive times this challenger has now failed. Section 10
+    -- retires only after a configurable number, and retirement is a logged
+    -- decision rather than a silent drop.
+    attempt         INTEGER NOT NULL CHECK (attempt >= 1),
+    outcome         TEXT NOT NULL CHECK (outcome IN ('quarantined', 'retired')),
+    PRIMARY KEY (id, logged_at)
+);
+
+CREATE OR REPLACE TRIGGER overfit_suspects_append_only
+    BEFORE UPDATE OR DELETE ON overfit_suspects
+    FOR EACH ROW EXECUTE FUNCTION refuse_mutation();
+
+CREATE INDEX IF NOT EXISTS overfit_suspects_lookup_idx
+    ON overfit_suspects (league_key, market_key, challenger, logged_at DESC);
