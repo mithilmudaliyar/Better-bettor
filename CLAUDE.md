@@ -10,7 +10,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - `models.py` — Section 3 normalized schema with Section 22 guards enforced at construction (decimal odds > 1.0, tz-aware UTC only, frozen). Plus `MatchResult` (label; `result` derived from the score so it cannot contradict it) and `HistoricalOdds` (archive prices, deliberately not `OddsQuote`).
 - `registry.py` + `config/registry.yaml` — per-provider league keys, per-league **team aliases**, every market must declare `clv_measurable`.
-- `sources/` — `OddsSource`/`StatsSource`/`NewsSource` interfaces, quota-aware `OddsSourcePool`, and three connectors: `cloudbet` (deep live markets), `the_odds_api` (cross-book consensus, 500/month), `football_data` (free historical archive, no key).
+- `sources/` — `OddsSource`/`StatsSource`/`NewsSource` interfaces, quota-aware `OddsSourcePool`, and five connectors:
+  - **odds:** `cloudbet` (deep live markets), `the_odds_api` (cross-book consensus, 500/month), `odds_api_io` (100/hour, two recreational books)
+  - **archive:** `football_data` (free historical prices and results, no key)
+  - **news:** `api_football` (team news; free plan is 2022–2024 only and **10 requests/minute**, which the connector paces itself to rather than leaving to callers)
 - `validation.py` — Section 4 trust layer. Governing rule: a failure to observe never collapses into an observation of nothing.
 - `storage/` + `docker-compose.yml` — TimescaleDB, append-only by trigger, batched idempotent writes.
 - `ingest.py` (live snapshot) and `backfill.py` (historical seasons).
