@@ -423,24 +423,44 @@ open item, not a completed one, and the ordering above is coverage only.
   means repeat ticks no longer inflate the resolved count, so extra frequency
   buys nothing but quota — and odds-api.io's free plan is 100 requests/hour.
   Hourly is comfortably inside it for one league; nine leagues hourly is not.
-- **Find a signal the market has not already absorbed — this is now the only
-  path, and `blend.py` is why.** Everything the model adds on top of the price
-  is noise, so a tenth feature engineered from the same public archive will not
-  help, and the honest expectation for any such attempt is a `blend` weight of
-  zero. Test candidates *with `blend`* before investing in them: if the weight
-  stays at zero, the signal is already in the price. Ranked by how likely they
-  are to carry something the price does not:
-  1. ~~Team news before the market prices it~~ **tested and closed, with a
-     mechanism.** See "What team news is worth" below — the answer is ~nothing,
-     and the reason is that the market absorbs it before the close.
-  2. Telegram tips (Section 7) and betting splits (Section 17), both of which
-     are non-price information by construction.
-  3. Promoted/relegated team handling and per-book bias — cheap, but they are
-     refinements of public data, so expect them to score like the rest.
-  4. ~~Closing-line consensus as a training target~~ **tried and closed** — it
-     was the obvious first candidate on the theory that predicting line movement
-     is easier than predicting the match. It is not: out-of-sample R² is ~0 and
-     negative in six of nine leagues. Numbers in the table above.
+- **Find a signal the market has not already absorbed.** Three independent
+  attempts have now failed in the same direction, which is itself the strongest
+  result the project has:
+
+  | attempt | verdict |
+  |---|---|
+  | Elo/form/rest on top of the price (`blend`) | 9 of 18 combinations give the model **zero** weight; best gain 0.0013 |
+  | Line movement as a training target | out-of-sample R² ~0, **negative in six of nine** |
+  | Team news (53,813 absences) | +0.0002 log loss — **because the line already moves with injuries**, corr +0.105, p=8.9e-11 |
+
+  These are three different kinds of public information and the market has
+  absorbed all three. Assume the next public-data candidate will score the same
+  and demand evidence before spending on it.
+
+  **The screening test, which is cheap and should come first every time:** ask
+  whether the *line already moves with the candidate signal* (the injury/drift
+  correlation above is the template), and whether the movement clears the vig.
+  If the line moves, the market has it; if the movement is smaller than the
+  spread, even winning the race loses money. Only then is a `blend` run worth
+  the compute.
+
+  What is left, ranked:
+  1. **Telegram tips (Section 7)** — non-price information by construction, and
+     the only remaining candidate with a plausible route to something the market
+     has not seen. Also the one with the most Section 2 constraints attached
+     (only groups already legitimately joined; exclude, never down-weight, any
+     source suspected of inside information).
+  2. **Betting splits (Section 17)** — blocked, no connected source exposes
+     them. Still flagged pending rather than faked.
+  3. **A latency race on team news** — reaching the news before the market
+     reprices. The measurement above bounds the prize at under half the vig at
+     the benchmark book, so it is only interesting at best-of-N pricing, and it
+     needs a plan with live seasons and a timestamp on the *report* rather than
+     on the fixture.
+  4. Promoted/relegated handling and per-book bias — refinements of public data,
+     so expect them to score like the rest.
+  5. ~~Closing-line consensus as a training target~~ and ~~team news~~: closed,
+     numbers above.
 - **La Liga totals is worth one look.** It is the only one of the eighteen whose
   corrected interval excludes zero, on the losing side (-8.38%,
   [-16.16%, -0.59%]), and the per-side diagnostic above shows why: the model
