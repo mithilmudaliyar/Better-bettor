@@ -27,7 +27,13 @@ from typing import Any
 
 import psycopg
 
-from better_bettor.models import Event, HistoricalOdds, MatchResult, OddsQuote
+from better_bettor.models import (
+    Event,
+    HistoricalOdds,
+    MatchResult,
+    OddsQuote,
+    require_utc,
+)
 from better_bettor.validation import ValidationIssue
 
 
@@ -657,6 +663,145 @@ def settled_predictions(
             ORDER BY p.predicted_at
             """,
             (league_key, market_key),
+        )
+        columns = [d.name for d in cur.description]
+        return [dict(zip(columns, row, strict=True)) for row in cur.fetchall()]
+
+
+# ---------------------------------------------------------------------------
+# Section 10: champion/challenger registry and the overfit quarantine
+# ---------------------------------------------------------------------------
+
+
+def record_model_version(
+    conn: psycopg.Connection,
+    *,
+    league_key: str,
+    market_key: str,
+    version: str,
+    role: str,
+    trained_rows: int,
+    trained_through: datetime,
+    spec: str,
+    reason: str,
+) -> None:
+    """Append one model version. Append-only by trigger, like every audit table.
+
+    `role` is constrained by the schema to champion/challenger/retired, so a
+    typo cannot quietly create a fourth state that nothing queries for.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO model_versions (league_key, market_key, version, role,
+                                        trained_rows, trained_through, spec, reason)
+            VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s)
+            """,
+            (league_key, market_key, version, role, trained_rows,
+             require_utc(trained_through, "trained_through"), spec, reason),
+        )
+
+
+def current_champion(
+    conn: psycopg.Connection, league_key: str, market_key: str
+) -> tuple[str, datetime, str] | None:
+    """The version currently driving picks, when it was promoted, and why.
+
+    None means no model has ever been promoted for this market — which is not
+    the same as "the expanding-window default is champion". Nothing has been
+    graded, and the caller needs to be able to tell those apart.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT version, recorded_at, reason FROM model_versions
+            WHERE league_key = %s AND market_key = %s AND role = 'champion'
+            ORDER BY recorded_at DESC LIMIT 1
+            """,
+            (league_key, market_key),
+        )
+        return cur.fetchone()
+
+
+def record_overfit_suspect(
+    conn: psycopg.Connection,
+    *,
+    league_key: str,
+    market_key: str,
+    challenger: str,
+    champion: str,
+    delta: float,
+    ci_low: float,
+    ci_high: float,
+    train_validation_divergence: float | None,
+    validation_rows: int,
+    changed: str,
+    attempt: int,
+    outcome: str,
+    window_start: datetime | None = None,
+    window_end: datetime | None = None,
+) -> None:
+    """Quarantine a challenger that failed the Section 10 gate.
+
+    An INSERT, never an UPDATE of a previous attempt: each attempt is graded
+    against a different (larger) data window, so they are separate observations
+    and collapsing them would destroy the record of how the evidence changed.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO overfit_suspects (
+                league_key, market_key, challenger, champion, delta,
+                ci_low, ci_high, train_validation_divergence, validation_rows,
+                window_start, window_end, changed, attempt, outcome)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            (league_key, market_key, challenger, champion, delta, ci_low, ci_high,
+             train_validation_divergence, validation_rows, window_start, window_end,
+             changed, attempt, outcome),
+        )
+
+
+def count_quarantines(
+    conn: psycopg.Connection, league_key: str, market_key: str, challenger: str
+) -> int:
+    """How many times this exact challenger has already been quarantined.
+
+    Counts quarantines only, not retirements: a retired challenger is a closed
+    decision, and counting it would push the next distinct challenger straight
+    past the retirement threshold on its first attempt.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT count(*) FROM overfit_suspects
+            WHERE league_key = %s AND market_key = %s AND challenger = %s
+              AND outcome = 'quarantined'
+            """,
+            (league_key, market_key, challenger),
+        )
+        return int(cur.fetchone()[0])
+
+
+def load_overfit_suspects(
+    conn: psycopg.Connection,
+    *,
+    league_key: str | None = None,
+    market_key: str | None = None,
+) -> list[dict[str, Any]]:
+    """The quarantine log, newest first, optionally narrowed to one market."""
+    clauses, params = [], []
+    if league_key:
+        clauses.append("league_key = %s")
+        params.append(league_key)
+    if market_key:
+        clauses.append("market_key = %s")
+        params.append(market_key)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with conn.cursor() as cur:
+        cur.execute(
+            f"SELECT * FROM overfit_suspects {where} ORDER BY logged_at DESC",
+            tuple(params),
         )
         columns = [d.name for d in cur.description]
         return [dict(zip(columns, row, strict=True)) for row in cur.fetchall()]
