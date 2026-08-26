@@ -1,0 +1,364 @@
+"""The autopilot toggle, the always-on loop, and the watchdog.
+
+The whole module exists to keep two questions apart - "is the process alive"
+and "is work getting done" - so most of what is worth testing here is which
+combinations of the two produce which verdict. A single-clock watchdog passes
+every happy-path test and then reports a paused service as dead, or a dead one
+as paused, which is the only time anybody reads it.
+"""
+
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from better_bettor import service
+from better_bettor.service import (
+    DEFAULT_INTERVAL_SECONDS,
+    Health,
+    TickResult,
+    budget_error,
+    health,
+    render,
+    requests_per_hour,
+    serve,
+    tick,
+)
+
+NOW = datetime(2026, 8, 24, 12, 0, tzinfo=UTC)
+FRESH = NOW - timedelta(minutes=10)
+# Four hours: past three ticks of the default hourly interval.
+STALE = NOW - timedelta(hours=4)
+
+
+def state(**overrides):
+    """A health() call with every clock healthy, ready to be broken one at a time."""
+    kwargs = dict(
+        enabled=True,
+        toggle_set_at=NOW - timedelta(days=1),
+        toggle_reason="observation loop",
+        last_tick_at=FRESH,
+        last_tick_outcome="success",
+        last_success_at=FRESH,
+        now=NOW,
+    )
+    kwargs.update(overrides)
+    return health(**kwargs)
+
+
+# --------------------------------------------------------------------------
+# The two clocks. These are the load-bearing tests.
+# --------------------------------------------------------------------------
+
+
+def test_paused_service_is_not_dead():
+    """Toggle off but still heartbeating is PAUSED, and PAUSED is healthy.
+
+    The failure this prevents: a watchdog reading only successful ticks sees
+    nothing succeeding and reports a fault, so someone restarts a loop that is
+    doing exactly what it was told.
+    """
+    h = state(enabled=False, last_tick_outcome="skipped", last_success_at=STALE)
+
+    assert h.state is Health.PAUSED
+    assert h.is_healthy
+
+
+def test_dead_service_is_not_reported_as_paused():
+    """Toggle off AND no heartbeat is DEAD, not PAUSED.
+
+    The mirror of the test above, and the more dangerous direction: reporting
+    this as PAUSED promises the loop will resume when the toggle is flipped,
+    and it will not - there is nothing running to notice.
+    """
+    h = state(enabled=False, last_tick_at=STALE, last_success_at=STALE)
+
+    assert h.state is Health.DEAD
+    assert not h.is_healthy
+    assert "flipping the toggle will not bring it back" in render(h, now=NOW)
+
+
+def test_alive_but_never_succeeding_is_failing():
+    """Ticking with nothing landing is FAILING - neither RUNNING nor DEAD."""
+    h = state(last_tick_outcome="failed", last_success_at=STALE)
+
+    assert h.state is Health.FAILING
+    assert not h.is_healthy
+
+
+def test_never_started_is_distinct_from_stale():
+    """No tick ever is NEVER_STARTED. Stale implies it used to run."""
+    h = state(last_tick_at=None, last_tick_outcome=None, last_success_at=None)
+
+    assert h.state is Health.NEVER_STARTED
+    assert render(h, now=NOW).count("never") >= 2
+
+
+def test_healthy_loop_reads_running():
+    assert state().state is Health.RUNNING
+
+
+def test_both_clocks_are_rendered_separately():
+    """Two questions, two lines. One line would have to pick which to answer."""
+    lines = render(state(last_success_at=STALE, last_tick_outcome="failed"), now=NOW)
+
+    assert "process alive" in lines
+    assert "work landing" in lines
+
+
+def test_a_toggle_never_set_says_so():
+    """Never set is not the same as turned off, and the readout says which."""
+    h = state(enabled=False, toggle_set_at=None, toggle_reason=None)
+
+    assert "never set" in render(h, now=NOW)
+
+
+# --------------------------------------------------------------------------
+# Rate-limit budgeting (Section 22)
+# --------------------------------------------------------------------------
+
+PROVIDERS = ("cloudbet", "the_odds_api", "odds_api_io")
+
+
+def test_nine_leagues_hourly_exceeds_the_free_plan():
+    """The configuration CLAUDE.md warns about must actually be refused.
+
+    Costing every provider at one request per league puts this at 27/hour and
+    inside the budget. odds-api.io fetches one /odds call per priced event, so
+    the real figure clears 100 - and a guard that passes the case its own
+    documentation flags is worse than no guard, because it is trusted.
+    """
+    rate = requests_per_hour(
+        leagues=9, providers=PROVIDERS, interval_seconds=DEFAULT_INTERVAL_SECONDS
+    )
+
+    assert rate > service.DEFAULT_REQUESTS_PER_HOUR
+    assert budget_error(rate, service.DEFAULT_REQUESTS_PER_HOUR, interval_seconds=3600)
+
+
+def test_one_league_hourly_fits():
+    rate = requests_per_hour(
+        leagues=1, providers=PROVIDERS, interval_seconds=DEFAULT_INTERVAL_SECONDS
+    )
+
+    assert (
+        budget_error(rate, service.DEFAULT_REQUESTS_PER_HOUR, interval_seconds=3600)
+        is None
+    )
+
+
+def test_the_refusal_names_an_interval_that_would_fit():
+    """Advice that does not solve the problem is not advice."""
+    rate = requests_per_hour(leagues=9, providers=PROVIDERS, interval_seconds=3600)
+    message = budget_error(rate, 100, interval_seconds=3600)
+    suggested = int(message.split("--interval ")[1].rstrip("."))
+
+    assert (
+        requests_per_hour(leagues=9, providers=PROVIDERS, interval_seconds=suggested)
+        <= 100
+    )
+
+
+def test_a_zero_interval_is_rejected_rather_than_dividing_by_zero():
+    with pytest.raises(ValueError):
+        requests_per_hour(leagues=1, providers=PROVIDERS, interval_seconds=0)
+
+
+# --------------------------------------------------------------------------
+# The loop
+# --------------------------------------------------------------------------
+
+
+class FakeDB:
+    """Records what the loop wrote, and answers the toggle.
+
+    `enabled=None` models an empty autopilot_log - the toggle has never been
+    flipped, which is a different fact from having been turned off.
+    """
+
+    def __init__(self, enabled=True):
+        self.enabled = enabled
+        self.runs: list[dict] = []
+
+    def autopilot_state(self, _conn):
+        if self.enabled is None:
+            return None
+        return (self.enabled, NOW - timedelta(days=1), "test")
+
+    def record_run(self, _conn, **kwargs):
+        self.runs.append(kwargs)
+
+
+def fake_league(*markets):
+    return type("L", (), {"markets": tuple(type("M", (), {"key": m})() for m in markets)})()
+
+
+class FakeRegistry:
+    def __init__(self, **leagues):
+        self.leagues = leagues
+
+
+def step(name, *, ok=True, summary="ok", error=None):
+    return type("S", (), {"name": name, "summary": summary, "ok": ok, "error": error})()
+
+
+@pytest.fixture
+def loop(monkeypatch):
+    """Patch db and cycle out from under the loop. Returns (fakedb, calls)."""
+    fake = FakeDB()
+    calls: list[tuple[str, str]] = []
+
+    def fake_cycle(league, *, market):
+        calls.append((league, market))
+        return [step("ingest")]
+
+    monkeypatch.setattr(
+        "better_bettor.storage.db.autopilot_state", fake.autopilot_state
+    )
+    monkeypatch.setattr("better_bettor.storage.db.record_run", fake.record_run)
+    monkeypatch.setattr("better_bettor.cycle.run", fake_cycle)
+    return fake, calls
+
+
+def test_autopilot_off_runs_no_cycle_at_all(loop):
+    """Off means off - not "runs and discards". A cycle that ran would spend
+    the provider quota the toggle was flipped off to stop spending."""
+    fake, calls = loop
+    fake.enabled = False
+
+    results = tick(None, FakeRegistry(epl=fake_league("h2h")), ["epl"], now=NOW)
+
+    assert calls == []
+    assert [r.outcome for r in results] == ["skipped"]
+
+
+def test_a_paused_loop_still_records_a_heartbeat(loop):
+    """The row that makes PAUSED distinguishable from DEAD."""
+    fake, _ = loop
+    fake.enabled = False
+
+    tick(None, FakeRegistry(epl=fake_league("h2h")), ["epl"], now=NOW)
+
+    assert [r["outcome"] for r in fake.runs] == ["skipped"]
+    assert fake.runs[0]["provider"] == service.SERVICE_PROVIDER
+
+
+def test_a_toggle_that_was_never_set_reads_off_not_on(loop):
+    """Absent is off. A default-on autopilot would start itself, which Section
+    2 forbids outright."""
+    fake, calls = loop
+    fake.enabled = None
+
+    results = tick(None, FakeRegistry(epl=fake_league("h2h")), ["epl"], now=NOW)
+
+    assert calls == []
+    assert "never been turned on" in results[0].detail
+
+
+def test_every_league_and_market_gets_a_turn(loop):
+    _, calls = loop
+    registry = FakeRegistry(epl=fake_league("h2h", "totals"), la_liga=fake_league("h2h"))
+
+    tick(None, registry, ["epl", "la_liga"], now=NOW)
+
+    assert calls == [("epl", "h2h"), ("epl", "totals"), ("la_liga", "h2h")]
+
+
+def test_a_crashing_cycle_does_not_end_the_tick(loop, monkeypatch):
+    """The unattended-loop rule: one league's outage must not take the rest
+    down with it, and must be recorded as a failure rather than as a quiet turn
+    that found nothing."""
+    fake, _ = loop
+
+    def explode(league, *, market):
+        if league == "epl":
+            raise RuntimeError("provider down")
+        return [step("ingest")]
+
+    monkeypatch.setattr("better_bettor.cycle.run", explode)
+    registry = FakeRegistry(epl=fake_league("h2h"), la_liga=fake_league("h2h"))
+
+    results = tick(None, registry, ["epl", "la_liga"], now=NOW)
+
+    assert [r.outcome for r in results] == ["failed", "success"]
+    assert "provider down" in results[0].detail
+    assert [r["outcome"] for r in fake.runs] == ["failed", "success"]
+
+
+def test_a_failed_step_is_recorded_as_failed_not_as_an_empty_turn(loop, monkeypatch):
+    """cycle's own rule, carried up a level: a step that failed is never
+    summarised as a step that found nothing."""
+    fake, _ = loop
+
+    def half_failing(_league, *, market):
+        return [
+            step("ingest"),
+            step(
+                "predict",
+                ok=False,
+                summary="did not run",
+                error="SourceUnavailable: 429\ntraceback...",
+            ),
+        ]
+
+    monkeypatch.setattr("better_bettor.cycle.run", half_failing)
+
+    results = tick(None, FakeRegistry(epl=fake_league("h2h")), ["epl"], now=NOW)
+
+    assert results[0].outcome == "failed"
+    assert "SourceUnavailable" in results[0].detail
+    assert fake.runs[0]["outcome"] == "failed"
+
+
+def test_an_unregistered_league_fails_loudly_rather_than_silently(loop):
+    fake, calls = loop
+
+    results = tick(None, FakeRegistry(epl=fake_league("h2h")), ["atlantis"], now=NOW)
+
+    assert calls == []
+    assert results[0].outcome == "failed"
+    assert fake.runs[0]["outcome"] == "failed"
+
+
+@contextmanager
+def fake_connect(*_a, **_k):
+    yield object()
+
+
+def test_serve_keeps_ticking_when_every_tick_fails(monkeypatch):
+    """500 consecutive failing ticks and the loop is still going.
+
+    An always-on service whose failure mode is exiting is not always-on, and
+    the moment it matters is a provider outage - exactly when every tick fails.
+    """
+    ticks = {"n": 0}
+
+    def failing_tick(*_a, **_k):
+        ticks["n"] += 1
+        if ticks["n"] >= 500:
+            raise KeyboardInterrupt  # ends the test, not the mechanism
+        return [TickResult("epl", "h2h", "failed", "provider down")]
+
+    monkeypatch.setattr("better_bettor.storage.db.connect", fake_connect)
+    monkeypatch.setattr(service, "tick", failing_tick)
+
+    with pytest.raises(KeyboardInterrupt):
+        serve(
+            ["epl"], interval_seconds=0, registry=FakeRegistry(), sleep=lambda _s: None
+        )
+
+    assert ticks["n"] == 500
+
+
+def test_serve_once_runs_exactly_one_tick(monkeypatch):
+    ticks = {"n": 0}
+
+    def one_tick(*_a, **_k):
+        ticks["n"] += 1
+        return [TickResult("epl", "h2h", "success", "ok")]
+
+    monkeypatch.setattr("better_bettor.storage.db.connect", fake_connect)
+    monkeypatch.setattr(service, "tick", one_tick)
+
+    assert serve(["epl"], once=True, registry=FakeRegistry(), sleep=lambda _s: None) == 0
+    assert ticks["n"] == 1

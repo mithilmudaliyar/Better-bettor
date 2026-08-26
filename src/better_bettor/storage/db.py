@@ -805,3 +805,62 @@ def load_overfit_suspects(
         )
         columns = [d.name for d in cur.description]
         return [dict(zip(columns, row, strict=True)) for row in cur.fetchall()]
+
+
+# ---------------------------------------------------------------------------
+# Section 11 autopilot toggle and the Section 22 watchdog's two clocks.
+# ---------------------------------------------------------------------------
+
+
+def set_autopilot(
+    conn: psycopg.Connection, *, enabled: bool, reason: str, actor: str = "cli"
+) -> None:
+    """Flip the toggle. Append-only: this records a decision, it does not edit
+    a setting."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO autopilot_log (enabled, reason, actor) VALUES (%s, %s, %s)",
+            (enabled, reason, actor),
+        )
+
+
+def autopilot_state(
+    conn: psycopg.Connection,
+) -> tuple[bool, datetime, str] | None:
+    """Current toggle state, when it was set, and why. None means the toggle
+    has never been flipped — which is off, but off for a different reason than
+    someone having turned it off, and the caller is allowed to say which."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT enabled, changed_at, reason FROM autopilot_log "
+            "ORDER BY changed_at DESC LIMIT 1"
+        )
+        return cur.fetchone()
+
+
+def last_tick(
+    conn: psycopg.Connection, provider: str | None = None
+) -> tuple[datetime, str] | None:
+    """The most recent run of ANY outcome, and that outcome.
+
+    Deliberately not `last_successful_tick`. That one answers "is work getting
+    done"; this one answers "is the process alive at all". A service paused by
+    the toggle keeps answering yes to the second and no to the first, and a
+    dead service answers no to both — collapsing them into one clock makes a
+    crash and a deliberate pause look identical, which is the single thing the
+    watchdog exists to tell apart.
+    """
+    with conn.cursor() as cur:
+        if provider:
+            cur.execute(
+                "SELECT finished_at, outcome FROM ingestion_runs "
+                "WHERE provider = %s AND finished_at IS NOT NULL "
+                "ORDER BY finished_at DESC LIMIT 1",
+                (provider,),
+            )
+        else:
+            cur.execute(
+                "SELECT finished_at, outcome FROM ingestion_runs "
+                "WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1"
+            )
+        return cur.fetchone()

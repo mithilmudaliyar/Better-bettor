@@ -441,3 +441,29 @@ CREATE OR REPLACE TRIGGER overfit_suspects_append_only
 
 CREATE INDEX IF NOT EXISTS overfit_suspects_lookup_idx
     ON overfit_suspects (league_key, market_key, challenger, logged_at DESC);
+
+
+-- ---------------------------------------------------------------------------
+-- Section 11: the autopilot toggle, and Section 22's watchdog.
+-- ---------------------------------------------------------------------------
+
+-- Every flip of the toggle, append-only, with who and why. A single mutable
+-- boolean would answer "is it on?" and nothing else; the question that gets
+-- asked after an unattended week is "when did it stop, and did someone stop
+-- it" — which needs the history, not the state.
+--
+-- There is deliberately no row here at install time. Absent means the toggle
+-- has never been flipped, which reads as OFF: Section 2 forbids anything
+-- starting itself, and a default-on toggle is exactly that.
+CREATE TABLE IF NOT EXISTS autopilot_log (
+    changed_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    enabled     BOOLEAN NOT NULL,
+    -- Free text. "starting the epl observation loop" is the useful answer.
+    reason      TEXT NOT NULL,
+    actor       TEXT NOT NULL DEFAULT 'cli',
+    PRIMARY KEY (changed_at)
+);
+
+CREATE OR REPLACE TRIGGER autopilot_log_append_only
+    BEFORE UPDATE OR DELETE ON autopilot_log
+    FOR EACH ROW EXECUTE FUNCTION refuse_mutation();

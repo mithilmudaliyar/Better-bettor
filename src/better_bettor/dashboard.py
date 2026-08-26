@@ -28,7 +28,7 @@ import argparse
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from better_bettor import buckets, risk, status
+from better_bettor import buckets, risk, service, status
 from better_bettor.paper import Result
 from better_bettor.registry import Registry, load_registry
 
@@ -273,6 +273,26 @@ def _indent(block: str, *, by: str = "  ") -> str:
 # --------------------------------------------------------------------------
 
 
+def _service_panel(health: service.ServiceHealth | None, now: datetime) -> str:
+    """Section 22's "last successful tick" indicator, first on the report.
+
+    First because every number below it is only as current as the loop that
+    produced it: a dashboard reporting a healthy ROI from a pipeline that
+    stopped three days ago is describing history while looking like status.
+
+    None means the health could not be read - which is not "healthy", and the
+    panel says so rather than omitting itself.
+    """
+    if health is None:
+        return (
+            "AUTOPILOT / SERVICE HEALTH (Sections 11, 22)\n"
+            "\n"
+            "  Could not be read. That is not the same as 'running' - every\n"
+            "  panel below may be describing a pipeline that has stopped."
+        )
+    return service.render(health, now=now)
+
+
 def render(
     *,
     market_statuses: list[status.MarketStatus],
@@ -283,6 +303,7 @@ def render(
     # Carried through rather than dropped: a bucket table that silently omits
     # bets no band covered describes a strategy nobody ran.
     bucket_uncovered: int = 0,
+    service_health: service.ServiceHealth | None = None,
     now: datetime | None = None,
 ) -> str:
     """The whole report, panels in Section 18's order."""
@@ -295,6 +316,8 @@ def render(
     return "\n".join(
         [
             f"BETTER-BETTOR DASHBOARD    {now:%Y-%m-%d %H:%M UTC}",
+            "",
+            _service_panel(service_health, now),
             "",
             _phase_panel(market_statuses),
             "",
@@ -354,7 +377,9 @@ def main(argv: list[str] | None = None) -> int:
     statuses: list[status.MarketStatus] = []
     safeguards: list[risk.SafeguardStatus] = []
 
+    service_health: service.ServiceHealth | None = None
     with db.connect() as conn:
+        service_health = service.health_from_db(conn)
         for league_key in league_keys:
             league = registry.leagues.get(league_key)
             if league is None:
@@ -392,6 +417,7 @@ def main(argv: list[str] | None = None) -> int:
             safeguards=safeguards,
             bucket_stats=bucket_stats,
             bucket_uncovered=uncovered,
+            service_health=service_health,
         )
     )
     return 0

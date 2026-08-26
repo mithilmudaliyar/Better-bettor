@@ -1,0 +1,519 @@
+"""Section 11's autopilot toggle, the always-on loop it starts, and Section 22's
+watchdog.
+
+    uv run python -m better_bettor.service status
+    uv run python -m better_bettor.service on  --reason "start epl observation"
+    uv run python -m better_bettor.service run epl            # the loop
+    uv run python -m better_bettor.service run epl --once     # one tick, then exit
+    uv run python -m better_bettor.service off --reason "quota work"
+
+**The toggle starts a pipeline; it does not authorise a bet.** Section 11's
+toggle runs ingest -> predict -> settle unattended. Real money still needs
+Section 20's per-market manual arm step, and there is no code path from this
+module to it - not a disabled one, an absent one.
+
+**The watchdog reads two clocks, and keeping them apart is the whole point.**
+"Is the process alive" and "is work getting done" are different questions with
+different answers, and a service paused by the toggle answers yes to the first
+and no to the second. One clock would render that as a dead service, sending
+someone to restart a process that is running exactly as instructed - or worse,
+render a genuinely dead service as a deliberate pause. So a paused loop still
+records a heartbeat tick with outcome `skipped`, and silence means silence:
+nothing is running.
+
+Process-level restart is deliberately not implemented here. Section 22 asks for
+"a supervisor process or the container runtime's restart policy", and both of
+those already exist and are better than anything this file would grow into.
+What this file owes them is a loop that does not die of a bad tick, and a health
+readout that says when it did.
+"""
+
+from __future__ import annotations
+
+import argparse
+import signal
+import sys
+import time
+import traceback
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from enum import Enum
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+from better_bettor.registry import Registry, load_registry
+
+# Ticks are recorded in `ingestion_runs` under this provider name. Reusing that
+# table rather than adding a service-only one is deliberate: it already carries
+# the tri-state outcome (success/failed/skipped) this needs, it is already what
+# `last_successful_tick` reads, and a second health table would be a second
+# answer to one question.
+SERVICE_PROVIDER = "service"
+
+DEFAULT_INTERVAL_SECONDS = 3600
+
+# A missed tick is a blip; three in a row is a pattern. Anything tighter turns
+# one slow provider into a false alarm, and false alarms are how a real one gets
+# ignored.
+STALE_AFTER_TICKS = 3
+
+# odds-api.io's free plan, the tightest of the three connected providers (100
+# requests/hour, and CLAUDE.md records nine leagues hourly overrunning it).
+# Named as a budget rather than buried in a comparison, so raising it is a
+# decision someone makes on purpose.
+DEFAULT_REQUESTS_PER_HOUR = 100
+
+# Read off the connectors rather than assumed. Cloudbet fetches one competition
+# document per league (cloudbet.py `fetch_odds`) and the-odds-api one league
+# listing - one request each, whatever the size of the round. odds-api.io
+# fetches a listing and then one /odds call per priced event
+# (odds_api_io.py:90,102), so its cost scales with the fixture count: a
+# ten-match weekend is eleven requests, not one.
+#
+# This distinction is the guard. Costing every provider at one request per
+# league puts nine leagues hourly at 27/hour, comfortably inside the budget -
+# and CLAUDE.md records that exact configuration overrunning it. A guard that
+# passes the case its own documentation warns about is worse than no guard,
+# because it is trusted.
+PER_EVENT_PROVIDERS = frozenset({"odds_api_io"})
+
+# A typical round in a 20-team league. Overridable, because a cup weekend or a
+# nine-league sweep is not typical, and the number is a rate estimate rather
+# than a measurement of what the next tick will do.
+DEFAULT_EVENTS_PER_LEAGUE = 10
+
+
+class Health(Enum):
+    """What the watchdog can tell, including that it cannot tell."""
+
+    NEVER_STARTED = "never started"
+    PAUSED = "paused"
+    RUNNING = "running"
+    FAILING = "failing"
+    DEAD = "dead"
+
+
+@dataclass(frozen=True)
+class ServiceHealth:
+    state: Health
+    enabled: bool
+    toggle_set_at: datetime | None
+    toggle_reason: str | None
+    last_tick_at: datetime | None
+    last_tick_outcome: str | None
+    last_success_at: datetime | None
+    stale_after: timedelta
+
+    @property
+    def is_healthy(self) -> bool:
+        """PAUSED counts as healthy. A loop doing nothing because it was told to
+        is not a fault, and reporting it as one trains the reader to ignore the
+        indicator."""
+        return self.state in (Health.RUNNING, Health.PAUSED)
+
+
+def health(
+    *,
+    enabled: bool,
+    toggle_set_at: datetime | None,
+    toggle_reason: str | None,
+    last_tick_at: datetime | None,
+    last_tick_outcome: str | None,
+    last_success_at: datetime | None,
+    now: datetime,
+    interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
+) -> ServiceHealth:
+    """Classify the two clocks against the toggle.
+
+    Pure, and taking every input as an argument, because the interesting cases
+    are combinations that are a nuisance to reproduce against a live database:
+    on-but-dead, off-and-dead, on-and-never-ticked.
+    """
+    stale_after = timedelta(seconds=interval_seconds * STALE_AFTER_TICKS)
+
+    def classify() -> Health:
+        if last_tick_at is None:
+            # Never ticked. Not stale - stale implies it used to run.
+            return Health.NEVER_STARTED
+        if now - last_tick_at > stale_after:
+            # No heartbeat. True whether or not the toggle is on: a stopped
+            # process will not resume when someone flips the toggle, and
+            # reporting it as PAUSED would promise that it will.
+            return Health.DEAD
+        if not enabled:
+            return Health.PAUSED
+        if last_success_at is None or now - last_success_at > stale_after:
+            # Alive and ticking, and the work is not landing.
+            return Health.FAILING
+        return Health.RUNNING
+
+    return ServiceHealth(
+        state=classify(),
+        enabled=enabled,
+        toggle_set_at=toggle_set_at,
+        toggle_reason=toggle_reason,
+        last_tick_at=last_tick_at,
+        last_tick_outcome=last_tick_outcome,
+        last_success_at=last_success_at,
+        stale_after=stale_after,
+    )
+
+
+def health_from_db(
+    conn,
+    *,
+    now: datetime | None = None,
+    interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
+) -> ServiceHealth:
+    from better_bettor.storage import db
+
+    state = db.autopilot_state(conn)
+    latest = db.last_tick(conn, SERVICE_PROVIDER)
+    return health(
+        enabled=bool(state[0]) if state else False,
+        toggle_set_at=state[1] if state else None,
+        toggle_reason=state[2] if state else None,
+        last_tick_at=latest[0] if latest else None,
+        last_tick_outcome=latest[1] if latest else None,
+        last_success_at=db.last_successful_tick(conn, SERVICE_PROVIDER),
+        now=now or datetime.now(UTC),
+        interval_seconds=interval_seconds,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Rate-limit budgeting (Section 22)
+# ---------------------------------------------------------------------------
+
+
+def requests_per_league_tick(
+    providers: Iterable[str], *, events_per_league: int = DEFAULT_EVENTS_PER_LEAGUE
+) -> int:
+    """What one league costs in requests, once, across the given providers."""
+    return sum(
+        1 + events_per_league if p in PER_EVENT_PROVIDERS else 1 for p in providers
+    )
+
+
+def requests_per_hour(
+    *,
+    leagues: int,
+    providers: Iterable[str],
+    interval_seconds: int,
+    events_per_league: int = DEFAULT_EVENTS_PER_LEAGUE,
+) -> float:
+    """The request rate the loop will generate, per hour.
+
+    An estimate, not a measurement - the fixture count is the part it guesses,
+    and `events_per_league` is where that guess lives. `providers` is a list of
+    names rather than a count on purpose: they do not cost the same, and the one
+    that costs more is the one whose quota is tightest.
+    """
+    if interval_seconds <= 0:
+        raise ValueError("interval must be positive")
+    per_tick = leagues * requests_per_league_tick(
+        providers, events_per_league=events_per_league
+    )
+    return per_tick * (3600 / interval_seconds)
+
+
+def budget_error(rate: float, budget: int, *, interval_seconds: int) -> str | None:
+    """The refusal message, or None if the plan fits."""
+    if rate <= budget:
+        return None
+    slower = int(3600 * rate / budget)
+    return (
+        f"refusing to start: at least {rate:.0f} requests/hour, "
+        f"budget is {budget}.\n"
+        "  That estimate assumes a typical fixture count; a bigger round costs\n"
+        "  more. Either raise --requests-per-hour deliberately, cut the league\n"
+        "  list, or slow to "
+        f"--interval {max(slower, interval_seconds + 1)}."
+    )
+
+
+# ---------------------------------------------------------------------------
+# The loop
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class TickResult:
+    """One market's turn within one tick."""
+
+    league_key: str
+    market_key: str
+    outcome: str  # success | failed | skipped, matching the schema's CHECK
+    detail: str
+
+
+def tick(
+    conn,
+    registry: Registry,
+    league_keys: list[str],
+    *,
+    now: datetime | None = None,
+) -> list[TickResult]:
+    """One turn of the loop across every requested league and market.
+
+    Records what happened before returning it, so a crash in the caller cannot
+    lose the evidence that the tick ran.
+    """
+    from better_bettor.storage import db
+
+    now = now or datetime.now(UTC)
+    state = db.autopilot_state(conn)
+    enabled = bool(state[0]) if state else False
+
+    if not enabled:
+        # The heartbeat. Without this row a paused service and a dead one look
+        # the same from outside, which is the failure this module exists to
+        # prevent.
+        why = "autopilot off" if state else "autopilot has never been turned on"
+        db.record_run(
+            conn,
+            provider=SERVICE_PROVIDER,
+            outcome="skipped",
+            trigger_reason="scheduled",
+            detail=why,
+            started_at=now,
+        )
+        return [TickResult("-", "-", "skipped", why)]
+
+    results: list[TickResult] = []
+    for league_key in league_keys:
+        league = registry.leagues.get(league_key)
+        if league is None:
+            results.append(TickResult(league_key, "-", "failed", "unregistered league"))
+            db.record_run(
+                conn,
+                provider=SERVICE_PROVIDER,
+                outcome="failed",
+                league_key=league_key,
+                trigger_reason="scheduled",
+                detail="unregistered league",
+                started_at=now,
+            )
+            continue
+        for market in league.markets:
+            results.append(_run_market(conn, league_key, market.key))
+    return results
+
+
+def _run_market(conn, league_key: str, market_key: str) -> TickResult:
+    """One league/market cycle, with its crash converted into a recorded failure.
+
+    Broad `except` for the same reason `cycle._step` has one, applied a level
+    up: `cycle.run` opens its own connection, so a database outage raises out of
+    it rather than becoming a StepResult - and an unattended loop that exits on
+    a transient outage is not unattended.
+    """
+    from better_bettor import cycle
+    from better_bettor.storage import db
+
+    started = datetime.now(UTC)
+    try:
+        steps = cycle.run(league_key, market=market_key)
+        failed = [s for s in steps if not s.ok]
+        detail = "; ".join(f"{s.name}: {s.summary}" for s in steps)
+        if failed:
+            detail += " | failed: " + ", ".join(
+                f"{s.name} ({s.error.splitlines()[0]})" for s in failed
+            )
+        outcome = "failed" if failed else "success"
+    except Exception as exc:  # noqa: BLE001 - a bad tick must not end the loop
+        outcome, detail = "failed", f"{type(exc).__name__}: {exc}"
+        traceback.print_exc()
+
+    db.record_run(
+        conn,
+        provider=SERVICE_PROVIDER,
+        outcome=outcome,
+        league_key=league_key,
+        trigger_reason="scheduled",
+        detail=f"{market_key}: {detail}"[:4000],
+        started_at=started,
+    )
+    return TickResult(league_key, market_key, outcome, detail)
+
+
+class _Stopper:
+    """SIGINT/SIGTERM set a flag rather than killing the process mid-tick.
+
+    A container stop that lands between `record_run` and the next sleep leaves
+    the log complete; one that lands inside a cycle would leave the tick
+    unrecorded, and an unrecorded tick reads as a service that stopped for an
+    unknown reason.
+    """
+
+    def __init__(self) -> None:
+        self.stopping = False
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                signal.signal(sig, self._handle)
+            except ValueError:  # not on the main thread
+                pass
+
+    def _handle(self, *_: object) -> None:
+        print("\nstop requested - finishing this tick", flush=True)
+        self.stopping = True
+
+
+def serve(
+    league_keys: list[str],
+    *,
+    interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
+    once: bool = False,
+    registry: Registry | None = None,
+    sleep=time.sleep,
+) -> int:
+    from better_bettor.storage import db
+
+    registry = registry or load_registry()
+    stopper = _Stopper()
+    while True:
+        with db.connect() as conn:
+            results = tick(conn, registry, league_keys)
+        stamp = f"{datetime.now(UTC):%Y-%m-%d %H:%M:%S}"
+        for result in results:
+            print(
+                f"[{stamp}] {result.outcome:<8}"
+                f"{result.league_key}/{result.market_key}  {result.detail}",
+                flush=True,
+            )
+        if once or stopper.stopping:
+            return 0
+        sleep(interval_seconds)
+        if stopper.stopping:
+            return 0
+
+
+# ---------------------------------------------------------------------------
+# Rendering
+# ---------------------------------------------------------------------------
+
+
+def _ago(then: datetime | None, now: datetime) -> str:
+    if then is None:
+        return "never"
+    minutes = (now - then).total_seconds() / 60
+    if minutes < 90:
+        return f"{minutes:.0f} min ago"
+    return f"{minutes / 60:.1f} h ago"
+
+
+ADVICE = {
+    Health.NEVER_STARTED: (
+        "No tick has ever been recorded. Start the loop with `service run <league>`."
+    ),
+    Health.PAUSED: (
+        "Deliberately idle. The loop is alive and the toggle is off - not a fault."
+    ),
+    Health.RUNNING: "Ticking, and the ticks are succeeding.",
+    Health.FAILING: (
+        "The loop is alive and its work is not landing. Read the last tick's "
+        "detail before restarting anything."
+    ),
+    Health.DEAD: (
+        "No heartbeat. Whatever runs the loop is not running it - flipping the "
+        "toggle will not bring it back."
+    ),
+}
+
+
+def render(h: ServiceHealth, *, now: datetime | None = None) -> str:
+    now = now or datetime.now(UTC)
+    toggle = "ON" if h.enabled else "OFF"
+    if h.toggle_set_at is None:
+        toggle += " (never set)"
+    lines = [
+        "AUTOPILOT / SERVICE HEALTH (Sections 11, 22)",
+        "",
+        f"  state            {h.state.value.upper()}",
+        f"  autopilot        {toggle}",
+    ]
+    if h.toggle_set_at is not None:
+        lines.append(
+            f"                   set {_ago(h.toggle_set_at, now)} - {h.toggle_reason}"
+        )
+    lines += [
+        # The two clocks, printed as two lines, for the reason in the module
+        # docstring. Their labels say which question each one answers.
+        f"  process alive    last tick {_ago(h.last_tick_at, now)}"
+        + (f" ({h.last_tick_outcome})" if h.last_tick_outcome else ""),
+        f"  work landing     last success {_ago(h.last_success_at, now)}",
+        f"  stale after      {h.stale_after.total_seconds() / 3600:.1f} h",
+        "",
+        f"  {ADVICE[h.state]}",
+    ]
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
+def main(argv: list[str] | None = None) -> int:
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+    parser = argparse.ArgumentParser(
+        description="Autopilot toggle and the always-on loop."
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    for name, help_text in (("on", "turn autopilot on"), ("off", "turn autopilot off")):
+        flip = sub.add_parser(name, help=help_text)
+        # Required, not defaulted. A toggle flip with no stated reason is not
+        # auditable, which is the rule market_phase already follows.
+        flip.add_argument("--reason", required=True, help="why - recorded in the log")
+
+    sub.add_parser("status", help="the watchdog readout")
+
+    run = sub.add_parser("run", help="run the loop")
+    run.add_argument("leagues", nargs="*", help="default: every registered league")
+    run.add_argument("--interval", type=int, default=DEFAULT_INTERVAL_SECONDS)
+    run.add_argument("--once", action="store_true", help="one tick, then exit")
+    run.add_argument("--requests-per-hour", type=int, default=DEFAULT_REQUESTS_PER_HOUR)
+
+    args = parser.parse_args(argv)
+    from better_bettor.storage import db
+
+    if args.command in ("on", "off"):
+        with db.connect() as conn:
+            db.set_autopilot(conn, enabled=args.command == "on", reason=args.reason)
+        print(f"autopilot {args.command} - {args.reason}")
+        print("This starts the pipeline. It does not arm real money: Section 20's")
+        print("per-market arm step is separate and has not been taken.")
+        return 0
+
+    if args.command == "status":
+        with db.connect() as conn:
+            print(render(health_from_db(conn)))
+        return 0
+
+    registry = load_registry()
+    leagues = args.leagues or list(registry.leagues)
+    rate = requests_per_hour(
+        leagues=len(leagues),
+        providers=registry.odds_providers,
+        interval_seconds=args.interval,
+    )
+    error = budget_error(rate, args.requests_per_hour, interval_seconds=args.interval)
+    # `--once` is a single tick a human asked for, not a rate. The guard is
+    # about a loop left running, so it does not block one deliberate turn.
+    if error and not args.once:
+        print(error)
+        return 2
+    print(
+        f"loop: {len(leagues)} league(s), every {args.interval}s, "
+        f">= {rate:.0f} requests/hour against a budget of {args.requests_per_hour}"
+    )
+    return serve(
+        leagues, interval_seconds=args.interval, once=args.once, registry=registry
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main())
