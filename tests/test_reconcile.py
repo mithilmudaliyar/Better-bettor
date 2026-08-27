@@ -147,3 +147,27 @@ def test_an_alias_suggestion_is_a_paste_ready_registry_line():
     suggestion = reconcile.AliasSuggestion("Celtic", "Celtic Glasgow", fixtures=2)
 
     assert suggestion.line.strip() == "Celtic: [Celtic Glasgow]"
+
+
+def test_a_long_form_that_is_not_a_superset_is_still_caught():
+    """`hearts` and `heartofmidlothianfc` share `heart` and neither contains
+    the other, so containment missed that split entirely - it was not merely
+    unsuggested, it was invisible."""
+    assert reconcile._same_club("hearts", "heartofmidlothianfc")
+
+
+def test_clubs_that_share_a_city_are_not_merged():
+    """The prefix fallback's whole risk, pinned.
+
+    These pairs share long prefixes and are different clubs. Merging any of
+    them would put two teams under one event identity permanently, and nothing
+    downstream could tell.
+    """
+    for left, right in (
+        ("manchestercity", "manchesterunited"),
+        ("sheffieldunited", "sheffieldwednesday"),
+        ("bristolcity", "bristolrovers"),
+        ("realmadrid", "realsociedad"),
+        ("borussiadortmund", "borussiamonchengladbach"),
+    ):
+        assert not reconcile._same_club(left, right), f"{left} / {right}"

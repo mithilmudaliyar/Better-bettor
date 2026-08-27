@@ -188,7 +188,27 @@ def _same_club(a: str, b: str) -> bool:
     remain.
     """
     x, y = _fold(a), _fold(b)
-    return x == y or x in y or y in x
+    if x == y or x in y or y in x:
+        return True
+    # Containment misses a long form that is not a superset: `hearts` against
+    # `heartofmidlothianfc` share `heart` and neither contains the other, so
+    # that split was invisible to both checks rather than merely unsuggested.
+    #
+    # A shared prefix is a much weaker signal and is deliberately NOT enough on
+    # its own - `manchestercity` and `manchesterunited` share ten characters.
+    # It is safe only because a split additionally requires the same kickoff
+    # AND the other team to match too, and everything it finds is routed to the
+    # review bucket rather than suggested.
+    shared = 0
+    for left, right in zip(x, y, strict=False):
+        if left != right:
+            break
+        shared += 1
+    return shared >= _MIN_SHARED_PREFIX and shared >= len(min(x, y, key=len)) * 0.8
+
+
+# Long enough that two clubs sharing a city name do not collide on it alone.
+_MIN_SHARED_PREFIX = 5
 
 
 def _archive_slugs(cur, league_key: str) -> set[str]:
@@ -385,9 +405,17 @@ def unresolved_team_names(conn, league_key: str) -> list[UnresolvedTeam]:
     for name, slug, count in rows:
         seen[(name, slug)] = seen.get((name, slug), 0) + count
 
+    # Stored rows keep the spelling they were written with, so a name that has
+    # SINCE been aliased is still in the table and would be reported as needing
+    # the alias it already has. Resolve through the registry first: the finding
+    # is about the current config, not about residue the fix left behind.
+    league = load_registry().leagues.get(league_key)
+
     out: list[UnresolvedTeam] = []
     for (name, slug), fixtures in seen.items():
         if slug in known:
+            continue
+        if league is not None and _slug_of(league.canonical_team(name)) in known:
             continue
         matches = [candidate for candidate in known if _same_club(slug, candidate)]
         if len(matches) != 1:
