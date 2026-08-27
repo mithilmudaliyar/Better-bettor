@@ -363,18 +363,28 @@ def _clv_criteria(
     # The bar all three CLV-positive leagues failed. A drift that is real and
     # smaller than the spread it was taken across is a losing bet, and an
     # interval excluding zero says nothing about which of the two it is.
-    vig = Criterion(
-        "clv_covers_vig",
-        covers_vig,
-        "whether the drift covers the vig was not measured"
-        if covers_vig is None
-        else (
-            "the drift covers the vig it was taken across"
-            if covers_vig
-            else "the drift is REAL but smaller than the vig - a signal that "
-            "still loses money"
-        ),
-    )
+    #
+    # The wording tracks `significant`, because it was written for the leagues
+    # where the drift IS established and read as a contradiction everywhere
+    # else: EPL printed "not significantly positive" and "the drift is REAL"
+    # two lines apart, about one measurement. A reader could take the second
+    # for a finding, which is the exact false positive this gate exists to
+    # refuse. Both spellings still FAIL - only the claim about why changes.
+    if covers_vig is None:
+        vig_reason = "whether the drift covers the vig was not measured"
+    elif covers_vig:
+        vig_reason = "the drift covers the vig it was taken across"
+    elif low > 0:
+        vig_reason = (
+            "the drift is REAL and smaller than the vig - a signal that still "
+            "loses money"
+        )
+    else:
+        vig_reason = (
+            "the drift does not cover the vig, and is not established as a "
+            "drift at all - its interval includes zero"
+        )
+    vig = Criterion("clv_covers_vig", covers_vig, vig_reason)
     return [significant, rate, vig]
 
 

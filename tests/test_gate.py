@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from better_bettor import gate
 from better_bettor.features import MARKETS
 from better_bettor.gate import (
     DEFAULT_GATE_CRITERIA,
@@ -525,3 +526,55 @@ def test_the_summary_says_when_it_did_not_measure_clv():
 
 def test_a_summary_with_no_markets_says_so_rather_than_rendering_an_empty_table():
     assert "No market has been observed yet" in summary_panel([])
+
+
+# --------------------------------------------------------------------------
+# The report must not contradict itself about one measurement
+# --------------------------------------------------------------------------
+
+
+def _vig_reason(low, high, *, covers_vig, beat_rate=0.52):
+    criteria = gate._clv_criteria(
+        interval=(low, high),
+        beat_rate=beat_rate,
+        covers_vig=covers_vig,
+        criteria=gate.GateCriteria(),
+    )
+    return next(c.detail for c in criteria if c.name == "clv_covers_vig")
+
+
+def test_an_unestablished_drift_is_not_described_as_real():
+    """EPL printed both of these two lines apart, about one measurement:
+
+        [FAIL] clv_significant  CLV drift CI [-0.00062, +0.00136] - not
+                                significantly positive
+        [FAIL] clv_covers_vig   the drift is REAL but smaller than the vig
+
+    The second was written for the leagues where the drift IS established. Read
+    where it is not, it hands a reader the exact false positive the gate exists
+    to refuse.
+    """
+    reason = _vig_reason(-0.00062, +0.00136, covers_vig=False)
+
+    assert "REAL" not in reason
+    assert "includes zero" in reason
+
+
+def test_an_established_drift_still_says_so():
+    """The claim is earned when the interval excludes zero, and is kept."""
+    reason = _vig_reason(+0.00147, +0.00359, covers_vig=False)
+
+    assert "REAL" in reason
+
+
+def test_either_spelling_still_fails_the_criterion():
+    """Only the explanation changes. A drift under the vig never promotes."""
+    for low, high in ((-0.00062, +0.00136), (+0.00147, +0.00359)):
+        criteria = gate._clv_criteria(
+            interval=(low, high),
+            beat_rate=0.52,
+            covers_vig=False,
+            criteria=gate.GateCriteria(),
+        )
+        vig = next(c for c in criteria if c.name == "clv_covers_vig")
+        assert vig.met is False
