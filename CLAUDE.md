@@ -1348,6 +1348,37 @@ the whole point: the bare invocation is the one a human types.
 defects in two days from live output, against a suite that was green for all
 of them — and the shape repeats: every one was a component being correct about
 a question slightly different from the one being asked of it.
+
+### The audit trail had one of the two refusals it claims (2026-08-26)
+
+`champion review` reported **one** quarantined challenger while this file
+records **two** La Liga totals refusals. The database agreed with the command:
+one row in `overfit_suspects`, zero in `model_versions`.
+
+**The code is right and the claim was wrong.** `retrain` writes nothing without
+`--apply` — deliberately, and for a reason worth keeping: `attempt` is
+`1 + count_quarantines(...)`, and retirement takes three, so recording every
+exploratory dry run would walk a challenger toward retirement on curiosity
+rather than on evidence. The priced-era challenger (`--window 2800`) was run as
+a dry run on 2026-08-25, written up here, and never persisted.
+
+So the gap was between the prose and the log, which is the more embarrassing
+direction: **this file was the only record that a refusal had happened.**
+
+Re-run with `--apply`, and it reproduces to the digit — 0.6760 against the
+champion's 0.6783, 95% CI **[−0.0049, +0.0006]** over the same 1,566 validation
+rows. Both refusals are now on the log, with the second dated 2026-08-26 rather
+than the 08-25 it was first decided on.
+
+**The gotcha, recorded because it will be hit again:** a `champion retrain` run
+that reads like a decision — it prints QUARANTINED and explains itself — leaves
+no trace at all without `--apply`. The word in the output is "recorded." and its
+absence is the only difference.
+
+**And `model_versions` is still empty**, which is correct rather than missing: no
+challenger has ever been promoted, so there has never been a version transition
+to record. The two entries in the quarantine log are the whole history, and both
+are refusals.
 ### Known issues — open
 
 **6 duplicate Phase A prediction rows in the working database** (15 rows, 9
@@ -1800,7 +1831,7 @@ item left that does not need one of the two remaining unblocks.
   era) scored **0.6760 against the champion's 0.6783** — better by 0.0023, and
   better than the roll-10y challenger's 0.6788, so it is the best variant tried.
   95% CI **[−0.0049, +0.0006]** over 1,566 validation rows: quarantined, attempt
-  1 of 3. Second time the gate has refused a La Liga totals challenger, and both
+  1 of 3. Second time the gate has refused a La Liga totals challenger (both now on the overfit log, see "The audit trail had one of the two refusals"), and both
   times the challenger was motivated by a mechanism that is now confirmed in the
   data. **A confirmed mechanism is not a confirmed improvement**, and 1,566
   validation rows cannot resolve 0.0023.
