@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from better_bettor import reconcile
 from better_bettor.reconcile import Superseded, _in_latest_tick, rebuild_key, render
 from better_bettor.registry import load_registry
 
@@ -95,3 +96,54 @@ def test_every_registered_alias_rebuilds_to_its_canonical_key(name):
         rebuild_key("epl", name, "Everton", NOW, REGISTRY)
         == rebuild_key("epl", canonical, "Everton", NOW, REGISTRY)
     )
+
+
+# --------------------------------------------------------------------------
+# One fixture under two keys — the half `find_superseded` cannot see
+# --------------------------------------------------------------------------
+
+
+def test_two_spellings_of_one_club_are_recognised():
+    """Every observed split is one provider's long name against another's short.
+
+    `vfbstuttgart`/`stuttgart`, `celticglasgow`/`celtic`, `estactroyes`/`troyes`.
+    """
+    assert reconcile._same_club("vfbstuttgart", "stuttgart")
+    assert reconcile._same_club("celticglasgow", "celtic")
+    assert reconcile._same_club("estactroyes", "troyes")
+    assert reconcile._same_club("sv07elversberg", "elversberg")
+
+
+def test_accents_do_not_hide_a_split():
+    """`1fckoln` and `1fckoln` with an umlaut are one club to a reader and two
+    strings to a database. Folded for comparison only - event identity keeps
+    whatever the canonical name gives it."""
+    assert reconcile._same_club("1fck\u00f6ln", "fckoln")
+    assert reconcile._same_club("atl\u00e9ticomadrid", "atleticomadrid")
+
+
+def test_two_different_clubs_are_not_merged():
+    """The check must not collapse a real fixture into another one."""
+    assert not reconcile._same_club("arsenal", "chelsea")
+    assert not reconcile._same_club("manchestercity", "manchesterunited")
+    assert not reconcile._same_club("realmadrid", "realsociedad")
+
+
+def test_the_smaller_half_is_what_a_split_costs():
+    """A split does not merely duplicate a row - it takes a price out of the
+    market, because `predict` de-vigs whichever half it reads."""
+    split = reconcile.SplitFixture(
+        league_key="bundesliga",
+        commence_time=datetime(2026, 8, 29, 13, 30, tzinfo=UTC),
+        keys=("a", "b"),
+        books=(20, 1),
+        clubs=(("FSV Mainz 05", "FSV Mainz"),),
+    )
+
+    assert split.lost_books == 1
+
+
+def test_an_alias_suggestion_is_a_paste_ready_registry_line():
+    suggestion = reconcile.AliasSuggestion("Celtic", "Celtic Glasgow", fixtures=2)
+
+    assert suggestion.line.strip() == "Celtic: [Celtic Glasgow]"

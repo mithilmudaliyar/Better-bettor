@@ -113,6 +113,39 @@ class Pick:
         )
 
 
+def _explanations(
+    model, row, names: list[str], definition: MarketDefinition, probabilities
+) -> list[str]:
+    """Section 16's plain-English reasoning for one fixture's outcomes.
+
+    Wired here rather than into `dashboard` because this is the only place that
+    holds all four things the maths needs at once - the fitted pipeline, the
+    feature row, the column order and the class index. The dashboard reads
+    stored prediction rows and would have to retrain a model per market to say
+    anything, which is why `explain` sat unreached: every caller that wanted it
+    was the wrong caller.
+
+    Opt-in, because the loop logs a note COUNT and 96 sentences a tick would
+    bury the notes that report a problem.
+    """
+    from better_bettor.explain import contributions, reason_for
+
+    out = []
+    for index, outcome in enumerate(definition.outcomes):
+        try:
+            top = contributions(model, row.features, names, class_index=index)
+        except (TypeError, ValueError) as exc:
+            # explain refuses a non-linear pipeline rather than approximating.
+            # Say so once and keep predicting - an absent explanation must not
+            # stop a prediction being logged.
+            return [f"{row.event_key}: no explanation available - {exc}"]
+        out.append(
+            f"{row.event_key} {outcome}: "
+            + reason_for(outcome, float(probabilities[index]), top)
+        )
+    return out
+
+
 def best_offer(
     board: dict[str, dict[str, dict[str, float | None]]], outcome_name: str
 ) -> tuple[str, float] | None:
@@ -194,6 +227,7 @@ def run(
     horizon_hours: int = DEFAULT_HORIZON_HOURS,
     max_age_minutes: int = DEFAULT_MAX_QUOTE_AGE_MINUTES,
     dry_run: bool = False,
+    explain: bool = False,
 ) -> tuple[list[Pick], list[str]]:
     """Predict every upcoming fixture. Returns the picks and any notes.
 
@@ -201,6 +235,10 @@ def run(
     with no live price, a board whose market could not be translated, a team
     with no history. Section 4's rule is that these get reported, never quietly
     folded into "no picks today".
+
+    `explain=True` adds Section 16's plain-English reasoning for every outcome
+    to the notes. Off by default: the service logs a note COUNT, and 96
+    sentences a tick would bury the notes that report a problem.
     """
     definition = MARKETS[market]
     notes: list[str] = []
@@ -274,6 +312,10 @@ def run(
 
     picks: list[Pick] = []
     for row, probabilities in zip(upcoming, predicted, strict=True):
+        if explain:
+            notes.extend(
+                _explanations(model, row, names, definition, probabilities)
+            )
         if row.insufficient_history:
             notes.append(
                 f"{row.event_key}: a team has no form history — predicted, but "
@@ -459,6 +501,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="ignore quotes older than this many minutes")
     parser.add_argument("--dry-run", action="store_true",
                         help="compute and print, write nothing")
+    parser.add_argument("--explain", action="store_true",
+                        help="Section 16 reasoning for every outcome")
     args = parser.parse_args(argv)
 
     with db.connect() as conn:
@@ -469,6 +513,7 @@ def main(argv: list[str] | None = None) -> int:
             horizon_hours=args.horizon,
             max_age_minutes=args.max_quote_age,
             dry_run=args.dry_run,
+            explain=args.explain,
         )
     print(render(picks, notes))
     return 0 if picks else 1

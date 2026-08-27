@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -121,6 +122,278 @@ def find_superseded(conn, league_key: str, registry=None) -> list[Superseded]:
             )
         )
     return found
+
+
+@dataclass(frozen=True)
+class SplitFixture:
+    """One real fixture living under two event keys.
+
+    `find_superseded` cannot see this. It asks whether each stored key rebuilds
+    to ITSELF - a question about one row - and both halves answer correctly,
+    because each is internally consistent with an alias map that has no entry
+    for either name. The docstring at the top of this module names the failure
+    ("one match starts living under two identities") and the check for it was
+    never written.
+    """
+
+    league_key: str
+    commence_time: datetime
+    keys: tuple[str, str]
+    books: tuple[int, int]
+    clubs: tuple[tuple[str, str], ...]
+
+    @property
+    def lost_books(self) -> int:
+        """Books the smaller half contributes that the larger one never sees.
+
+        This is the cost, and it is not cosmetic: `predict` needs three books
+        for a consensus and de-vigs whatever it has. A split does not merely
+        duplicate a row - it takes a price out of the market.
+        """
+        return min(self.books)
+
+
+@dataclass(frozen=True)
+class AliasSuggestion:
+    """One club's two spellings, and which the archive already uses."""
+
+    canonical: str
+    alias: str
+    fixtures: int
+
+    @property
+    def line(self) -> str:
+        return f"          {self.canonical}: [{self.alias}]"
+
+
+def _fold(slug: str) -> str:
+    """Slug with accents stripped, for comparison only.
+
+    `1fckoln` and `1fckoeln` are one club to a reader and two strings to a
+    database. Used to RECOGNISE a split, never to build a key - event identity
+    keeps whatever the canonical name gives it.
+    """
+    decomposed = unicodedata.normalize("NFKD", slug)
+    return "".join(c for c in decomposed if not unicodedata.combining(c))
+
+
+def _same_club(a: str, b: str) -> bool:
+    """Whether two team slugs are spellings of one club.
+
+    Containment after accent-folding, which is what every observed split looks
+    like: one provider's long name against another's short one - `vfbstuttgart`
+    against `stuttgart`, `celticglasgow` against `celtic`, `estactroyes`
+    against `troyes`. It will not catch two spellings that share no substring,
+    and that is the honest limit: this finds splits, it does not prove none
+    remain.
+    """
+    x, y = _fold(a), _fold(b)
+    return x == y or x in y or y in x
+
+
+def _archive_slugs(cur, league_key: str) -> set[str]:
+    cur.execute(
+        """
+        SELECT DISTINCT split_part(event_key, ':', 3) FROM match_results
+        WHERE event_key LIKE %s
+        UNION
+        SELECT DISTINCT split_part(event_key, ':', 4) FROM match_results
+        WHERE event_key LIKE %s
+        """,
+        (f"{league_key}:%", f"{league_key}:%"),
+    )
+    return {slug for (slug,) in cur.fetchall()}
+
+
+def find_split_fixtures(conn, league_key: str) -> list[SplitFixture]:
+    """Fixtures stored under two keys, newest first.
+
+    Same league and the same kickoff instant, with both teams recognisable as
+    one club. Kickoff equality is what makes containment safe to lean on: two
+    different fixtures in a league rarely start at the same second, and
+    practically never with both team names substrings of each other's.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT e.event_key, e.home_team, e.away_team, e.commence_time,
+                   count(DISTINCT q.bookmaker_key) AS books
+            FROM events e
+            LEFT JOIN odds_quotes q ON q.event_key = e.event_key
+            WHERE e.league_key = %s
+            GROUP BY 1, 2, 3, 4
+            ORDER BY e.commence_time DESC
+            """,
+            (league_key,),
+        )
+        rows = cur.fetchall()
+
+    by_kickoff: dict[datetime, list[tuple]] = {}
+    for row in rows:
+        by_kickoff.setdefault(row[3], []).append(row)
+
+    found: list[SplitFixture] = []
+    for commence, group in by_kickoff.items():
+        for i, first in enumerate(group):
+            for second in group[i + 1 :]:
+                a_home, a_away = first[0].split(":")[2:4]
+                b_home, b_away = second[0].split(":")[2:4]
+                if not (_same_club(a_home, b_home) and _same_club(a_away, b_away)):
+                    continue
+                clubs = tuple(
+                    pair
+                    for pair, differs in (
+                        ((first[1], second[1]), a_home != b_home),
+                        ((first[2], second[2]), a_away != b_away),
+                    )
+                    if differs
+                )
+                found.append(
+                    SplitFixture(
+                        league_key=league_key,
+                        commence_time=commence,
+                        keys=(first[0], second[0]),
+                        books=(first[4], second[4]),
+                        clubs=clubs,
+                    )
+                )
+    return sorted(found, key=lambda f: f.commence_time, reverse=True)
+
+
+def alias_suggestions(conn, league_key: str, splits: list[SplitFixture]) -> list[AliasSuggestion]:
+    """One registry line per club, deduplicated across every split it caused.
+
+    **Canonical is whichever spelling the ARCHIVE already uses**, so a
+    prediction written today matches the result published later. A club whose
+    neither spelling is in the archive is omitted rather than guessed at:
+    choosing a canonical name decides event identity for every row after it,
+    and this module's whole purpose is that such a choice not be made by
+    accident.
+    """
+    with conn.cursor() as cur:
+        known = _archive_slugs(cur, league_key)
+
+    counts: dict[tuple[str, str], int] = {}
+    for split in splits:
+        for left, right in split.clubs:
+            pair = (left, right) if left <= right else (right, left)
+            counts[pair] = counts.get(pair, 0) + 1
+
+    out: list[AliasSuggestion] = []
+    for (left, right), fixtures in counts.items():
+        left_known = _slug_of(left) in known
+        right_known = _slug_of(right) in known
+        if left_known == right_known:
+            continue
+        canonical, alias = (left, right) if left_known else (right, left)
+        out.append(AliasSuggestion(canonical, alias, fixtures))
+    return sorted(out, key=lambda a: (-a.fixtures, a.canonical))
+
+
+def _slug_of(name: str) -> str:
+    from better_bettor.models import _slug
+
+    return _slug(name)
+
+
+@dataclass(frozen=True)
+class UnresolvedTeam:
+    """A live club spelling the archive will never produce.
+
+    The second failure mode, and the quieter one. A SPLIT costs book prices and
+    is at least visible as two rows. This costs SETTLEMENT: the prediction is
+    written under `falkirkfc`, the result arrives under `falkirk`, the join
+    finds nothing, and the prediction stays open forever. Phase A exits on
+    resolved predictions, so a market can be observed indefinitely and never
+    resolve a single one.
+
+    `registry.canonical_team` names this exact risk - "the cost of that is a
+    possible split event_key, which `unresolved_team_names` is there to
+    surface" - and the function it names was never written. This is it.
+    """
+
+    league_key: str
+    live_name: str
+    live_slug: str
+    archive_slug: str
+    fixtures: int
+
+    @property
+    def confident(self) -> bool:
+        """Whether the match is safe to apply without a human reading it.
+
+        The safe pattern is the archive slug as a PREFIX of the live one: a
+        provider has appended a suffix the archive omits - `Falkirk FC` over
+        `falkirk`, `Torino FC` over `torino`, `Bologna FC` over `bologna`. A
+        club is not renamed by having `FC` added to it.
+
+        A suffix match is not safe, and one live example proves it:
+        `espanyolbarcelona` contains `barcelona`, and Espanyol is not
+        Barcelona. Merging those would put two clubs under one identity
+        permanently and silently. `AC Milan` over `milan` is the same shape and
+        is fine - which is exactly why a person has to look, because the string
+        cannot tell them apart.
+        """
+        return _fold(self.live_slug).startswith(_fold(self.archive_slug))
+
+    @property
+    def canonical(self) -> str:
+        """A name that slugs to the ARCHIVE's spelling.
+
+        The archive is the large, immutable side: hundreds of thousands of rows
+        keyed at backfill time. Making the live spelling canonical would strand
+        every one of them, so the canonical has to be the archive's. Only the
+        slug decides identity, so this is title-cased for readability and
+        verified to slug back to the same thing.
+        """
+        pretty = self.archive_slug.title()
+        return pretty if _slug_of(pretty) == self.archive_slug else self.archive_slug
+
+    @property
+    def line(self) -> str:
+        return f'          "{self.canonical}": ["{self.live_name}"]'
+
+
+def unresolved_team_names(conn, league_key: str) -> list[UnresolvedTeam]:
+    """Live club spellings with no archive counterpart, most fixtures first.
+
+    A live slug that the archive has never carried is either a promoted club
+    the archive genuinely does not know yet, or - far more often - one club
+    under two spellings across the two sides. Only the second is fixable, and
+    it is fixable only if some archive slug is recognisably the same club, so
+    an unmatched name is reported and not aliased.
+
+    **Ambiguity is refused rather than resolved.** A live name matching two
+    archive slugs is left for a human: picking one decides event identity for
+    every row after it.
+    """
+    with conn.cursor() as cur:
+        known = _archive_slugs(cur, league_key)
+        cur.execute(
+            """
+            SELECT home_team, split_part(event_key, ':', 3) AS slug, count(*)
+            FROM events WHERE league_key = %s GROUP BY 1, 2
+            UNION ALL
+            SELECT away_team, split_part(event_key, ':', 4), count(*)
+            FROM events WHERE league_key = %s GROUP BY 1, 2
+            """,
+            (league_key, league_key),
+        )
+        rows = cur.fetchall()
+
+    seen: dict[tuple[str, str], int] = {}
+    for name, slug, count in rows:
+        seen[(name, slug)] = seen.get((name, slug), 0) + count
+
+    out: list[UnresolvedTeam] = []
+    for (name, slug), fixtures in seen.items():
+        if slug in known:
+            continue
+        matches = [candidate for candidate in known if _same_club(slug, candidate)]
+        if len(matches) != 1:
+            continue
+        out.append(UnresolvedTeam(league_key, name, slug, matches[0], fixtures))
+    return sorted(out, key=lambda t: (-t.fixtures, t.live_slug))
 
 
 def _in_latest_tick(last_quote, latest_tick, *, window_minutes: int = 60) -> bool:
@@ -235,8 +508,80 @@ def quarantine(conn, rows: list[Superseded], *, directory: Path = QUARANTINE_DIR
     return path
 
 
-def render(league_key: str, superseded: list[Superseded], synthetic: list[Superseded]) -> str:
+def render(
+    league_key: str,
+    superseded: list[Superseded],
+    synthetic: list[Superseded],
+    splits: list[SplitFixture] | None = None,
+    suggestions: list[AliasSuggestion] | None = None,
+    unresolved: list[UnresolvedTeam] | None = None,
+) -> str:
     lines = [f"Registry reconciliation — {league_key}", ""]
+    splits = splits or []
+    suggestions = suggestions or []
+    unresolved = unresolved or []
+
+    if splits:
+        lost = sum(split.lost_books for split in splits)
+        lines += [
+            f"  {len(splits)} fixture(s) are stored under TWO event keys, costing",
+            f"  {lost} book price(s) that never reach the consensus.",
+            (
+                "  Each half is internally consistent, which is why the check above "
+                "passes on both — one club, two provider spellings, no alias."
+            ),
+            "",
+        ]
+        for split in splits[:8]:
+            lines.append(
+                f"    {split.keys[0]}  ({split.books[0]} book(s))"
+            )
+            lines.append(
+                f"    {split.keys[1]}  ({split.books[1]} book(s))"
+            )
+            lines.append("")
+        if len(splits) > 8:
+            lines.append(f"    ... and {len(splits) - 8} more")
+            lines.append("")
+
+    if suggestions:
+        lines += [
+            "  Add these under this league's `team_aliases` in config/registry.yaml.",
+            (
+                "  Canonical is the spelling the ARCHIVE already uses, so a prediction"
+                "  written today matches the result published later:"
+            ),
+            "",
+        ]
+        lines += [suggestion.line for suggestion in suggestions]
+        lines.append("")
+        # NOT the `unresolved` parameter, which is a different finding: these
+        # are SPLITS whose two spellings are both absent from the archive, so
+        # no canonical can be derived. Shadowing the parameter here silently
+        # disabled the panel below until the output was read.
+        unaliasable = [
+            split
+            for split in splits
+            if not any(
+                club in (s.canonical, s.alias)
+                for pair in split.clubs
+                for club in pair
+                for s in suggestions
+            )
+        ]
+        if unaliasable:
+            lines += [
+                (
+                    f"  {len(unaliasable)} split(s) have NEITHER spelling in the "
+                    "archive."
+                ),
+                (
+                    "  No canonical name is suggested for those: choosing one "
+                    "decides event identity for every row after it, and this "
+                    "module exists so that choice is not made by accident."
+                ),
+                "",
+            ]
     live = [row for row in superseded if row.is_live]
     stale = [row for row in superseded if not row.is_live]
 
@@ -279,6 +624,37 @@ def render(league_key: str, superseded: list[Superseded], synthetic: list[Supers
             lines.append(f"    ... and {len(synthetic) - 8} more")
         lines.append("")
 
+    if unresolved:
+        confident = [team for team in unresolved if team.confident]
+        review = [team for team in unresolved if not team.confident]
+        lines += [
+            f"  {len(unresolved)} live club spelling(s) the archive never produces.",
+            "  These do not split anything - they stop SETTLEMENT: the prediction",
+            "  is written under one key, the result arrives under another, the join",
+            "  finds nothing, and the prediction stays open forever.",
+            "",
+        ]
+        if confident:
+            lines += [
+                f"  {len(confident)} are the archive's name plus a suffix, safe to add:",
+                "",
+            ]
+            lines += [team.line for team in confident]
+            lines.append("")
+        if review:
+            lines += [
+                f"  {len(review)} match only at the END of the name, and A PERSON",
+                "  MUST READ THEM. 'AC Milan' over 'milan' is right; 'Espanyol",
+                "  Barcelona' over 'barcelona' is two clubs merged forever. The",
+                "  string cannot tell them apart, so nothing is suggested:",
+                "",
+            ]
+            lines += [
+                f"    {team.live_name}  ->  archive slug {team.archive_slug!r}"
+                for team in review
+            ]
+            lines.append("")
+
     if not superseded and not synthetic:
         lines.append("  every stored event rebuilds to its own key. Nothing to reconcile.")
     else:
@@ -305,7 +681,14 @@ def main(argv: list[str] | None = None) -> int:
     with db.connect() as conn:
         superseded = find_superseded(conn, args.league)
         synthetic = find_synthetic(conn) if args.include_synthetic else []
-        print(render(args.league, superseded, synthetic))
+        splits = find_split_fixtures(conn, args.league)
+        suggestions = alias_suggestions(conn, args.league, splits)
+        unresolved = unresolved_team_names(conn, args.league)
+        print(
+            render(
+                args.league, superseded, synthetic, splits, suggestions, unresolved
+            )
+        )
 
         if args.quarantine:
             live = [row for row in superseded if row.is_live]

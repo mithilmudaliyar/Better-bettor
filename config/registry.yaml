@@ -60,6 +60,12 @@ sports:
           Leicester City: [Leicester]
           Ipswich Town: [Ipswich]
           Hull City: [Hull]
+          # Promoted for 2026/27, and the only live EPL club with no archive
+          # counterpart. football-data spells it "Coventry" (644 efl_champ rows
+          # under that slug); the live board says "Coventry City". Without this
+          # the season's results key differently from its predictions and none
+          # of them can ever settle.
+          Coventry City: [Coventry]
           Sheffield United: [Sheffield Utd]
           West Bromwich Albion: [West Brom]
           Queens Park Rangers: [QPR]
@@ -107,6 +113,32 @@ sports:
 
       efl_champ:
         display_name: EFL Championship
+        # Added 2026-08-26, generated from `reconcile <league>`. Only `epl`
+        # had this block, and every other league was paying for it twice: one
+        # club under two provider spellings SPLIT a fixture across two event
+        # keys (65 fixtures, 65 book prices that never reached a consensus),
+        # and a live spelling the archive never produces means the result can
+        # never join the prediction, so it never settles at all.
+        #
+        # Canonical is always the spelling the ARCHIVE uses. The archive is the
+        # large immutable side - making the live spelling canonical would
+        # strand every backfilled row.
+        team_aliases:
+          "Birmingham": ["Birmingham City"]
+          "Blackburn": ["Blackburn Rovers"]
+          "Bolton": ["Bolton Wanderers"]
+          "Cardiff": ["Cardiff City"]
+          "Charlton": ["Charlton Athletic"]
+          "Derby": ["Derby County"]
+          "Middlesbrough": ["Middlesbrough FC"]
+          "Norwich": ["Norwich City"]
+          "Preston": ["Preston North End"]
+          "Stoke": ["Stoke City"]
+          "Swansea": ["Swansea City"]
+          "Watford": ["Watford FC"]
+          "Westbrom": ["West Bromwich Albion"]
+          "Westham": ["West Ham United"]
+          "Wrexham": ["Wrexham AFC"]
         provider_keys:
           odds_api_io: england-championship
           the_odds_api: soccer_efl_champ
@@ -152,6 +184,33 @@ sports:
 
       efl_league_one:
         display_name: EFL League One
+        # Added 2026-08-26, generated from `reconcile <league>`. Only `epl`
+        # had this block, and every other league was paying for it twice: one
+        # club under two provider spellings SPLIT a fixture across two event
+        # keys (65 fixtures, 65 book prices that never reached a consensus),
+        # and a live spelling the archive never produces means the result can
+        # never join the prediction, so it never settles at all.
+        #
+        # Canonical is always the spelling the ARCHIVE uses. The archive is the
+        # large immutable side - making the live spelling canonical would
+        # strand every backfilled row.
+        team_aliases:
+          "AFC Wimbledon": ["Wimbledon"]
+          "Bradford": ["Bradford City"]
+          "Burton": ["Burton Albion"]
+          "Cambridge": ["Cambridge United"]
+          "Doncaster": ["Doncaster Rovers"]
+          "Huddersfield": ["Huddersfield Town"]
+          "Leicester": ["Leicester City"]
+          "Leyton Orient": ["Leyton Orient London"]
+          "Luton": ["Luton Town"]
+          "Mansfield": ["Mansfield Town"]
+          "Peterboro": ["Peterborough United"]
+          "Plymouth": ["Plymouth Argyle"]
+          "Stevenage": ["Stevenage FC"]
+          "Stockport": ["Stockport County FC"]
+          "Wigan": ["Wigan Athletic"]
+          "Wycombe": ["Wycombe Wanderers"]
         provider_keys:
           odds_api_io: england-league-one
           the_odds_api: soccer_england_league1
@@ -178,6 +237,32 @@ sports:
 
       efl_league_two:
         display_name: EFL League Two
+        # Added 2026-08-26, generated from `reconcile <league>`. Only `epl`
+        # had this block, and every other league was paying for it twice: one
+        # club under two provider spellings SPLIT a fixture across two event
+        # keys (65 fixtures, 65 book prices that never reached a consensus),
+        # and a live spelling the archive never produces means the result can
+        # never join the prediction, so it never settles at all.
+        #
+        # Canonical is always the spelling the ARCHIVE uses. The archive is the
+        # large immutable side - making the live spelling canonical would
+        # strand every backfilled row.
+        team_aliases:
+          "Accrington": ["Accrington Stanley"]
+          "Barnet": ["Barnet FC"]
+          "Cheltenham": ["Cheltenham Town"]
+          "Crewe": ["Crewe Alexandra"]
+          "Exeter": ["Exeter City", "Exeter City Reserve"]
+          "Grimsby": ["Grimsby Town"]
+          "Northampton": ["Northampton Town"]
+          "Oldham": ["Oldham Athletic"]
+          "Rochdale": ["Rochdale AFC"]
+          "Rotherham": ["Rotherham United"]
+          "Salford": ["Salford City"]
+          "Swindon": ["Swindon Town"]
+          "Tranmere": ["Tranmere Rovers"]
+          "Walsall": ["Walsall FC"]
+          "York": ["York City", "York City FC"]
         provider_keys:
           odds_api_io: england-league-two
           the_odds_api: soccer_england_league2
@@ -204,6 +289,26 @@ sports:
 
       scottish_prem:
         display_name: Scottish Premiership
+        # Added 2026-08-26, generated from `reconcile <league>`. Only `epl`
+        # had this block, and every other league was paying for it twice: one
+        # club under two provider spellings SPLIT a fixture across two event
+        # keys (65 fixtures, 65 book prices that never reached a consensus),
+        # and a live spelling the archive never produces means the result can
+        # never join the prediction, so it never settles at all.
+        #
+        # Canonical is always the spelling the ARCHIVE uses. The archive is the
+        # large immutable side - making the live spelling canonical would
+        # strand every backfilled row.
+        team_aliases:
+          "Aberdeen": ["Aberdeen FC"]
+          "Celtic": ["Celtic Glasgow"]
+          "Dundee": ["Dundee FC"]
+          "Falkirk": ["Falkirk F.C.", "Falkirk FC"]
+          "Hibernian": ["Hibernian FC"]
+          "Kilmarnock": ["Kilmarnock FC"]
+          "Motherwell": ["Motherwell FC"]
+          "St Johnstone": ["St Johnstone FC"]
+          "St Mirren": ["St Mirren FC"]
         provider_keys:
           odds_api_io: scotland-premiership
           the_odds_api: soccer_spl
@@ -230,6 +335,24 @@ sports:
 
       la_liga:
         display_name: Spanish La Liga
+        # Added 2026-08-26, generated from `reconcile <league>`. Only `epl`
+        # had this block, and every other league was paying for it twice: one
+        # club under two provider spellings SPLIT a fixture across two event
+        # keys (65 fixtures, 65 book prices that never reached a consensus),
+        # and a live spelling the archive never produces means the result can
+        # never join the prediction, so it never settles at all.
+        #
+        # Canonical is always the spelling the ARCHIVE uses. The archive is the
+        # large immutable side - making the live spelling canonical would
+        # strand every backfilled row.
+        team_aliases:
+          "Alaves": ["Alavés"]
+          "Celta": ["Celta Vigo"]
+          "Elche": ["Elche CF"]
+          "Levante": ["Levante UD"]
+          "Malaga": ["Malaga CF", "Málaga"]
+          "Osasuna": ["CA Osasuna"]
+          "Villarreal": ["Villarreal CF"]
         provider_keys:
           odds_api_io: spain-laliga
           the_odds_api: soccer_spain_la_liga
@@ -256,6 +379,23 @@ sports:
 
       bundesliga:
         display_name: German Bundesliga
+        # Added 2026-08-26, generated from `reconcile <league>`. Only `epl`
+        # had this block, and every other league was paying for it twice: one
+        # club under two provider spellings SPLIT a fixture across two event
+        # keys (65 fixtures, 65 book prices that never reached a consensus),
+        # and a live spelling the archive never produces means the result can
+        # never join the prediction, so it never settles at all.
+        #
+        # Canonical is always the spelling the ARCHIVE uses. The archive is the
+        # large immutable side - making the live spelling canonical would
+        # strand every backfilled row.
+        team_aliases:
+          "Augsburg": ["FC Augsburg"]
+          "FC Koln": ["1. FC Köln"]
+          "Freiburg": ["SC Freiburg"]
+          "Hamburg": ["Hamburger SV"]
+          "Schalke 04": ["FC Schalke 04"]
+          "Stuttgart": ["VfB Stuttgart"]
         provider_keys:
           odds_api_io: germany-bundesliga
           the_odds_api: soccer_germany_bundesliga
@@ -282,6 +422,33 @@ sports:
 
       serie_a:
         display_name: Italian Serie A
+        # Added 2026-08-26, generated from `reconcile <league>`. Only `epl`
+        # had this block, and every other league was paying for it twice: one
+        # club under two provider spellings SPLIT a fixture across two event
+        # keys (65 fixtures, 65 book prices that never reached a consensus),
+        # and a live spelling the archive never produces means the result can
+        # never join the prediction, so it never settles at all.
+        #
+        # Canonical is always the spelling the ARCHIVE uses. The archive is the
+        # large immutable side - making the live spelling canonical would
+        # strand every backfilled row.
+        team_aliases:
+          "Atalanta": ["Atalanta BC"]
+          "Bologna": ["Bologna FC"]
+          "Cagliari": ["Cagliari Calcio"]
+          "Como": ["Como 1907"]
+          "Fiorentina": ["ACF Fiorentina"]
+          "Frosinone": ["Frosinone Calcio"]
+          "Genoa": ["Genoa CFC"]
+          "Lazio": ["SS Lazio"]
+          "Lecce": ["US Lecce"]
+          "Monza": ["AC Monza"]
+          "Napoli": ["SSC Napoli"]
+          "Parma": ["Parma Calcio"]
+          "Sassuolo": ["Sassuolo Calcio"]
+          "Torino": ["Torino FC"]
+          "Udinese": ["Udinese Calcio"]
+          "Venezia": ["Venezia FC"]
         provider_keys:
           odds_api_io: italy-serie-a
           the_odds_api: soccer_italy_serie_a
@@ -308,6 +475,26 @@ sports:
 
       ligue_1:
         display_name: French Ligue 1
+        # Added 2026-08-26, generated from `reconcile <league>`. Only `epl`
+        # had this block, and every other league was paying for it twice: one
+        # club under two provider spellings SPLIT a fixture across two event
+        # keys (65 fixtures, 65 book prices that never reached a consensus),
+        # and a live spelling the archive never produces means the result can
+        # never join the prediction, so it never settles at all.
+        #
+        # Canonical is always the spelling the ARCHIVE uses. The archive is the
+        # large immutable side - making the live spelling canonical would
+        # strand every backfilled row.
+        team_aliases:
+          "Angers": ["Angers SCO"]
+          "Auxerre": ["AJ Auxerre"]
+          "Le Havre": ["Le Havre AC"]
+          "Lemans": ["Le Mans FC"]
+          "Lille": ["Lille OSC"]
+          "Marseille": ["Olympique Marseille"]
+          "Strasbourg": ["Strasbourg Alsace"]
+          "Toulouse": ["Toulouse FC"]
+          "Troyes": ["ESTAC Troyes"]
         provider_keys:
           odds_api_io: france-ligue-1
           the_odds_api: soccer_france_ligue_one

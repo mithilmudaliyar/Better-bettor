@@ -1379,6 +1379,124 @@ absence is the only difference.
 challenger has ever been promoted, so there has never been a version transition
 to record. The two entries in the quarantine log are the whole history, and both
 are refusals.
+
+
+### Section 16 was built, tested, and had no caller
+
+`explain.py` — Phase 5's exact-SHAP-without-shap module — was reached by
+nothing. No CLI, no import outside its own tests. The only mention of it in the
+package was `dashboard.py`'s docstring claiming to compose it. Section 16 asks
+that every pick get plain-language reasoning; no pick got one.
+
+**Why it sat unreached is the useful part: every caller that wanted it was the
+wrong caller.** The maths needs four things at once — the fitted pipeline, the
+feature row, the column order and the class index — and `dashboard` has none of
+them. It reads stored prediction rows, so wiring it there means retraining a
+model per market to produce a sentence.
+
+`predict` holds all four already, at the moment it predicts. So `--explain`
+lives there, costs no retraining and no schema column, and is **opt-in**: the
+service logs a note count, and 96 sentences a tick would bury the notes that
+report a problem.
+
+```
+$ predict epl --dry-run --explain
+Model puts Away at 61.0%, mainly because of the cross-book consensus leaning
+to the away side, despite ratings that favour the away side outright.
+```
+
+**And it immediately earned its place.** The first run printed *"Model puts
+Draw at 63.9%, mainly because of a well-rested away side"* — a nonsense number
+driven by a rest-days feature, on a fixture where everything else was imputed.
+Chasing it found the alias defect above, which had been costing eight leagues
+every fixture for as long as they have been registered.
+### Eight leagues were splitting every fixture in two, and the guard for it was a docstring
+
+**The biggest defect found so far, and it was found by reading a plain-English
+explanation.** Section 16's `explain` — itself unreached, see below — produced
+"Model puts Draw at 63.9%, mainly because of a well-rested away side" for a
+Coventry fixture. Chasing why the draw was so high led here.
+
+**`epl` was the only league with a `team_aliases` block.** The other eight had
+none at all, so cloudbet's spelling and the-odds-api's spelling of one club
+produced two different `event_key`s for one fixture:
+
+```
+bundesliga:2026-08-29:fsvmainz05:scpaderborn     20 books  (the_odds_api)
+bundesliga:2026-08-29:fsvmainz:scpaderborn07      1 book   (cloudbet)
+```
+
+Same kickoff, same match. **65 fixtures across eight leagues, and 65 book prices
+that never reached a consensus** — because `predict` de-vigs whichever half it
+reads and never sees the other.
+
+**Two distinct failure modes, and the second is the worse one.**
+
+| mode | what it costs | how visible |
+|---|---|---|
+| **Split**: two live keys for one fixture | book prices dropped from the consensus | two rows, if you look |
+| **Archive mismatch**: a live key the archive will never produce | **settlement** — the result arrives under another key, the join finds nothing, and the prediction stays open forever | nothing at all |
+
+Phase A exits on *resolved* predictions. A market in mode 2 can be observed
+indefinitely and never resolve one.
+
+**`reconcile` could not see either, and its own docstring describes both.** It
+asks whether each stored key rebuilds to *itself* — a question about one row —
+and both halves of a split answer correctly, each internally consistent with an
+alias map that has no entry for either name. It reported "nothing to reconcile"
+on all nine leagues while this was happening.
+
+**And the guard for mode 2 was named in a docstring and never written.**
+`registry.canonical_team` says: *"the cost of that is a possible split
+event_key, which `unresolved_team_names` is there to surface."* `grep` finds
+that name once, in that sentence. The function did not exist. It does now.
+
+**What was applied, and what deliberately was not.** Canonical is always the
+spelling the **archive** uses — the archive is the large immutable side, and
+making the live spelling canonical would strand every backfilled row. Aliases
+were generated from the database, never typed:
+
+| | applied | left for a human |
+|---|---|---|
+| split pairs (both spellings seen live, same kickoff) | 53 | 12 (neither spelling in the archive) |
+| archive mismatches | 82 (archive name **plus a suffix**) | 35 (match only at the END) |
+
+**The 35 are refused for a reason one live example proves.** `espanyolbarcelona`
+contains `barcelona`, and **Espanyol is not Barcelona**. `AC Milan` over `milan`
+is the same string shape and is correct. Nothing distinguishes them but
+knowing football, so the report names them and suggests nothing — merging two
+clubs under one identity is silent, permanent, and would corrupt every row
+after it.
+
+**Verified live, not asserted.** One ingest each:
+
+- Scottish Premiership: **9 of 11** split fixtures merged onto one key, 16-18
+  books where they had been 15+1.
+- Bundesliga: Bayern v Stuttgart and Köln v Hoffenheim went to **21 books** from
+  20+1. The two still split are Elversberg and Paderborn — promoted clubs the
+  archive does not carry, which is precisely the category the tool refused to
+  guess at.
+
+**Three things this corrects in the numbers above.**
+
+1. **The 68% fixture-to-prediction conversion was measuring phantoms.** The
+   cloudbet-only half of a split is an event with one book, counted as a
+   fixture that failed to convert. Bundesliga's "10 fixtures, 6 predicted" was
+   6 real fixtures and 4 phantoms — 100%, not 60%. The Phase A projection is
+   more pessimistic than stated, again.
+2. **`reconcile` reporting "nothing to reconcile" on 2026-08-26** — recorded
+   earlier the same day — was true and meaningless.
+3. **Coventry City is the only live EPL club with no archive counterpart.**
+   Promoted for 2026/27; football-data spells it `coventry` (644 efl_champ rows
+   under that slug), the board says `Coventry City`. Every prediction on their
+   season would have failed to settle.
+
+**The pattern, now stated as a rule.** Three times today the component that
+would have caught a defect turned out not to run: the fetcher never asked for
+`totals`, `explain` had no caller, `unresolved_team_names` was a sentence. **A
+guard that is described but not invoked is indistinguishable from a guard that
+found nothing** — and this codebase writes such good docstrings that the
+description reads like evidence.
 ### Known issues — open
 
 **6 duplicate Phase A prediction rows in the working database** (15 rows, 9
