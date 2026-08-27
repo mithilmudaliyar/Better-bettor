@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**618 tests passing, lint clean** (2026-08-26). Delivery item 10 (Telegram) is
+**626 tests passing, lint clean** (2026-08-26). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -35,6 +35,13 @@ totals outcomes in one tick** where every prior tick logged zero. It cost the
 cadence — the provider bills regions × markets, so the interval went 14h →
 **28h**. See "The market that was registered, modelled, backtested — and never
 fetched".
+
+**And eight of the nine leagues were splitting every fixture across two event
+keys** — `epl` was the only league with a `team_aliases` block. 65 fixtures, 65
+book prices never reaching a consensus, plus a quieter mode where a live key the
+archive never produces means a prediction can never settle at all. 135 aliases
+applied, 47 left for a human because merging two clubs is silent and permanent.
+See "Eight leagues were splitting every fixture in two".
 
 **Delivery item 11 (next sport) is audited and still blocked, but less so** —
 basketball is the choice (NBA results are free back to 1990; NHL results are
@@ -1498,6 +1505,27 @@ guard that is described but not invoked is indistinguishable from a guard that
 found nothing** — and this codebase writes such good docstrings that the
 description reads like evidence.
 ### Known issues — open
+
+**47 team-alias decisions need a human, and they are the only reason eight
+leagues are not fully merged** (2026-08-26). `reconcile <league>` lists them:
+
+- **35 archive mismatches that match only at the END of the name.** `AC Milan`
+  over `milan` is right; `Espanyol Barcelona` over `barcelona` merges two clubs
+  forever. Nothing but knowing football separates them, so nothing is suggested.
+- **12 split fixtures where NEITHER spelling is in the archive** — promoted
+  clubs like Elversberg and Paderborn. A canonical name has to be chosen before
+  they can merge, and choosing one decides event identity for every row after.
+
+Until they are resolved those fixtures keep losing one book from the consensus,
+and any prediction on them cannot settle. Nothing is guessed in the meantime,
+which is the intended behaviour rather than a workaround.
+
+**Stored events under superseded keys are not deleted.** Applying the aliases
+made ~100 existing rows rebuild to a different key; `reconcile --quarantine`
+archives them to JSON and then deletes, and that is **the user's call**, as the
+duplicate Phase A rows below are. The live path already writes the merged key,
+so this is residue, not an active defect.
+
 
 **6 duplicate Phase A prediction rows in the working database** (15 rows, 9
 distinct `idempotency_key`s), written by the four `cycle` runs that predated the
