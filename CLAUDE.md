@@ -1044,9 +1044,10 @@ validated is exactly what Section 23 item 0 exists to catch before it is written
   attached. The quarter- and integer-line remainder still needs fractional
   settlement states; it is recorded as understood rather than pending, because
   it buys access to a market whose price says nothing.
-- **Find a signal the market has not already absorbed.** **Four** independent
+- **Find a signal the market has not already absorbed.** **Six** independent
   attempts have now failed in the same direction, which is itself the strongest
-  result the project has:
+  result the project has — and every unblocked public-data candidate is now
+  screened:
 
   | attempt | verdict |
   |---|---|
@@ -1054,10 +1055,13 @@ validated is exactly what Section 23 item 0 exists to catch before it is written
   | Line movement as a training target | out-of-sample R² ~0, **negative in six of nine** |
   | Team news (53,813 absences) | +0.0002 log loss — **because the line already moves with injuries**, corr +0.105, p=8.9e-11 |
   | The Asian handicap line's own bias | real at **2.5σ** (cover 0.4838, n=5,945) and worth **+0.27% ± 1.26%** once priced |
+  | Promoted/relegated handling | the suspected weakness is **not there** — model is relatively *best* on low-experience rows |
+  | Per-book bias | sharpest-to-dullest spread is **0.0026** against a 0.008-0.012 vig |
 
-  These are four different kinds of public information — three of them
-  features, the fourth a market-structure bias with no model involved at all —
-  and the market has absorbed every one. Assume the next public-data candidate
+  These are six different kinds of public information — features, a
+  market-structure bias, a suspected weakness that turned out not to exist, and
+  the differences between the books themselves — and not one of them is worth
+  the spread. Assume the next public-data candidate
   will score the same and demand evidence before spending on it.
 
   **The screening test, which is cheap and should come first every time:** ask
@@ -1125,8 +1129,34 @@ validated is exactly what Section 23 item 0 exists to catch before it is written
      Pooled to n=325 it is −0.0014. A promoted-team fix built on the first
      number would have been built on nothing.
 
-  5. Per-book bias — still unscreened, and the only remaining public-data
-     candidate. Expect it to score like the rest, and screen before building.
+  5. ~~Per-book bias~~ **screened 2026-08-25, and there is nothing to bet.**
+     De-vigged opening h2h log loss per book, on the **41,973 matches every one
+     of the six archive books priced in full** — like for like, so no book is
+     flattered by skipping hard fixtures:
+
+     | book | log loss | vs best |
+     |---|---|---|
+     | **pinnacle** | **0.9989** | — |
+     | vcbet | 0.9994 | +0.0004 |
+     | bet365 | 0.9995 | +0.0006 |
+     | bwin | 1.0003 | +0.0014 |
+     | williamhill | 1.0004 | +0.0015 |
+     | interwetten | 1.0015 | +0.0026 |
+     | six-book CONSENSUS | 0.9996 | +0.0007 |
+
+     **The entire spread from sharpest book to dullest is 0.0026**, against a vig
+     of ~0.008–0.012 per outcome. Books really do differ, consistently and in a
+     stable order — and perfectly exploiting the dullest one is three to five
+     times inside the spread. Fifth candidate, fifth time the same shape.
+
+     Two by-products worth keeping. **`BENCHMARK_BOOK = "pinnacle"` is now
+     measured rather than asserted** — features.py called it "the sharpest line
+     in this archive" and it is, by 0.0004. And **the six-book consensus is
+     *worse* than Pinnacle alone** (0.9996 vs 0.9989); `consensus_prob_*` is used
+     regardless because Pinnacle is not on the live board at all (Phase 3), so
+     the consensus is what survives the trip to production. **That substitution
+     costs 0.0007 log loss** — about 5% of the model's 0.0134 gap to the market
+     on EPL h2h, so it is not the explanation for the gap.
   6. ~~Closing-line consensus as a training target~~ and ~~team news~~: closed,
      numbers above.
 - ~~La Liga totals is worth one look~~ **looked at, and diagnosed. The features

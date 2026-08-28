@@ -142,6 +142,25 @@ OUTCOMES = MARKETS[MATCH_ODDS].outcomes
 
 # The sharpest line in this archive and the Section 19 CLV reference, so it is
 # the benchmark the model is measured against rather than just another book.
+#
+# "Sharpest" is measured, not assumed. De-vigged opening h2h log loss on the
+# 41,973 matches every one of the six archive books priced in full - like for
+# like, so no book is flattered by skipping the hard fixtures:
+#
+#     pinnacle 0.9989 | vcbet 0.9994 | bet365 0.9995
+#     bwin 1.0003 | williamhill 1.0004 | interwetten 1.0015
+#     six-book CONSENSUS 0.9996
+#
+# Two things follow. Pinnacle wins, so the choice below is right. And the whole
+# spread from sharpest to dullest is 0.0026 - far inside the ~0.008-0.012 vig
+# per outcome - which is why there is no per-book bias worth betting.
+#
+# The third is about this module: the six-book consensus scores 0.9996, WORSE
+# than Pinnacle alone. `consensus_prob_*` is used anyway because Pinnacle is not
+# on the live board at all (Phase 3), so the consensus is what survives the trip
+# to production. The price of that substitution is 0.0007 log loss - about 5% of
+# the model's 0.0134 gap to the market on EPL h2h, so it is not the explanation
+# for the gap.
 BENCHMARK_BOOK = "pinnacle"
 
 # football-data.co.uk ships Max/Avg columns that are aggregates over the real
