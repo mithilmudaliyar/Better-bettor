@@ -16,7 +16,11 @@ watch. Those two are easy to confuse when a board is showing fifty of them.
 Every market therefore lands in one of four states, and the boundaries between
 them are the point:
 
-  MODELLED            translated, and the model factory has a definition
+  MODELLED            translated, modelled, and priced by enough books to
+                      actually produce a prediction
+  NO_CONSENSUS        translated and modelled, but priced by fewer books than
+                      `predict` needs - so it is quoted, green on every other
+                      axis, and has never produced a prediction
   TRANSLATED          translated, no definition yet - work, not a blocker
   NO_HISTORY          translated, and the archive has never carried it, so it
                       cannot be walk-forward validated at all
@@ -27,6 +31,17 @@ them are the point:
 UNTRANSLATED is deliberately not merged into NO_HISTORY. One says the archive
 lacks the past; the other says we have not read the present. The first is a data
 problem nobody here can fix, the second is a line in `canonical.MARKET_ALIASES`.
+
+**NO_CONSENSUS exists because this report once graded `totals` MODELLED while it
+had never produced a single prediction on any league.** Every axis the report
+checked was green - translated, modelled, archive history, quotes arriving. The
+axis it did not check is the one `predict` enforces: how many distinct books
+price the market. the-odds-api was never asked for totals, so cloudbet's single
+quote was the whole market, two short of MIN_BOOKS_FOR_CONSENSUS, and every
+fixture was declined silently. A market is live only when the registry, the
+translator AND the fetcher all name it, and a listing keyed on what arrived
+cannot see the fetcher's half - it can only see the book count that half
+produces. So the book count is what this counts.
 """
 
 from __future__ import annotations
@@ -41,6 +56,7 @@ from dotenv import load_dotenv
 
 from better_bettor.canonical import MARKET_ALIASES
 from better_bettor.features import MARKETS
+from better_bettor.predict import MIN_BOOKS_FOR_CONSENSUS
 from better_bettor.registry import load_registry
 
 DEFAULT_WINDOW_HOURS = 6
@@ -48,6 +64,10 @@ DEFAULT_WINDOW_HOURS = 6
 
 class Support(Enum):
     MODELLED = "modelled"
+    # Green on every other axis and structurally incapable of predicting. Kept
+    # separate from MODELLED because that is exactly the confusion that let
+    # `totals` sit dead on nine leagues while this report called it fine.
+    NO_CONSENSUS = "modelled, too few books"
     TRANSLATED = "translated, not modelled"
     NO_HISTORY = "no archive history"
     # Distinct from NO_HISTORY: this league has no archive rows at all, so
@@ -62,6 +82,19 @@ class MarketSupport:
 
     provider_key: str
     quotes: int
+    # Books pricing this market. For a TRANSLATED market that means books
+    # pricing the canonical market across every provider key that maps to it,
+    # because that is the population `predict` de-vigs and therefore the number
+    # that decides whether the market predicts at all. Showing the per-key count
+    # instead put "1 book" next to "modelled" on a healthy row - which is what
+    # the defect this state exists for looked like, so the column would have
+    # raised a false alarm about the exact thing it was added to detect.
+    #
+    # None means NOT MEASURED, and it is not 0. A caller that did not count
+    # books has not discovered an unpriced market, and grading it as one would
+    # be Section 4's forbidden substitution - a failure to observe collapsing
+    # into an observation of nothing.
+    books: int | None
     canonical_key: str | None
     archive_rows: int
     support: Support
@@ -70,6 +103,12 @@ class MarketSupport:
     def blocker(self) -> str:
         return {
             Support.MODELLED: "none - this market is in the pipeline",
+            Support.NO_CONSENSUS: (
+                f"only {self.books} book(s) price it, against the "
+                f"{MIN_BOOKS_FOR_CONSENSUS} `predict` requires. Nothing is wrong "
+                "with the model or the archive - a provider is not being asked "
+                "for this market, or has stopped quoting it"
+            ),
             Support.TRANSLATED: (
                 "no MarketDefinition. Archive history exists, so this is a "
                 "model-factory entry away from being backtestable"
@@ -91,7 +130,9 @@ class MarketSupport:
 
 
 def classify(
-    live_counts: dict[str, int], archive_counts: dict[str, int]
+    live_counts: dict[str, int],
+    archive_counts: dict[str, int],
+    book_counts: dict[str, int] | None = None,
 ) -> list[MarketSupport]:
     """Classify every live market key, busiest first.
 
@@ -108,18 +149,28 @@ def classify(
     # look successfully" into "the market has no past", which is the one
     # substitution Section 4 exists to prevent.
     archive_known = bool(archive_counts)
+    books_known = book_counts is not None
+    books_by_key = book_counts or {}
 
     out: list[MarketSupport] = []
     for provider_key, quotes in live_counts.items():
         canonical_key = MARKET_ALIASES.get(provider_key)
+        books = books_by_key.get(provider_key, 0) if books_known else None
         if canonical_key is None:
             out.append(
-                MarketSupport(provider_key, quotes, None, 0, Support.UNTRANSLATED)
+                MarketSupport(provider_key, quotes, books, None, 0, Support.UNTRANSLATED)
             )
             continue
         archive_rows = archive_counts.get(canonical_key, 0)
+        if books_known:
+            # Summed across the canonical market, not this one provider key: two
+            # providers quoting the same market under different names are two
+            # sources of consensus, not one each.
+            books = _canonical_books(canonical_key, live_counts, books_by_key)
         if canonical_key in MARKETS:
             support = Support.MODELLED
+            if books_known and books < MIN_BOOKS_FOR_CONSENSUS:
+                support = Support.NO_CONSENSUS
         elif archive_rows > 0:
             support = Support.TRANSLATED
         elif archive_known:
@@ -127,9 +178,30 @@ def classify(
         else:
             support = Support.ARCHIVE_UNKNOWN
         out.append(
-            MarketSupport(provider_key, quotes, canonical_key, archive_rows, support)
+            MarketSupport(
+                provider_key, quotes, books, canonical_key, archive_rows, support
+            )
         )
     return sorted(out, key=lambda m: (-m.quotes, m.provider_key))
+
+
+def _canonical_books(
+    canonical_key: str, live_counts: dict[str, int], books_by_key: dict[str, int]
+) -> int:
+    """Books pricing one canonical market, across every provider key for it.
+
+    An upper bound, and deliberately so: it sums per-provider-key counts rather
+    than de-duplicating book identities across providers, which the stored rows
+    cannot do reliably (CLAUDE.md records `888Sport` and `sport888` as a
+    suspected single operator under two unnormalised keys). Over-counting here
+    makes the report SAY CONSENSUS slightly too readily, never too rarely - so a
+    market this flags as NO_CONSENSUS really is one.
+    """
+    return sum(
+        books_by_key.get(key, 0)
+        for key in live_counts
+        if MARKET_ALIASES.get(key) == canonical_key
+    )
 
 
 def archive_only(
@@ -149,11 +221,21 @@ def archive_only(
     )
 
 
-def live_market_counts(conn, league_key: str, *, hours: int) -> dict[str, int]:
+def live_market_counts(
+    conn, league_key: str, *, hours: int
+) -> tuple[dict[str, int], dict[str, int]]:
+    """Quotes and DISTINCT BOOKS per provider market key, over the window.
+
+    Both, from one scan, because they answer different questions and only the
+    second one predicts. A market can carry thousands of quotes from a single
+    book - `totals` did, on nine leagues, for as long as it has existed here -
+    and quote volume looks like health right up until `predict` counts the
+    books and declines.
+    """
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT q.market_key, count(*)
+            SELECT q.market_key, count(*), count(DISTINCT q.bookmaker_key)
             FROM odds_quotes q
             JOIN events e ON e.event_key = q.event_key
             WHERE e.league_key = %s
@@ -162,7 +244,11 @@ def live_market_counts(conn, league_key: str, *, hours: int) -> dict[str, int]:
             """,
             (league_key, hours),
         )
-        return dict(cur.fetchall())
+        rows = cur.fetchall()
+    return (
+        {key: quotes for key, quotes, _ in rows},
+        {key: books for key, _, books in rows},
+    )
 
 
 def archive_market_counts(conn, league_key: str) -> dict[str, int]:
@@ -221,17 +307,41 @@ def render(
     lines += [
         f"    {counts[state]:>3}  {state.value}" for state in Support if counts[state]
     ]
+    dead = [m for m in supports if m.support is Support.NO_CONSENSUS]
     lines += [
         "",
         "  Quoted is not modellable. Section 8 allows walk-forward validation",
         "  only, so a market with a live price and no past can be watched and",
         "  not modelled.",
         "",
-        f"  {'provider market':<52}{'quotes':>8}  {'state':<24}",
+    ]
+    if dead:
+        # Above the table, not inside it. A modelled market that cannot predict
+        # is the one row nobody scans a 57-line listing to find, and it reads as
+        # the healthiest thing on the board right up until you count its books.
+        lines += [
+            "  MODELLED AND NOT PREDICTING - too few books for a consensus:",
+            "",
+        ]
+        lines += [
+            f"    {m.canonical_key or m.provider_key:<28}"
+            f"{m.books} book(s), needs {MIN_BOOKS_FOR_CONSENSUS}"
+            for m in dead
+        ]
+        lines += [
+            "",
+            "  Every fixture in these markets is being declined, silently and",
+            "  correctly. Check that a provider is being ASKED for the market",
+            "  before looking at the model or the archive.",
+            "",
+        ]
+    lines += [
+        f"  {'provider market':<48}{'quotes':>8}{'books':>7}  {'state':<24}",
     ]
     for market in supports[:limit]:
         lines.append(
-            f"  {market.provider_key[:52]:<52}{market.quotes:>8}  "
+            f"  {market.provider_key[:48]:<48}{market.quotes:>8}"
+            f"{'?' if market.books is None else market.books:>7}  "
             f"{market.support.value:<24}"
         )
     if len(supports) > limit:
@@ -270,13 +380,13 @@ def main(argv: list[str] | None = None) -> int:
     from better_bettor.storage import db
 
     with db.connect() as conn:
-        live = live_market_counts(conn, args.league, hours=args.hours)
+        live, books = live_market_counts(conn, args.league, hours=args.hours)
         archive = archive_market_counts(conn, args.league)
 
     print(
         render(
             args.league,
-            classify(live, archive),
+            classify(live, archive, books),
             archive_only(archive, live),
             hours=args.hours,
             limit=args.limit,

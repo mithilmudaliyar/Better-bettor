@@ -27,6 +27,66 @@ def test_a_modelled_market_is_reported_as_modelled():
     assert support_for(supports, LIVE_H2H).support is Support.MODELLED
 
 
+def test_a_modelled_market_too_few_books_price_is_not_reported_as_healthy():
+    """The defect this state exists for, as it actually happened.
+
+    `totals` was translated, modelled, backfilled and quoted on nine leagues -
+    green on every axis this report used to check - and had never produced a
+    single prediction, because the-odds-api was never asked for the market and
+    cloudbet's lone quote is two short of a consensus. Quote VOLUME looked like
+    health the whole time; there were thousands of them, all from one book.
+    """
+    supports = classify(
+        {LIVE_TOTALS: 2086}, {"totals": 198_162}, {LIVE_TOTALS: 1}
+    )
+    market = support_for(supports, LIVE_TOTALS)
+
+    assert market.support is Support.NO_CONSENSUS
+    assert market.books == 1
+    # The advice has to point at the fetcher. Every other layer was fine, and
+    # a reader sent to the model or the archive finds nothing wrong there.
+    assert "asked for this market" in market.blocker
+
+
+def test_enough_books_is_modelled_again():
+    supports = classify({LIVE_TOTALS: 2086}, {"totals": 198_162}, {LIVE_TOTALS: 6})
+
+    assert support_for(supports, LIVE_TOTALS).support is Support.MODELLED
+
+
+def test_books_counted_across_every_provider_key_for_one_market():
+    """Two providers naming one market are two sources of consensus, not one each.
+
+    `predict` de-vigs the canonical market, so the population that matters is
+    every book pricing it under any provider's name. Counting per provider key
+    would report two-books-plus-two-books as NO_CONSENSUS while `predict`
+    happily sees four.
+    """
+    supports = classify(
+        {LIVE_TOTALS: 100, "totals": 100},
+        {"totals": 198_162},
+        {LIVE_TOTALS: 1, "totals": 5},
+    )
+
+    assert support_for(supports, LIVE_TOTALS).support is Support.MODELLED
+    assert support_for(supports, "totals").support is Support.MODELLED
+
+
+def test_unmeasured_books_are_not_reported_as_zero_books():
+    """Absent is not zero, which is the rule the first draft of this broke.
+
+    A caller that did not count books has not discovered an unpriced market.
+    Grading it as one turns a failure to observe into an observation of
+    nothing, which is precisely what Section 4 exists to prevent - and it would
+    have every caller that omits the argument reporting the whole board dead.
+    """
+    supports = classify({LIVE_H2H: 100}, {"h2h": 5000})
+    market = support_for(supports, LIVE_H2H)
+
+    assert market.books is None
+    assert market.support is Support.MODELLED
+
+
 def test_a_market_the_provider_names_and_we_do_not_know_is_untranslated():
     """Not "no history" - we have not read the present, which is a different
     problem with a different fix (one line in canonical.MARKET_ALIASES)."""
