@@ -873,10 +873,44 @@ basketball or ice hockey would come before cricket.
 Caveats, because this is one snapshot and the decision deserves them: it was
 taken on a single August day, and sports have seasons — an out-of-season sport
 is understated by a one-day count, which plausibly affects cricket and
-American football here. And the *popularity* half of the check is **not done**:
-the spec asks for current figures to be verified rather than assumed, and no
-citable source for global betting volume has been consulted. That half is an
-open item, not a completed one, and the ordering above is coverage only.
+American football here.
+
+**The popularity half was attempted 2026-08-25, and the honest result is that it
+cannot be completed from free sources — which still settles the decision.**
+
+What is citable, from the vendors' own pages rather than from a search summary:
+
+| source | figure | year |
+|---|---|---|
+| [IMARC](https://www.imarcgroup.com/sports-betting-market) | football **25.4%** of market share; total USD 111.9bn | 2025 |
+| [Polaris](https://www.polarismarketresearch.com/industry-analysis/sports-betting-market) | football segment **30.0%** of revenue share | 2025 |
+
+Three things follow, and the third is the one that matters:
+
+1. **Football is the largest single sport globally**, on two independent
+   vendors. So the project's existing choice of soccer is confirmed on *both*
+   halves of the spec's rule, not just on coverage.
+2. **Neither vendor publishes a per-sport breakdown below football.** Both name
+   basketball, cricket, baseball, horse racing and hockey as segments and
+   quantify none of them; the segmentation is the paywalled part. A secondary
+   summary offered "basketball 16%, cricket 14%" and **neither number appears on
+   either primary page**, so it is not recorded here as a figure.
+3. **The two sources disagree by 4.6 points on the one number they both give.**
+   That bounds how much any single vendor figure is worth, and it means a
+   cricket-vs-basketball ordering taken from one of them would be inside the
+   disagreement between them.
+
+There is also a methodological caveat that survives even if the breakdown were
+obtained: a market-research *revenue* share is operator revenue weighted by
+geography and margin, which is not the same quantity as betting popularity or
+bet count. The spec asks for popularity; the available sources sell revenue.
+
+**Consequence for the next-sport decision: coverage is the only half that can
+discriminate, and it already does.** Cricket's 330 events against ice hockey's
+7,693 and basketball's 6,608 is a 20x gap; nothing in the popularity evidence is
+precise enough to overturn a 20x gap, and the spec's own rule puts coverage
+first anyway. So the ordering stands as measured — **basketball or ice hockey
+before cricket** — and it now stands as a decision rather than as half an audit.
 
 ### Next, in order
 
@@ -948,6 +982,23 @@ open item, not a completed one, and the ordering above is coverage only.
      has not seen. Also the one with the most Section 2 constraints attached
      (only groups already legitimately joined; exclude, never down-weight, any
      source suspected of inside information).
+
+     **Delivery item 10, and its Section 23 access audit was run 2026-08-25:
+     BLOCKED, and it needs the user.** `.env` carries sixteen keys and **none of
+     them is Telegram** — no `TELEGRAM_API_ID`, no `TELEGRAM_API_HASH`, no
+     session string. Two things are needed and only the user can supply either:
+
+     - **API credentials** from my.telegram.org (api_id + api_hash), plus a
+       first interactive login, which Telethon requires a human for.
+     - **Which groups are already legitimately joined.** Section 2 permits only
+       those, and it is not a question the code can answer — an account's
+       membership list says what was joined, not what was joined legitimately.
+
+     Nothing is built against this yet **on purpose**. A `SignalSource` plus a
+     credibility scorer with no messages to score is scaffolding, and a
+     credibility score computed from zero observations is precisely the
+     fabricated number Section 2 forbids. The audit result is the deliverable
+     here, as item 0 intends.
   2. **Betting splits (Section 17)** — blocked, no connected source exposes
      them. Still flagged pending rather than faked.
   3. **A latency race on team news** — reaching the news before the market
@@ -1010,8 +1061,14 @@ open item, not a completed one, and the ordering above is coverage only.
 - ~~Backfill the two markets across the seven new leagues~~ **done** — totals is
   backtested on all nine, so the 18-combination family is measured rather than
   assumed. Table above.
-- Finish the Phase 0/1 audit's popularity half against a citable source, then
-  decide the next sport on both halves rather than one.
+- ~~Finish the Phase 0/1 audit's popularity half~~ **attempted, and it cannot be
+  finished from free sources — but the decision no longer needs it.** Two
+  vendors publish football's share (25.4% and 30.0% for 2025) and neither
+  publishes the breakdown below it; they disagree by 4.6 points on the one
+  figure they share. Soccer is confirmed as the right current sport on both
+  halves. For the *next* sport, coverage is the only half that discriminates and
+  the gap is 20x, so **basketball or ice hockey before cricket** stands as a
+  decision. Numbers and caveats under the Phase 0/1 audit above.
 - **Section 17 behavioral analysis stays pending**: it needs a source carrying
   betting splits (bet-count % vs money % per side). None of the three connected
   odds providers exposes them. The spec is explicit that this is flagged as
