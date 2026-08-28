@@ -24,6 +24,7 @@ bucket is miscalibrated (Section 14's table). That is the mechanism working.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from enum import StrEnum
 
 from better_bettor.buckets import DEFAULT_BUCKETS, BucketStats, bucket_for
@@ -225,7 +226,10 @@ def render(picks: list[RankedPick], *, top_n: int = DEFAULT_TOP_N) -> str:
 
 
 def picks_from_open(
-    rows: list[dict], bucket_stats: list[BucketStats]
+    rows: list[dict],
+    bucket_stats: list[BucketStats],
+    *,
+    now: datetime | None = None,
 ) -> list[RankedPick]:
     """Turn unsettled predictions into ranked candidates.
 
@@ -242,9 +246,25 @@ def picks_from_open(
     which inflates every edge computed from it. A row written before the column
     existed has None, and None is INSUFFICIENT_DATA - the pick is not evaluated
     against a guess.
+
+    **A fixture that has kicked off is not a candidate.** These rows come from
+    `open_predictions`, which means "no settlement yet" - and a match played two
+    days ago whose result the archive has not published is unsettled. That is
+    right for settling and wrong for recommending: the dashboard was offering
+    picks on matches already played, at prices nobody can take. The two
+    questions share a query and not an answer.
+
+    **Unknown kickoff is not a future kickoff.** A row whose event carries no
+    `commence_time` is dropped rather than assumed live. Recommending a bet is
+    the one place guessing costs money, and an absent timestamp is not evidence
+    that a match has not started.
     """
+    now = now or datetime.now(UTC)
     newest: dict[tuple[str, str, str], dict] = {}
     for row in rows:
+        kickoff = row.get("commence_time")
+        if kickoff is None or kickoff <= now:
+            continue
         key = (row["event_key"], row["market_key"], row["outcome_name"])
         seen = newest.get(key)
         if seen is None or row["predicted_at"] > seen["predicted_at"]:

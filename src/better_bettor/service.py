@@ -53,6 +53,32 @@ from better_bettor.sources import the_odds_api
 # answer to one question.
 SERVICE_PROVIDER = "service"
 
+# The cadence the loop is ACTUALLY configured to run at, and the default every
+# reader of its health uses. One constant, in the module that also enforces the
+# quota guard, because the alternative has now misfired twice.
+#
+# Phase 10 found `status` hardcoding an hourly staleness bound and condemning a
+# 14-hourly loop as DEAD on every check; the fix was a `--interval` flag, and
+# CLAUDE.md had to add "pass --interval when you check it" as an instruction a
+# human must remember. `dashboard` then shipped without the flag and reported
+# `stale after 3.0 h` against a 28-hour loop - the same defect, in the second
+# place, found the same way, by reading the output.
+#
+# A number a human has to remember is a number that gets forgotten, and the run
+# where it is forgotten is the run that lies. So the loop's cadence is not a
+# flag with an unrelated default: it is this, and `--interval` overrides it for
+# one-offs. `run-service.cmd` deliberately passes nothing.
+#
+# The value is a quota decision, not a freshness preference. the-odds-api
+# allows 500 requests per MONTH and bills (regions x markets), so nine leagues
+# at h2h+totals costs 18 per tick and 28 hours is the fastest cadence that fits
+# (463/month). `provider_budget_errors` refuses anything faster, and a test
+# pins this constant against it - so changing the market list or the league
+# count without changing this fails the suite rather than the provider.
+CONFIGURED_INTERVAL_SECONDS = 100_800
+
+# The bare fallback for a caller that has no loop in mind. Not the loop's
+# cadence - see CONFIGURED_INTERVAL_SECONDS for that.
 DEFAULT_INTERVAL_SECONDS = 3600
 
 # A missed tick is a blip; three in a row is a pattern. Anything tighter turns
@@ -215,7 +241,7 @@ def health_from_db(
     conn,
     *,
     now: datetime | None = None,
-    interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
+    interval_seconds: int = CONFIGURED_INTERVAL_SECONDS,
 ) -> ServiceHealth:
     from better_bettor.storage import db
 
@@ -697,13 +723,13 @@ def main(argv: list[str] | None = None) -> int:
     status.add_argument(
         "--interval",
         type=int,
-        default=DEFAULT_INTERVAL_SECONDS,
+        default=CONFIGURED_INTERVAL_SECONDS,
         help="the loop's tick interval in seconds - must match `run --interval`",
     )
 
     run = sub.add_parser("run", help="run the loop")
     run.add_argument("leagues", nargs="*", help="default: every registered league")
-    run.add_argument("--interval", type=int, default=DEFAULT_INTERVAL_SECONDS)
+    run.add_argument("--interval", type=int, default=CONFIGURED_INTERVAL_SECONDS)
     run.add_argument("--once", action="store_true", help="one tick, then exit")
     run.add_argument("--requests-per-hour", type=int, default=DEFAULT_REQUESTS_PER_HOUR)
 

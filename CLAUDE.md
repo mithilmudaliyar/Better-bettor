@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**614 tests passing, lint clean** (2026-08-26). Delivery item 10 (Telegram) is
+**618 tests passing, lint clean** (2026-08-26). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -854,7 +854,7 @@ The first of the three standing blockers is cleared. Nine leagues, every 28
 hours, autopilot ON, supervised across reboots:
 
 ```powershell
-uv run python -m better_bettor.service status --interval 100800   # RUNNING
+uv run python -m better_bettor.service status                     # RUNNING
 ```
 
 `run-service.cmd` is the supervisor entry point and a Startup-folder VBS shim
@@ -875,7 +875,7 @@ the world enforces another.
    = 3h. A healthy 14-hourly loop reads **DEAD** on every check. That is worse
    than a missing indicator: it sends someone to restart a loop that is running
    exactly as instructed, and after the second false alarm nobody reads it
-   again. `status --interval 100800` now reports RUNNING with a three-tick bound.
+   again. `status` now reports RUNNING against the configured cadence.
 
 2. **A slower interval bought a bigger burst.** The guard budgeted an hourly
    *average* and odds-api.io enforces a *sliding window*. Nine leagues is 117
@@ -1301,6 +1301,53 @@ Real Phase A exits are at or before those weeks, not after them, on the
 conversion axis alone — while outages, winter breaks and settlement lag all
 push the other way. **One uninterrupted week of ticking settles it**, and that
 is the first thing worth re-measuring rather than re-deriving.
+
+### Two defects the dashboard showed the moment it was run against real data
+
+Running `dashboard epl` once, after totals came alive, printed both.
+
+**1. It was recommending matches that had already been played.**
+`epl:2026-08-24:fulham:chelsea` and `epl:2026-08-23:newcastleunited:liverpool`
+were ranked as live candidates on 2026-08-26, complete with edges and prices.
+
+The cause is one query answering two questions. `open_predictions` means *no
+settlement yet* — and a match played two days ago whose result the archive has
+not published is unsettled. That is exactly right for settling and exactly
+wrong for recommending. The two questions shared a query and not an answer.
+
+`picks_from_open` now refuses a fixture whose kickoff has passed, and **an
+unknown kickoff is dropped too rather than assumed live**: recommending a bet is
+the one place in this system where a guess costs money, and an absent timestamp
+is not evidence a match has not started.
+
+**2. `stale after 3.0 h` — the watchdog defect from Phase 10, in a second
+place.** Phase 10 found `status` hardcoding an hourly staleness bound and
+condemning a 14-hourly loop as DEAD on every check. The fix was a `--interval`
+flag, and CLAUDE.md gained an instruction: *pass `--interval` when you check
+it*. `dashboard` was written without the flag, so it used the hourly default
+and would have reported this loop **DEAD for roughly 90% of every 28-hour
+cycle** — RUNNING only in the three hours after a tick.
+
+**The second occurrence is the more useful one, because it condemns the first
+fix.** An instruction telling a human to remember a number is not a fix; it is
+a deferral, and the run where the number is forgotten is the run that lies.
+There was no way for `dashboard` to be right, because the loop's cadence lived
+in a shell script it never reads.
+
+So the cadence is now `service.CONFIGURED_INTERVAL_SECONDS`, in the module that
+also holds the quota guard that constrains it and the health readers that
+report against it. **`run-service.cmd` passes no `--interval` at all** — the
+code owns the number, `--interval` overrides it for one-offs, and two tests
+pin it: one that the constant still pays for the registered leagues and
+markets, and one that the supervisor has not grown its own copy.
+
+`status` with no arguments now reads a five-hour-old tick as RUNNING, which is
+the whole point: the bare invocation is the one a human types.
+
+**Both were found by running one command and reading it.** That is now six
+defects in two days from live output, against a suite that was green for all
+of them — and the shape repeats: every one was a component being correct about
+a question slightly different from the one being asked of it.
 ### Known issues — open
 
 **6 duplicate Phase A prediction rows in the working database** (15 rows, 9
@@ -1520,11 +1567,13 @@ candidates are now screened and all six are negative**, so there is no research
 item left that does not need one of the two remaining unblocks.
 
 - ~~Start the loop~~ **running since 2026-08-25.** Toggle ON, nine leagues,
-  `--interval 100800` (28h), supervised by `run-service.cmd` launched from a
-  Startup-folder VBS shim. `service status --interval 100800` reads RUNNING.
-  **Pass `--interval` when you check it** — the readout's staleness bound is
-  three ticks, and left at the hourly default it condemns this loop as DEAD
-  every time. Details and the three defects starting it exposed are in Phase 10.
+  28h, supervised by `run-service.cmd` launched from a Startup-folder VBS shim.
+  `service status` reads RUNNING with no arguments.
+  **`--interval` is no longer needed and should not be passed** — the cadence
+  is `service.CONFIGURED_INTERVAL_SECONDS` and every reader defaults to it.
+  Phase 10's instruction to remember the flag was a deferral, not a fix, and
+  `dashboard` shipped without it and reported this loop three hours stale; see
+  "Two defects the dashboard showed".
   **And leave Docker Desktop running** — the supervisor starts the daemon at
   logon now, but nothing restarts it if it is quit from the tray mid-session,
   and the loop then stalls silently until the next logon.
@@ -1833,12 +1882,12 @@ uv run python -m better_bettor.champion review          # analyse the overfit-su
 uv run python -m better_bettor.buckets epl              # Section 14 odds-bucket table
 uv run python -m better_bettor.dashboard                # Section 18, every market
 
-uv run python -m better_bettor.service status --interval 100800  # watchdog readout
+uv run python -m better_bettor.service status                  # watchdog readout
 uv run python -m better_bettor.service on --reason "…"  # Section 11 autopilot toggle
-uv run python -m better_bettor.service run --interval 100800  # the running config
+uv run python -m better_bettor.service run                     # the running config
 uv run python -m better_bettor.service run epl --once   # one tick, then exit
-# --interval on `status` is not optional in practice: the staleness bound is
-# three ticks, so the hourly default reports the live 14-hourly loop as DEAD.
+# Do NOT pass --interval. The cadence is service.CONFIGURED_INTERVAL_SECONDS
+# and every health reader defaults to it; the flag exists for one-offs only.
 
 uv run python -m better_bettor.gate epl                 # now covers EVERY modelled market
 uv run python -m better_bettor.catalog epl              # Section 6 catalog: what can be validated

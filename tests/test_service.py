@@ -182,30 +182,43 @@ def test_a_call_billed_per_market_is_charged_per_market():
     assert requests_per_league_tick(["cloudbet"]) == 1
 
 
-def test_the_shipped_supervisor_interval_fits_the_shipped_market_list():
-    """The link that broke, pinned end to end.
+def test_the_configured_cadence_pays_for_the_registered_leagues_and_markets():
+    """The link that broke, pinned.
 
-    Widening the connector's markets doubled what a tick costs, and nothing in
-    the suite noticed - the supervisor kept a 14-hour interval that the monthly
-    cap could no longer pay for. The two live in different files and in
-    different languages, which is exactly why nothing connected them.
+    Widening the connector's markets doubled what a tick costs and nothing in
+    the suite noticed - the configured cadence was one the monthly cap could no
+    longer pay for. Widen DEFAULT_MARKETS, add a league, or speed the loop up
+    without checking, and this fails naming the quota it would overrun.
+    """
+    registry = load_registry()
 
-    So read the interval out of the shipped run-service.cmd and put it through
-    the same guard `service run` uses. Widen DEFAULT_MARKETS or add a league
-    without slowing the loop and this fails, naming the quota it would overrun.
+    errors = service.provider_budget_errors(
+        leagues=len(registry.leagues),
+        providers=registry.odds_providers,
+        interval_seconds=service.CONFIGURED_INTERVAL_SECONDS,
+    )
+
+    assert not errors, chr(10).join(errors)
+
+
+def test_the_supervisor_does_not_carry_its_own_copy_of_the_cadence():
+    """One source of truth, enforced.
+
+    Passing --interval from the shell made the cadence a number every reader of
+    the loop's health had to be told separately - `status` was, `dashboard` was
+    not, and it reported a healthy 28-hour loop as three hours stale. The
+    supervisor must take the constant, not restate it.
     """
     supervisor = (
         pathlib.Path(__file__).resolve().parents[1] / "run-service.cmd"
     ).read_text(encoding="utf-8")
-    interval = int(supervisor.split("--interval ")[1].split()[0])
+    commands = [
+        line
+        for line in supervisor.splitlines()
+        if line.strip() and not line.upper().startswith(("REM", "@ECHO"))
+    ]
 
-    errors = service.provider_budget_errors(
-        leagues=len(load_registry().leagues),
-        providers=load_registry().odds_providers,
-        interval_seconds=interval,
-    )
-
-    assert not errors, chr(10).join(errors)
+    assert not any("--interval" in line for line in commands), commands
 
 
 # --------------------------------------------------------------------------
@@ -483,7 +496,15 @@ def test_status_staleness_follows_the_interval_it_is_told(capsys, monkeypatch):
     monkeypatch.setattr(service_db, "last_tick", lambda conn, p: (ticked, "success"))
     monkeypatch.setattr(service_db, "last_successful_tick", lambda conn, p: ticked)
 
+    # Five hours is healthy for the loop that is actually configured, and this
+    # is the whole point of the constant: the bare `status` call is the one a
+    # human types, and it used to condemn a working loop because its default
+    # was an hour that nothing runs at.
     assert service.main(["status"]) == 0
+    assert "RUNNING" in capsys.readouterr().out
+
+    # And it still follows an interval it IS told, in both directions.
+    assert service.main(["status", "--interval", "3600"]) == 0
     assert "DEAD" in capsys.readouterr().out
 
     assert service.main(["status", "--interval", "14400"]) == 0

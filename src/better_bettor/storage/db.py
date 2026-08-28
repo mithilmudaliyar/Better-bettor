@@ -573,7 +573,12 @@ def open_predictions(
             SELECT p.id, p.predicted_at, p.event_key, p.league_key, p.market_key,
                    p.outcome_name, p.predicted_probability, p.odds_at_prediction,
                    p.bookmaker_key, p.market_probability,
-                   p.stake, p.phase, r.home_goals, r.away_goals, e.status
+                   p.stake, p.phase, r.home_goals, r.away_goals, e.status,
+                   -- Kickoff, because this query serves two questions and
+                   -- only one of them is settlement. "Unsettled" correctly
+                   -- includes a match played an hour ago; "bettable" does
+                   -- not, and `picks_from_open` needs to tell them apart.
+                   e.commence_time
             FROM predictions p
             LEFT JOIN settlements s ON s.prediction_id = p.id
             LEFT JOIN match_results r ON r.event_key = p.event_key

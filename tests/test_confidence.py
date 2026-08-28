@@ -6,6 +6,7 @@ other: a confident-sounding probability buying a tier it did not earn, and
 """
 
 import math
+from datetime import UTC, datetime
 
 import pytest
 
@@ -254,7 +255,22 @@ def test_nothing_at_all_says_so():
 # --------------------------------------------------------------------------
 
 
-def open_row(outcome, *, at, price=2.0, model=0.55, market=0.50, market_key="h2h"):
+# Production rows carry the fixture's kickoff, and a candidate must not have
+# started. Default it to the future so every existing case still describes a
+# bettable pick, and pass `kickoff=` to build the ones that are not.
+KICKOFF = datetime(2099, 1, 1, tzinfo=UTC)
+
+
+def open_row(
+    outcome,
+    *,
+    at,
+    price=2.0,
+    model=0.55,
+    market=0.50,
+    market_key="h2h",
+    kickoff=KICKOFF,
+):
     return {
         "event_key": "epl:2026-08-24:fulham:chelsea",
         "market_key": market_key,
@@ -263,7 +279,39 @@ def open_row(outcome, *, at, price=2.0, model=0.55, market=0.50, market_key="h2h
         "predicted_probability": model,
         "odds_at_prediction": price,
         "market_probability": market,
+        "commence_time": kickoff,
     }
+
+
+def test_a_fixture_that_has_kicked_off_is_not_a_live_candidate():
+    """`open_predictions` answers "unsettled", not "bettable".
+
+    A match played two days ago whose result the archive has not published is
+    unsettled, and the dashboard was ranking it as a live recommendation at a
+    price nobody can take. Two questions, one query, different answers.
+    """
+    played = datetime(2020, 1, 1, tzinfo=UTC)
+
+    picks = picks_from_open([open_row("Home", at=1, kickoff=played)], [])
+
+    assert picks == []
+
+
+def test_an_unknown_kickoff_is_not_treated_as_a_future_one():
+    """Absent is not "still to come" (Section 4).
+
+    Recommending a bet is the one place a guess costs money, so a row with no
+    kickoff is dropped rather than assumed live.
+    """
+    picks = picks_from_open([open_row("Home", at=1, kickoff=None)], [])
+
+    assert picks == []
+
+
+def test_a_future_fixture_is_still_a_candidate():
+    picks = picks_from_open([open_row("Home", at=1)], [])
+
+    assert len(picks) == 1
 
 
 def test_one_outcome_seen_on_many_ticks_is_one_candidate_at_the_newest_price():
