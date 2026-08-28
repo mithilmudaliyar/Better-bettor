@@ -199,3 +199,66 @@ def test_the_payout_price_is_never_fed_to_the_model_as_a_feature():
 
     report = walk_forward(rows(), n_folds=3, min_train_rows=200)
     assert not any(n.startswith(PAYOUT_PREFIX) for n in report.feature_names)
+
+
+# --------------------------------------------------------------------------
+# Absences the fold table does not show (Section 4)
+# --------------------------------------------------------------------------
+
+
+def unpriced_prefix(n=600, *, unpriced_until=300):
+    """Rows whose market price only starts partway through, as the real archive
+    does: match results from 2005, odds from 2012, totals odds from 2019."""
+    out = rows(n)
+    return [
+        FeatureRow(
+            event_key=r.event_key,
+            league_key=r.league_key,
+            kickoff=r.kickoff,
+            home_team=r.home_team,
+            away_team=r.away_team,
+            features={
+                k: (None if i < unpriced_until and k.startswith("market_prob_") else v)
+                for k, v in r.features.items()
+            },
+            label=r.label,
+        )
+        for i, r in enumerate(out)
+    ]
+
+
+def test_a_clean_run_reports_no_absences_at_all():
+    report = walk_forward(rows(), n_folds=4, min_train_rows=200)
+    assert report.dropped_folds == 0
+    assert report.absent_features == ()
+    assert "dropped" not in render(report)
+    assert "trained WITHOUT" not in render(report)
+
+
+def test_a_fold_trained_without_a_column_says_so_instead_of_sklearn_muttering():
+    # The defect this exists for: a totals model whose only price column was
+    # absent from its entire training window scored badly, and the result was
+    # read as a fact about the bookmaker. sklearn does warn — to stderr, under a
+    # stack trace, on every run — which is how it went unread.
+    report = walk_forward(
+        unpriced_prefix(unpriced_until=300),
+        n_folds=4,
+        min_train_rows=200,
+        without_features=(),
+    )
+    absent = dict(report.absent_features)
+    assert absent["market_prob_home"] >= 1
+    text = render(report)
+    assert "trained WITHOUT these columns" in text
+    assert "market_prob_home" in text
+    assert "An absent column is not a weak one" in text
+
+
+def test_folds_dropped_for_having_no_market_are_counted_not_swallowed():
+    # Asking for four folds and being shown two is a different experiment from
+    # the one requested, so the difference is stated rather than inferred from
+    # counting rows in the table.
+    report = walk_forward(unpriced_prefix(unpriced_until=450), n_folds=4, min_train_rows=200)
+    assert report.dropped_folds > 0
+    assert len(report.folds) == 4 - report.dropped_folds
+    assert f"{report.dropped_folds} fold(s) dropped" in render(report)

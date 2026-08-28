@@ -146,6 +146,13 @@ class BacktestReport:
     feature_names: tuple[str, ...]
     used_kickoff_only_features: bool
     excluded_rows: int
+    # Folds that produced no comparable numbers because the block carried no
+    # market price at all. Asking for five folds and reading two is a different
+    # experiment from the one that was requested, so the difference is stated.
+    dropped_folds: int = 0
+    # Feature name -> how many of the REPORTED folds were trained without a
+    # single observed value for it. Empty is the normal case.
+    absent_features: tuple[tuple[str, int], ...] = ()
 
     @property
     def model_log_loss(self) -> float:
@@ -230,6 +237,8 @@ def walk_forward(
     edges = np.linspace(min_train_rows, len(ordered), n_folds + 1).astype(int)
 
     folds: list[FoldResult] = []
+    dropped_folds = 0
+    absent_features: dict[str, int] = {}
     for start, end in itertools.pairwise(edges):
         if end <= start:
             continue
@@ -241,7 +250,19 @@ def walk_forward(
             # No baseline to compare against in this block. Dropped and counted,
             # never scored on a different row set and presented as if it were
             # the same one.
+            dropped_folds += 1
             continue
+
+        # Which columns this fold was trained WITHOUT. A column that is entirely
+        # absent from a training window is not a weak feature, it is an absent
+        # one, and the model behind these numbers never saw it. sklearn already
+        # knows - it emits `Skipping features without any observed values` - but
+        # it says so as a stderr warning under a stack trace, which is how a
+        # totals model trained with no price at all went unnoticed long enough
+        # to be written up as "that book's line is unusually sharp".
+        for j, name in enumerate(names):
+            if bool(np.isnan(x[:start, j]).all()):
+                absent_features[name] = absent_features.get(name, 0) + 1
 
         folds.append(
             FoldResult(
@@ -273,6 +294,8 @@ def walk_forward(
         feature_names=tuple(names),
         used_kickoff_only_features=use_kickoff_only_features,
         excluded_rows=int(np.isnan(prices).any(axis=1).sum()),
+        dropped_folds=dropped_folds,
+        absent_features=tuple(sorted(absent_features.items())),
     )
 
 
@@ -428,6 +451,47 @@ def _weighted(folds, attribute: str) -> float:
     return sum(getattr(f, attribute) * getattr(f, weight) for f in folds) / total
 
 
+def _render_absences(report: BacktestReport) -> list[str]:
+    """What the fold table above does not show: folds that vanished, and columns
+    the reported folds never saw.
+
+    Both are the same mistake in two places - an absence rendered as nothing at
+    all. A run that asked for five folds and is shown two is a different
+    experiment from the one requested, and a model trained without its price
+    column is not a model with a weak price signal. Neither is an error, so
+    neither raises; both are printed, because the alternative is what happened
+    to La Liga totals, where three folds and two columns went missing and the
+    result was written up as a fact about the bookmaker.
+    """
+    lines: list[str] = []
+    if report.dropped_folds:
+        lines += [
+            "",
+            (
+                f"{report.dropped_folds} fold(s) dropped - no priced rows in the "
+                "block, so there was no market to compare against. The table above "
+                f"is {len(report.folds)} fold(s), not the number requested."
+            ),
+        ]
+    if report.absent_features:
+        lines += [
+            "",
+            (
+                "trained WITHOUT these columns (no observed value anywhere in the "
+                "training window):"
+            ),
+        ]
+        lines += [
+            f"  {name:<32} {count} of {len(report.folds)} fold(s)"
+            for name, count in report.absent_features
+        ]
+        lines.append(
+            "  An absent column is not a weak one. The numbers below come from a "
+            "model that never saw it."
+        )
+    return lines
+
+
 def render(report: BacktestReport, family_size: int = 1) -> str:
     """Log loss, both sides scored on the same priced rows."""
     lines = [
@@ -447,6 +511,8 @@ def render(report: BacktestReport, family_size: int = 1) -> str:
             f"{fold.model_log_loss:9.4f}{fold.market_log_loss:9.4f}"
             f"{fold.uniform_log_loss:9.4f}"
         )
+
+    lines += _render_absences(report)
 
     if report.market_log_loss is None:
         # Section 4: no measurement is reported as no measurement.
