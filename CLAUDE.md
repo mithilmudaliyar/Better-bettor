@@ -6,7 +6,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **Phases 0-9 complete.** Phase 8's blockers are no longer named-but-open: the
 model factory now takes a variable-line market, and Asian handicap was built,
-backtested on nine leagues and deliberately **not registered** — see Phase 8. Phase 5 (safeguards, buckets, tiers, explainability,
+backtested on nine leagues and deliberately **not registered** — see Phase 8.
+
+**600 tests passing, lint clean** (2026-08-25). Delivery item 10 (Telegram) is
+**blocked at its access audit and needs the user** — no Telegram credentials
+exist and only a human can supply them or say which groups were legitimately
+joined. See "Next, in order". Phase 5 (safeguards, buckets, tiers, explainability,
 dashboard) and Phase 6 (always-on service, autopilot toggle, watchdog) are built
 and exercised against live odds. The Phase A observation loop runs end to end;
 the Section 19 market gate and the Section 10 model gate both exist and both
