@@ -6,10 +6,11 @@ which phase, is exactly the code whose bugs are expensive and silent, so it is
 testable without a container.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from better_bettor import predict
 from better_bettor.features import MARKETS, MATCH_ODDS, UpcomingRow
 from better_bettor.paper import FLAT_UNTIL_SETTLED, Phase
 from better_bettor.predict import Pick, best_offer, picks_for, render
@@ -159,3 +160,32 @@ def test_skipped_fixtures_are_reported_separately_from_having_no_edge():
     assert "no predictions" in output
     assert "notes" in output
     assert "skipped" in output
+
+
+def test_a_column_absent_from_the_whole_archive_refuses_to_predict(monkeypatch):
+    """Train/serve skew, not a weak feature.
+
+    sklearn's imputer DROPS a column with no observed value, so the live
+    board's price for it is discarded and the model predicts off whatever is
+    left while looking like it used a price. Same shape as the book-population
+    skew Phase 3 found on a live board.
+    """
+    matches = [
+        {
+            "event_key": f"epl:{i:04d}",
+            "league_key": "epl",
+            "kickoff": datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i),
+            "home_team": "A" if i % 2 else "B",
+            "away_team": "B" if i % 2 else "A",
+            "home_goals": i % 3,
+            "away_goals": (i + 1) % 3,
+        }
+        for i in range(60)
+    ]
+    monkeypatch.setattr(
+        "better_bettor.predict.db.load_training_matches", lambda *a, **k: (matches, {})
+    )
+    picks, notes = predict.run(object(), "epl")
+    assert picks == []
+    assert any("predicting off a blank" in n for n in notes)
+    assert any("consensus_prob_home" in n for n in notes)

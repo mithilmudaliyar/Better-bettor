@@ -1043,6 +1043,47 @@ before cricket** — and it now stands as a decision rather than as half an audi
   `walk_forward` already refuses to shrink the training *window* silently; it was
   shrinking the fold *count* silently.
 
+  **All 18 combinations were then re-run under the new reporting, and the result
+  corrects a headline number in this file.** The pattern is perfectly uniform:
+
+  | | folds shown | dropped | columns absent |
+  |---|---|---|---|
+  | h2h, all nine leagues | **4** | 1 | none |
+  | totals, all nine leagues | **2** | 3 | `consensus_prob_over/under`, in **1 of the 2** |
+
+  So every h2h number in this file is a 4-fold result, not the 5 the default
+  implies — the numbers stand, the fold count was misstated. **Every totals
+  number is a 2-fold result of which one fold was trained with no price column
+  at all**, and that is not cosmetic. Split the two folds apart:
+
+  | league totals | blind fold gap | **priced fold gap** |
+  |---|---|---|
+  | efl_champ | +0.0068 | **+0.0000** |
+  | efl_league_one | +0.0087 | **+0.0003** |
+  | efl_league_two | +0.0079 | **+0.0004** |
+  | bundesliga | +0.0164 | **+0.0012** |
+  | ligue_1 | +0.0085 | **+0.0019** |
+  | scottish_prem | +0.0123 | +0.0058 |
+  | epl | +0.0146 | +0.0068 |
+  | serie_a | +0.0106 | +0.0110 |
+  | la_liga | +0.0276 | **+0.0114** |
+
+  **Once the model actually has its price column it is level with the market on
+  five of nine totals leagues** — +0.0000 to +0.0019 — where the published table
+  above reports +0.0031 to +0.0191. The larger published gaps are substantially
+  an artefact of averaging in a fold whose model could not see a price.
+
+  **Read that as a diagnostic and not as a new headline, for two reasons.** The
+  priced fold is ONE fold — a single train/test split, not a walk-forward — and
+  choosing it after seeing both is a selection. And level is not ahead: nothing
+  here is an edge, and none of the ROI, CLV or gate numbers move. What it does
+  change is the *interpretation*: "the market wins totals by 0.003 to 0.019" was
+  reading a training-data gap as a modelling gap.
+
+  **No flag was added for it**, deliberately. A `--start-at-the-priced-era`
+  option is one more axis to search, and Section 10's gate already refused the
+  priced-era window as a challenger on the one league where it looked strongest.
+
   **Second: La Liga is the only league where the base rate moved the wrong way.**
   Over 2.5 rate, pre-2019 vs the priced era:
 

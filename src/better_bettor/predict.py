@@ -214,6 +214,23 @@ def run(
 
     names = _feature_names(training, use_kickoff_only=False)
     x = np.array([[_value(r.features.get(n)) for n in names] for r in training], dtype=float)
+
+    # A column with no observed value anywhere in training is a train/serve
+    # skew, not a weak feature. sklearn's imputer DROPS such a column, so the
+    # live board's value for it is discarded silently and the model predicts off
+    # whatever is left while appearing to use a price. Same shape as the
+    # book-population skew Phase 3 found, and the same answer: refuse, and say
+    # which column (Section 2 - insufficient data is reported, never proxied).
+    blind = [n for j, n in enumerate(names) if bool(np.isnan(x[:, j]).all())]
+    if blind:
+        return [], [
+            (
+                f"{league_key}/{market}: trained with no observed value for "
+                f"{', '.join(blind)} - the live board prices it and the model "
+                "cannot use it, so this would be a model predicting off a blank"
+            )
+        ]
+
     y = np.array([definition.labels.index(r.label) for r in training])
     model = _fit(x, y, seed=0)
     version = model_version(market, len(training), max(r.kickoff for r in training))
