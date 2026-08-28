@@ -1012,6 +1012,21 @@ a supervised loop is not that it stops, it is that it keeps going*. 243 retries
 is what perfect resilience looks like from the inside of a system with nothing
 left to talk to.
 
+
+**Open question, not yet a defect: `totals` logged 0 outcomes on all nine
+leagues while `h2h` logged 162, on the same board (2026-08-26 15:30 tick).**
+The registry and the Cloudbet alias were both fixed in Phase 6 and verified
+live on one fixture, so the market is reaching `predict`. The likely benign
+explanation is the three-book minimum — far fewer books price Over/Under than
+price h2h, so a board that clears three on h2h can sit below three on totals —
+and Phase 6 records exactly that failure shape (a missing alias reading as a
+market with no liquidity). **It is recorded as unmeasured rather than
+explained**: the per-league `note(s)` counts are in the log but their text is
+not, so nothing here distinguishes "below the book minimum" from "not
+translated" from "no fixture priced". Deciding it needs one `predict <league>
+--market totals` run with the notes read, which costs no provider quota
+(`predict` reads stored quotes). Do that before assuming the Phase 6 fix holds
+at nine-league scale — it was verified on one fixture in one league.
 ### Known issues — open
 
 **6 duplicate Phase A prediction rows in the working database** (15 rows, 9
