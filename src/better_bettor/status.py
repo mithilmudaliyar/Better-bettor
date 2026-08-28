@@ -54,6 +54,39 @@ class MarketStatus:
     progress: float
 
 
+def first_observation_per_outcome(rows: list[dict]) -> list[dict]:
+    """One row per outcome - the FIRST time it was predicted, not every time.
+
+    `predict` logs an outcome again whenever its price moves, deliberately: a
+    moved line is new information and the observation log should carry it. The
+    idempotency key therefore includes the price, so the row count is not the
+    observation count, and the gap between them is a function of how often the
+    loop ticks and how volatile the fixture was.
+
+    That matters because Phase A exits on 200 RESOLVED predictions and is graded
+    on calibration, and counting rows makes both of those depend on cadence.
+    A fixture inside `predict`'s 72h window at a 14-hour interval gets about
+    five looks, so a market could clear a 200 bar on ~40 real outcomes; the same
+    board at 28 hours would take twice as long having observed exactly as much.
+    Calibration is worse still - weighting each outcome by how many times its
+    line moved builds the curve preferentially out of volatile fixtures.
+
+    **The earliest observation, not the newest.** Both are defensible and this
+    one is the conservative reading: it is the prediction the system would have
+    acted on, whereas the newest sits closest to kickoff with the best-informed
+    consensus behind it and would flatter the calibration that Phase A's exit is
+    graded on. `dashboard` picks the newest for live recommendations, which is a
+    different question - which price is still available to take.
+
+    ROI deliberately does NOT use this. Every staked row is a real bet, and two
+    stakes on one outcome at two prices are two bets, not one observed twice.
+    """
+    seen: dict[tuple[str, str], dict] = {}
+    for row in rows:  # settled_predictions returns oldest first
+        seen.setdefault((row["event_key"], row["outcome_name"]), row)
+    return list(seen.values())
+
+
 def summarize(
     rows: list[dict],
     *,
@@ -72,7 +105,8 @@ def summarize(
     would be a fabricated number rather than an absent one.
     """
     now = now or datetime.now(UTC)
-    decided = [row for row in rows if row["result"] != Result.VOID.value]
+    observed = first_observation_per_outcome(rows)
+    decided = [row for row in observed if row["result"] != Result.VOID.value]
     staked = [row for row in rows if float(row["stake"]) > 0]
 
     hit_rate = (
@@ -87,7 +121,10 @@ def summarize(
         else None
     )
     error = calibration_error(
-        [(float(row["predicted_probability"]), Result(row["result"])) for row in rows]
+        [
+            (float(row["predicted_probability"]), Result(row["result"]))
+            for row in observed
+        ]
     )
 
     return MarketStatus(
@@ -95,7 +132,7 @@ def summarize(
         market_key=market_key,
         phase=phase,
         entered_at=entered_at,
-        settled=len(rows),
+        settled=len(observed),
         staked_bets=len(staked),
         hit_rate=hit_rate,
         roi=roi,
@@ -104,10 +141,12 @@ def summarize(
         assessment=assess_phase_a(
             started_at=entered_at,
             now=now,
-            resolved=len(rows),
+            resolved=len(observed),
             calibration_error=error,
         ),
-        progress=phase_a_progress(started_at=entered_at, now=now, resolved=len(rows)),
+        progress=phase_a_progress(
+            started_at=entered_at, now=now, resolved=len(observed)
+        ),
     )
 
 

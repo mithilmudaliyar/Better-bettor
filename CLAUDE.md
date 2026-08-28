@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**606 tests passing, lint clean** (2026-08-26). Delivery item 10 (Telegram) is
+**614 tests passing, lint clean** (2026-08-26). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -1139,6 +1139,76 @@ has found something no test did. The recurring shape is now explicit: *a market
 is live only when the registry, the translator, AND the fetcher all name it,
 and each of those is a different file.* Two out of three fails as silence, and
 silence is the state this system is best at producing convincingly.
+
+### Phase A counted rows, not observations — found before the first settlement
+
+**Caught with 0 resolved predictions on the board, which is the only comfortable
+time to find it.** `status` computed the Phase A resolved count and the
+calibration curve as `len(rows)` over the settled prediction log. The log does
+not hold one row per outcome:
+
+```
+303 prediction rows -> 269 distinct (event, market, outcome)
+  249 outcomes appear once
+   14 appear twice, 3 three times, 2 five times, 1 SEVEN times
+```
+
+**And the duplication is correct.** `predict`'s idempotency key includes the
+price, deliberately — an unchanged board must not re-log, but *a line that
+moved is new information* and belongs in the observation log. The defect is not
+the second row; it is grading on it.
+
+**What that made cadence-dependent.** Phase A exits on 200 resolved predictions
+and is graded on calibration. Counting rows means both depend on how often the
+loop ticks and how volatile the fixtures were:
+
+| interval | looks per fixture in the 72h window | outcomes needed to reach "200" |
+|---|---|---|
+| 1h | ~72 | a few dozen |
+| 14h (until today) | ~5 | ~40 |
+| 28h (today) | ~2.7 | ~74 |
+
+Today's cadence change would therefore have *halved the apparent rate of Phase A
+progress* while the system observed exactly as much. Inflation today is only
+1.13× because the loop is young and was down for 23 hours; it grows with uptime,
+which means the number would have looked most trustworthy right before it was
+worst.
+
+**This is the idempotency defect from Phase 3 in its surviving half.** That fix
+stopped an *unchanged* board from re-logging, and CLAUDE.md recorded the bar as
+no longer reachable by polling harder. It is — just via price movement instead
+of identical rows, and a line moves on most ticks.
+
+**Calibration was the worse half.** Weighting each outcome by how many times its
+price moved builds the curve preferentially out of volatile fixtures. Phase A's
+exit is graded on calibration, so the sample that decides promotion was being
+selected on a property of the market rather than of the model.
+
+**The fix is one helper used twice, and the line it does not cross is the
+point.** `first_observation_per_outcome` collapses the log to one row per
+outcome for the resolved count, the hit rate and calibration. **ROI does not use
+it**: two stakes on one outcome at two prices are two bets with two real
+outcomes for the bankroll, not one observed twice. Calibration and money part
+company here, which is the Section 18 separation the dashboard already insists
+on, arriving one layer lower.
+
+**Earliest observation, not newest**, and both were defensible. The earliest is
+the prediction the system would have acted on; the newest sits closest to
+kickoff with the best-informed consensus behind it and would flatter the exact
+calibration number Phase A is graded on. `dashboard` picks the newest for live
+recommendations because it is answering a different question — which price is
+still available to take. Recorded here as a decision, reversible in one line.
+
+**`gate.py` already had this right**, which is worth noting rather than
+glossing: Section 19 counts `bets=len(staked)` (every stake is a bet) and
+`distinct_events` separately, so the promotion gate never conflated the two.
+Only the Phase A bar did.
+
+**One test was passing on nothing.** `[settled(...)] * 100` repeats a single
+dict object 100 times, so the suite's "200 predictions" case was one prediction
+referenced 200 times and the old row count read it as 200. It went green
+throughout. Fixtures now build a distinct event per call, which is what those
+tests always meant.
 ### Known issues — open
 
 **6 duplicate Phase A prediction rows in the working database** (15 rows, 9
