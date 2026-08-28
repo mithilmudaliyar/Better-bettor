@@ -1271,6 +1271,36 @@ season for one league/market pair, on a league that also could not be
 backtested on Asian handicap (379 rows against a 5-fold walk-forward) and has
 the worst CLV of the nine (-0.0057, the only negative). If anything is ever
 dropped to buy quota back, the measurement now says which.
+
+**Correction, same day: the 68%/61% conversion is a LOWER BOUND, not a point
+estimate, so the table above is a pessimistic bound and not a forecast.** The
+snapshot was taken on a Wednesday, when **75 of the 79 fixtures in the window
+were 48-72 hours from kickoff** — the point at which books are least likely to
+have opened a market. A fixture unpriced at 70h is not lost; at a 28-hour
+cadence it gets looked at again around 44h and 16h out, by which time more
+books have priced it.
+
+Split by time to kickoff, the direction is right and the sample is far too
+small to lean on:
+
+| to kickoff | fixtures | with a 3-book consensus |
+|---|---|---|
+| 0-24h | 1 | 100% |
+| 24-48h | 3 | 67% |
+| 48-72h | 75 | 69% |
+
+**And the obvious better measurement is currently unavailable, which is worth
+saying rather than substituting something weaker.** Of 32 fixtures that kicked
+off in the last four days, only 3 were ever predicted — 9%, which looks
+catastrophic and measures the 23-hour outage, not the pipeline: the loop ticked
+twice on 2026-08-25 and not again until 2026-08-26 15:30, so most of those
+fixtures passed through the whole 72h window with no tick inside it.
+
+**So: the projection stands as a bound with the direction of its error known.**
+Real Phase A exits are at or before those weeks, not after them, on the
+conversion axis alone — while outages, winter breaks and settlement lag all
+push the other way. **One uninterrupted week of ticking settles it**, and that
+is the first thing worth re-measuring rather than re-deriving.
 ### Known issues — open
 
 **6 duplicate Phase A prediction rows in the working database** (15 rows, 9
