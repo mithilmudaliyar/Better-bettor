@@ -59,6 +59,10 @@ DEFAULT_INTERVAL_SECONDS = 3600
 # ignored.
 STALE_AFTER_TICKS = 3
 
+# How long to wait before retrying a tick that could not reach the database.
+# Short on purpose - see the retry in `serve`.
+RETRY_SECONDS = 60
+
 # odds-api.io's free plan, the tightest of the three connected providers (100
 # requests/hour, and CLAUDE.md records nine leagues hourly overrunning it).
 # Named as a budget rather than buried in a comparison, so raising it is a
@@ -539,9 +543,30 @@ def serve(
     print(coverage_report(registry, league_keys), flush=True)
     stopper = _Stopper()
     while True:
-        with db.connect() as conn:
-            results = tick(conn, registry, league_keys)
         stamp = f"{datetime.now(UTC):%Y-%m-%d %H:%M:%S}"
+        try:
+            with db.connect() as conn:
+                results = tick(conn, registry, league_keys)
+        except Exception as exc:  # noqa: BLE001 - any failure to reach the DB
+            # An unreachable database is the one failure a restart guarantees:
+            # the supervisor starts this loop at logon and the container runtime
+            # takes longer than that to come up. `tick` is already resilient per
+            # league - but that resilience lives INSIDE a connection the loop
+            # could not open, so a loop advertised as surviving 500 bad ticks
+            # died on the first one after every reboot. It cannot even record
+            # the fact: the heartbeat is a row in the database that is down, so
+            # the watchdog correctly reads DEAD while this retries.
+            print(f"[{stamp}] failed   no tick: {exc!r}", flush=True)
+            if once:
+                return 1
+            # Retried fast rather than at the full interval, because the cause
+            # is usually a container that is seconds away from being ready and
+            # the alternative is sleeping 14 hours through a 30-second outage.
+            # It costs no provider quota: nothing was fetched.
+            sleep(min(RETRY_SECONDS, interval_seconds))
+            if stopper.stopping:
+                return 0
+            continue
         for result in results:
             print(
                 f"[{stamp}] {result.outcome:<8}"

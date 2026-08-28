@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from better_bettor import service
+from better_bettor.registry import load_registry
 from better_bettor.service import (
     DEFAULT_INTERVAL_SECONDS,
     Health,
@@ -501,3 +502,66 @@ def test_a_monthly_cap_is_not_an_hourly_one():
     assert provider_budget_errors(
         leagues=9, providers=providers, interval_seconds=slower
     ) == []
+
+
+def test_the_loop_survives_a_database_that_is_not_up_yet(capsys, monkeypatch):
+    """A reboot starts this loop before the container runtime is ready.
+
+    `tick` is resilient per league, but that resilience lives inside a
+    connection `serve` could not open - so a loop advertised as surviving 500
+    bad ticks died on the first one after every restart, and could not write a
+    heartbeat to say so. The retry must be fast: the cause is usually a
+    container seconds from ready, and sleeping the full interval through a
+    30-second outage wastes most of a day.
+    """
+    from better_bettor.storage import db as service_db
+
+    attempts = {"n": 0}
+
+    @contextmanager
+    def _flaky():
+        attempts["n"] += 1
+        if attempts["n"] <= 3:
+            raise OSError("connection refused")
+        yield object()
+
+    monkeypatch.setattr(service_db, "connect", _flaky)
+    monkeypatch.setattr(service, "tick", lambda conn, reg, leagues: [])
+
+    slept: list[float] = []
+    registry = load_registry()
+
+    assert (
+        serve(
+            ["epl"],
+            interval_seconds=50400,
+            once=True,
+            registry=registry,
+            sleep=slept.append,
+        )
+        == 1
+    ), "a deliberate single tick must report the failure, not swallow it"
+
+    attempts["n"] = 0
+    slept.clear()
+
+    calls = {"n": 0}
+
+    def _sleep(seconds):
+        slept.append(seconds)
+        calls["n"] += 1
+        if calls["n"] >= 4:
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        serve(
+            ["epl"],
+            interval_seconds=50400,
+            registry=registry,
+            sleep=_sleep,
+        )
+
+    assert slept[:3] == [service.RETRY_SECONDS] * 3, slept
+    # Once the database answers, the loop is back on its real cadence.
+    assert slept[3] == 50400
+    assert "no tick" in capsys.readouterr().out

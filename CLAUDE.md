@@ -848,9 +848,10 @@ at-logon guarantee; process-level restart still belongs to a container runtime
 if that is ever wanted, as Section 22 says.
 
 **The pattern held: five for five.** Every phase run against real odds has
-found something no test did, and this one found three, all in the rate-limit
-guard Phase 6 was proud of. Each is the same mistake at a different scale — the
-guard models one thing and the world enforces another.
+found something no test did, and this one found four — three in the rate-limit
+guard Phase 6 was proud of, and one in the loop's own resilience. The first
+three are the same mistake at a different scale: the guard models one thing and
+the world enforces another.
 
 1. **The watchdog condemned any loop slower than an hour.** `status` had no
    `--interval`, so its staleness bound was hardcoded at three *default* ticks
@@ -922,6 +923,30 @@ snapshots only cloudbet's single book remains, below the three-book minimum, so
 **the loop's useful cadence is now the-odds-api's cadence.** That is a
 consequence of the 500/month cap, not of dropping the connector; the connector
 is still built, tested and one registry line away from returning.
+
+4. **And a fourth, which made "survives a reboot" false.** `serve` opened its
+   database connection *outside* any try. Phase 6's claim that the loop takes
+   500 consecutive failing ticks and keeps going is true of `tick`, per league —
+   and that resilience lives **inside** a connection the loop could not open. An
+   unreachable database killed it on the first tick, and that is exactly the
+   state at logon: the supervisor starts the loop when the user signs in and the
+   container runtime takes longer than that to come up. So the loop would have
+   died at every reboot, in the one second it was supposed to be proving itself.
+
+   It cannot even report the fact — the heartbeat is a row in the database that
+   is down — so the watchdog reads DEAD, which is honest and unhelpful. The loop
+   now retries. **Fast, at 60 seconds rather than the interval**, because the
+   cause is usually a container seconds from ready and the alternative is
+   sleeping fourteen hours through a thirty-second outage. It costs no quota:
+   nothing was fetched.
+
+   **Docker Desktop's own autostart is `false` on this machine**, so the gap is
+   still half-open: the container will come back (`restart: unless-stopped` is
+   already in `docker-compose.yml`) but only once the daemon does. That is a
+   toggle in Docker Desktop > Settings > General, "Start Docker Desktop when you
+   sign in" — **not flipped, because it is a machine setting outside this
+   repo**. Until it is, the loop after a reboot retries every 60 seconds against
+   a daemon nobody started.
 
 **First supervised tick, verified end to end.** Cost exactly the 9 the-odds-api
 requests the guard predicted (480 -> 471, read from the response header before
