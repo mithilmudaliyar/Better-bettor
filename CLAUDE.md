@@ -1023,6 +1023,26 @@ before cricket** — and it now stands as a decision rather than as half an audi
   fold's model is trained with no price information whatsoever**, on 4,848 rows
   that all predate the totals archive.
 
+  **`backtest` now says both of these itself**, because sklearn said the first
+  one to stderr under a stack trace on every run and it went unread for weeks:
+
+  ```
+  3 fold(s) dropped - no priced rows in the block, so there was no market to
+  compare against. The table above is 2 fold(s), not the number requested.
+
+  trained WITHOUT these columns (no observed value anywhere in the training window):
+    consensus_prob_over              1 of 2 fold(s)
+    consensus_prob_under             1 of 2 fold(s)
+    An absent column is not a weak one. The numbers below come from a model
+    that never saw it.
+  ```
+
+  The dropped-fold line is the other half of the same defect and was found while
+  looking for the first: `--folds 5` on La Liga totals silently produced **two**,
+  because three blocks predate the totals archive entirely and were skipped.
+  `walk_forward` already refuses to shrink the training *window* silently; it was
+  shrinking the fold *count* silently.
+
   **Second: La Liga is the only league where the base rate moved the wrong way.**
   Over 2.5 rate, pre-2019 vs the priced era:
 
