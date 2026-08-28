@@ -1005,6 +1005,21 @@ validated is exactly what Section 23 item 0 exists to catch before it is written
 
 ### Next, in order
 
+**State of play as of 2026-08-25: every remaining item is blocked, and all three
+blockers are the user's, not the code's.** This is not a stall — the research
+avenues were closed by measurement, one at a time, and the numbers are above.
+
+| blocked on | what it gates | what unblocks it |
+|---|---|---|
+| **the loop not running** | Phase A's 200-resolved bar; item 11's self-built basketball archive | two commands below; both modify the machine |
+| **no Telegram credentials** | delivery item 10 | api_id/api_hash + an interactive login + which groups are legitimately joined |
+| **no free historical odds outside soccer** | delivery item 11 | buy it, or accumulate it by running the loop |
+
+Section 17 (betting splits) stays blocked with no connected source, and item 12
+(real money) is gated behind 1–11 by the spec. **All six public-data signal
+candidates are now screened and all six are negative**, so there is no research
+item left that does not need one of the three unblocks above.
+
 - **Start the loop, and decide how it stays started.** Phase 6 removed the need
   for an external scheduler to call `cycle` in a loop — `service run epl` is the
   loop, it survives a bad tick, and it enforces the quota budget itself. What it
