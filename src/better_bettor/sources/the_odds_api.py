@@ -26,8 +26,21 @@ PROVIDER = "the_odds_api"
 
 # Credits burn as (regions x markets) per call, so widening either multiplies
 # the cost rather than adding to it. Kept explicit and configurable.
+#
+# `totals` is here because without it the market is dead, not merely thinner.
+# Measured on the live board 2026-08-26: h2h had 20 books from this provider,
+# totals had ZERO - so the only book pricing Over/Under anywhere was cloudbet,
+# a single book against the three `predict` requires for a consensus. Every
+# totals fixture on every league was declined, silently, since Phase 6
+# registered the market. Probed rather than reasoned about: one call with
+# markets="h2h" costs 1 credit and returns no totals; the same call with
+# "h2h,totals" costs 2 and returns totals from 5 books.
+#
+# That doubling is real and it sets the loop's cadence - see service.py's
+# CREDITS_PER_CALL, which imports these two constants rather than restating
+# them, so widening this line cannot silently under-charge the quota guard.
 DEFAULT_REGIONS = "uk"
-DEFAULT_MARKETS = "h2h"
+DEFAULT_MARKETS = "h2h,totals"
 
 
 class TheOddsApiSource(OddsSource):

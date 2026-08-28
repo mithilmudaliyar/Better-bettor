@@ -7,6 +7,7 @@ every happy-path test and then reports a paused service as dead, or a dead one
 as paused, which is the only time anybody reads it.
 """
 
+import pathlib
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
@@ -27,6 +28,7 @@ from better_bettor.service import (
     serve,
     tick,
 )
+from better_bettor.sources import the_odds_api
 
 NOW = datetime(2026, 8, 24, 12, 0, tzinfo=UTC)
 FRESH = NOW - timedelta(minutes=10)
@@ -159,6 +161,51 @@ def test_the_refusal_names_an_interval_that_would_fit():
 def test_a_zero_interval_is_rejected_rather_than_dividing_by_zero():
     with pytest.raises(ValueError):
         requests_per_hour(leagues=1, providers=PROVIDERS, interval_seconds=0)
+
+
+def test_a_call_billed_per_market_is_charged_per_market():
+    """One HTTP call is not one unit of quota, and the-odds-api is where it bites.
+
+    It bills (regions x markets), so widening DEFAULT_MARKETS multiplies the
+    cost of a request the guard was counting as one. Probed against
+    x-requests-remaining on 2026-08-26: markets="h2h" cost 1 credit,
+    markets="h2h,totals" cost 2. The multiplier is derived from the connector's
+    own constants, so this asserts the derivation, not a copied literal.
+    """
+    expected = len(the_odds_api.DEFAULT_REGIONS.split(",")) * len(
+        the_odds_api.DEFAULT_MARKETS.split(",")
+    )
+
+    assert service.CREDITS_PER_CALL["the_odds_api"] == expected
+    assert requests_per_league_tick(["the_odds_api"]) == expected
+    # cloudbet bills per request, so it must NOT pick up the multiplier.
+    assert requests_per_league_tick(["cloudbet"]) == 1
+
+
+def test_the_shipped_supervisor_interval_fits_the_shipped_market_list():
+    """The link that broke, pinned end to end.
+
+    Widening the connector's markets doubled what a tick costs, and nothing in
+    the suite noticed - the supervisor kept a 14-hour interval that the monthly
+    cap could no longer pay for. The two live in different files and in
+    different languages, which is exactly why nothing connected them.
+
+    So read the interval out of the shipped run-service.cmd and put it through
+    the same guard `service run` uses. Widen DEFAULT_MARKETS or add a league
+    without slowing the loop and this fails, naming the quota it would overrun.
+    """
+    supervisor = (
+        pathlib.Path(__file__).resolve().parents[1] / "run-service.cmd"
+    ).read_text(encoding="utf-8")
+    interval = int(supervisor.split("--interval ")[1].split()[0])
+
+    errors = service.provider_budget_errors(
+        leagues=len(load_registry().leagues),
+        providers=load_registry().odds_providers,
+        interval_seconds=interval,
+    )
+
+    assert not errors, chr(10).join(errors)
 
 
 # --------------------------------------------------------------------------

@@ -44,6 +44,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from better_bettor.registry import Registry, load_registry
+from better_bettor.sources import the_odds_api
 
 # Ticks are recorded in `ingestion_runs` under this provider name. Reusing that
 # table rather than adding a service-only one is deliberate: it already carries
@@ -82,6 +83,27 @@ DEFAULT_REQUESTS_PER_HOUR = 100
 # passes the case its own documentation warns about is worse than no guard,
 # because it is trusted.
 PER_EVENT_PROVIDERS = frozenset({"odds_api_io"})
+
+
+# One HTTP call is not one unit of quota everywhere, and the-odds-api is where
+# that bites: it bills (regions x markets) per call, so asking for one more
+# market doubles the cost of a request the guard was counting as one. Adding
+# `totals` to the connector on 2026-08-26 did exactly that.
+#
+# Derived from the connector's own constants rather than restated as a literal.
+# A number copied here would be correct on the day it was written and wrong the
+# first time someone widened DEFAULT_MARKETS - which is the same shape as every
+# rate-limit defect this project has already found: the guard models one thing
+# and the provider enforces another. Verified against x-requests-remaining:
+# markets="h2h" cost 1, markets="h2h,totals" cost 2.
+def _billed_units(spec: str) -> int:
+    return len([part for part in spec.split(",") if part.strip()])
+
+
+CREDITS_PER_CALL: dict[str, int] = {
+    "the_odds_api": _billed_units(the_odds_api.DEFAULT_REGIONS)
+    * _billed_units(the_odds_api.DEFAULT_MARKETS),
+}
 
 
 # Each provider's own plan, as (requests, window in seconds). Probed, not read
@@ -219,9 +241,17 @@ def health_from_db(
 def requests_per_league_tick(
     providers: Iterable[str], *, events_per_league: int = DEFAULT_EVENTS_PER_LEAGUE
 ) -> int:
-    """What one league costs in requests, once, across the given providers."""
+    """What one league costs in quota, once, across the given providers.
+
+    Quota, not HTTP calls. The two differ wherever a provider bills per
+    (region x market) rather than per request - see CREDITS_PER_CALL - and a
+    guard that counted calls would under-charge exactly the provider whose cap
+    is tightest.
+    """
     return sum(
-        1 + events_per_league if p in PER_EVENT_PROVIDERS else 1 for p in providers
+        (1 + events_per_league if p in PER_EVENT_PROVIDERS else 1)
+        * CREDITS_PER_CALL.get(p, 1)
+        for p in providers
     )
 
 

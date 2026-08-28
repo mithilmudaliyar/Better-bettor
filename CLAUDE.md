@@ -8,13 +8,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**600 tests passing, lint clean** (2026-08-25). Delivery item 10 (Telegram) is
+**606 tests passing, lint clean** (2026-08-26). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
 
 **The Phase A observation loop is RUNNING as of 2026-08-25** — nine leagues,
-every 14 hours, autopilot ON, supervised across reboots. Starting it found
+every 28 hours, autopilot ON, supervised across reboots. Starting it found
 three defects in the rate-limit guard, one of which would have burned a month
 of the-odds-api's quota in three days and then reported RUNNING while the board
 went dark. See Phase 10.
@@ -26,6 +26,15 @@ down. `run-service.cmd` now starts the daemon itself. **The one standing
 operating instruction is: leave Docker Desktop running.** See "The 23-hour
 silence" under Phase 10 — it is the sixth thing a live run has found that no
 test did, and the first found by reading a log.
+
+**And `totals` had never been predicted once, on any league, since Phase 6
+registered it** — the-odds-api was never asked for the market, so cloudbet's
+single price sat below the three-book minimum and every totals fixture was
+declined silently. One string in the connector. Fixed and verified live: **96
+totals outcomes in one tick** where every prior tick logged zero. It cost the
+cadence — the provider bills regions × markets, so the interval went 14h →
+**28h**. See "The market that was registered, modelled, backtested — and never
+fetched".
 
 **Delivery item 11 (next sport) is audited and still blocked, but less so** —
 basketball is the choice (NBA results are free back to 1990; NHL results are
@@ -841,11 +850,11 @@ price is a coin flip. It is recorded here as understood, not as pending.
 
 ### Phase 10 — the loop is running, and starting it found three more defects
 
-The first of the three standing blockers is cleared. Nine leagues, every 14
+The first of the three standing blockers is cleared. Nine leagues, every 28
 hours, autopilot ON, supervised across reboots:
 
 ```powershell
-uv run python -m better_bettor.service status --interval 50400   # RUNNING
+uv run python -m better_bettor.service status --interval 100800   # RUNNING
 ```
 
 `run-service.cmd` is the supervisor entry point and a Startup-folder VBS shim
@@ -866,7 +875,7 @@ the world enforces another.
    = 3h. A healthy 14-hourly loop reads **DEAD** on every check. That is worse
    than a missing indicator: it sends someone to restart a loop that is running
    exactly as instructed, and after the second false alarm nobody reads it
-   again. `status --interval 50400` now reports RUNNING with a 42h bound.
+   again. `status --interval 100800` now reports RUNNING with a three-tick bound.
 
 2. **A slower interval bought a bigger burst.** The guard budgeted an hourly
    *average* and odds-api.io enforces a *sliding window*. Nine leagues is 117
@@ -905,6 +914,13 @@ once however often the loop ticks, so Phase A's 200-resolved bar is not reached
 faster by ticking more. What a slow cadence risks is *missing* a fixture, and a
 14h tick gives every fixture about five looks inside `predict`'s 72h window.
 
+**Superseded the next day, and the arithmetic above is why it moved.** Adding
+`totals` to the-odds-api request doubled the per-league cost from 1 credit to 2
+(it bills regions × markets), so the ceiling this paragraph describes went from
+13.1 hours to 26, and the configured interval from 14h to **28h**. The
+reasoning is unchanged and the numbers are not — see "The market that was
+registered, modelled, backtested — and never fetched" below.
+
 **odds-api.io was dropped from `odds_providers`, and it was measured, not
 assumed.** Counted over every quote in the working database:
 
@@ -917,6 +933,14 @@ assumed.** Counted over every quote in the working database:
 **85% of the quota cost for 2 books of 24.** Nine leagues through it is the 117
 -request burst defect 2 refuses at any interval, so keeping it meant cutting to
 seven leagues.
+
+**That number was aggregated over the wrong axis, found 2026-08-26.** "2 books
+of 24" is the h2h figure. Per market it reads differently: the-odds-api was
+never asked for `totals` at all, so on that market odds-api.io was **2 books of
+3** — and dropping it took totals below the consensus minimum and killed it
+outright. The drop was still right, for the reason given; the measurement
+behind it just could not see which market it was spending. Write-up under "The
+market that was registered, modelled, backtested — and never fetched".
 
 Two honest caveats against that trade, both recorded because they cut the other
 way. First, `888Sport` (odds-api.io) sits beside the-odds-api's `sport888` on 23
@@ -1027,6 +1051,94 @@ translated" from "no fixture priced". Deciding it needs one `predict <league>
 --market totals` run with the notes read, which costs no provider quota
 (`predict` reads stored quotes). Do that before assuming the Phase 6 fix holds
 at nine-league scale — it was verified on one fixture in one league.
+
+### The market that was registered, modelled, backtested — and never fetched
+
+**The open question above was settled the same day, and it was a defect.** The
+`predict epl --market totals` run the note asked for cost no quota and said it
+in one line:
+
+```
+only 1 book(s) price the full market, below the 3 needed for a consensus
+```
+
+**One book. Not on EPL — anywhere.** Counted across the whole live board:
+
+| market | distinct books |
+|---|---|
+| `h2h` | **21** (20 from the-odds-api, 1 cloudbet) |
+| `soccer.total_goals/period=ft` | **1** (cloudbet) |
+
+The cause was one string in the connector: `DEFAULT_MARKETS = "h2h"`.
+**the-odds-api was never asked for totals**, so its twenty books contributed
+nothing to the market, and cloudbet's single price sat two short of the three
+`predict` requires. Every totals fixture on every league was declined, on every
+tick, correctly and silently, since Phase 6 registered the market.
+
+**Phase 6 fixed two of the three things a live market needs and nobody counted
+to three.** It added the registry entry and the Cloudbet alias — translatable
+and modellable — and verified them live on one fixture. The third requirement
+is that a provider be *asked* for the market, and it lives in a different file
+from both.
+
+**Why the one live verification passed.** Phase 6 ran while odds-api.io was
+still connected, contributing two books. Two plus cloudbet is three: exactly
+the minimum, cleared by one. Phase 10 then dropped odds-api.io on a measurement
+that was correct and aggregated over the wrong axis — *books contributed*, 2 of
+24, against 85% of the quota. Per market it reads differently: 2 of 24 on h2h,
+and **2 of 3 on totals**. The drop was right for the reason given and it took
+totals from barely-alive to dead, which nothing reported because "below the
+book minimum" is a legitimate state the loop is supposed to reach quietly.
+
+**Probed rather than reasoned about, because the fix costs quota:**
+
+| request | credits billed | h2h books | totals books |
+|---|---|---|---|
+| `markets=h2h` | **1** | 20 | **0** |
+| `markets=h2h,totals` | **2** | 20 | **5** |
+
+the-odds-api bills **(regions × markets)** per call, so one extra market
+doubles the price of a request, it does not add to it.
+
+**What that cost, stated as a trade and not as a free win.** 500/month over
+nine leagues at 2 credits is 27.7 ticks — **one every 26 hours**, against 13.1
+at h2h only. The configured interval went 14h → **28h** (463/month, the same
+headroom the old config had). Each fixture now gets ~2.7 looks inside
+`predict`'s 72h window instead of ~5. Both are above one, so fixtures are not
+missed under normal running; the margin against an outage is what narrowed,
+which is worth remembering next to the 23-hour outage recorded directly above.
+
+The trade was taken because the alternative is not "totals more slowly" but
+**totals never**: Phase A exits on 200 resolved predictions and the market was
+producing zero per tick, so no amount of patience reaches the bar.
+
+**Two guards came out of it, and the second is the one that matters.**
+
+- `CREDITS_PER_CALL` in `service.py`, because the rate-limit guard counted HTTP
+  *calls* and the provider bills *credits*. It is **derived from the
+  connector's own `DEFAULT_REGIONS` and `DEFAULT_MARKETS`**, not restated as a
+  literal — a copied `2` would be right the day it was written and wrong the
+  first time someone widened the market list, which is the same shape as every
+  rate-limit defect this project has already found.
+- **A test that reads the interval out of the shipped `run-service.cmd` and
+  puts it through the guard `service run` uses.** The two sides of this defect
+  lived in different files in different languages, which is exactly why 604
+  tests connected them not at all — the cost model was doubled and nothing went
+  red. Widen the markets or add a league without slowing the loop and it now
+  fails, quoting the quota it would overrun. Verified by reverting the interval
+  and watching it fail, then restoring it.
+
+**Verified end to end on the live board.** Nine leagues, one tick: **96 totals
+outcomes logged** where every previous tick logged zero, totals now priced by
+**6 books**, and the provider's own `x-requests-remaining` fell by exactly 2 per
+league — 441 → 423 — which is the number the guard predicts rather than a
+number that merely resembles it.
+
+**Seven for seven, and this one has a name.** Every phase run against real odds
+has found something no test did. The recurring shape is now explicit: *a market
+is live only when the registry, the translator, AND the fetcher all name it,
+and each of those is a different file.* Two out of three fails as silence, and
+silence is the state this system is best at producing convincingly.
 ### Known issues — open
 
 **6 duplicate Phase A prediction rows in the working database** (15 rows, 9
@@ -1224,8 +1336,8 @@ candidates are now screened and all six are negative**, so there is no research
 item left that does not need one of the two remaining unblocks.
 
 - ~~Start the loop~~ **running since 2026-08-25.** Toggle ON, nine leagues,
-  `--interval 50400` (14h), supervised by `run-service.cmd` launched from a
-  Startup-folder VBS shim. `service status --interval 50400` reads RUNNING.
+  `--interval 100800` (28h), supervised by `run-service.cmd` launched from a
+  Startup-folder VBS shim. `service status --interval 100800` reads RUNNING.
   **Pass `--interval` when you check it** — the readout's staleness bound is
   three ticks, and left at the hourly default it condemns this loop as DEAD
   every time. Details and the three defects starting it exposed are in Phase 10.
@@ -1534,9 +1646,9 @@ uv run python -m better_bettor.champion review          # analyse the overfit-su
 uv run python -m better_bettor.buckets epl              # Section 14 odds-bucket table
 uv run python -m better_bettor.dashboard                # Section 18, every market
 
-uv run python -m better_bettor.service status --interval 50400  # watchdog readout
+uv run python -m better_bettor.service status --interval 100800  # watchdog readout
 uv run python -m better_bettor.service on --reason "…"  # Section 11 autopilot toggle
-uv run python -m better_bettor.service run --interval 50400  # the running config
+uv run python -m better_bettor.service run --interval 100800  # the running config
 uv run python -m better_bettor.service run epl --once   # one tick, then exit
 # --interval on `status` is not optional in practice: the staleness bound is
 # three ticks, so the hourly default reports the live 14-hourly loop as DEAD.
