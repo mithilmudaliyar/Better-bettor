@@ -11,7 +11,13 @@ backtested on nine leagues and deliberately **not registered** — see Phase 8.
 **600 tests passing, lint clean** (2026-08-25). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
-joined. See "Next, in order". Phase 5 (safeguards, buckets, tiers, explainability,
+joined. See "Next, in order".
+
+**Delivery item 11 (next sport) is audited and also blocked** — basketball is
+the choice (NBA results are free back to 1990; NHL results are paid), but no
+free historical *odds* source exists for either, so nothing a connector produced
+could be walk-forward validated. The free unblock is to accumulate the archive
+from live ingestion, which needs the loop running. See "Delivery item 11". Phase 5 (safeguards, buckets, tiers, explainability,
 dashboard) and Phase 6 (always-on service, autopilot toggle, watchdog) are built
 and exercised against live odds. The Phase A observation loop runs end to end;
 the Section 19 market gate and the Section 10 model gate both exist and both
@@ -917,6 +923,86 @@ precise enough to overturn a 20x gap, and the spec's own rule puts coverage
 first anyway. So the ordering stands as measured — **basketball or ice hockey
 before cricket** — and it now stands as a decision rather than as half an audit.
 
+**Which of the two is now settled, and not by coverage.** Delivery item 11's own
+access audit found NHL *results* behind a paid plan while NBA results are free
+back to 1990 — and coverage depth cannot beat having no labels to train on. So
+the next sport is **basketball**, for a reason this audit could not have seen,
+because it measured odds coverage and the binding constraint was results.
+
+### Delivery item 11 — the next sport, audited before anything is built
+
+Section 23 requires the resource audit before a phase that adds a dependency,
+and this one changes the answer the Phase 0/1 audit reached on coverage alone.
+Probed 2026-08-25, never read off a pricing page.
+
+| capability | basketball (NBA) | ice hockey (NHL) |
+|---|---|---|
+| live bettable odds, 3 providers | yes — 6,608 events | yes — **7,693 events** |
+| historical **results** (the label) | **yes — free, back to 1990** | **no — 401, paid plan** |
+| historical **odds** | no — 401, paid plan | no — 401, paid plan |
+
+**Ice hockey has the deepest live odds coverage and no free results at all, so
+basketball is the next sport — and the reason is the labels, not the odds.**
+`balldontlie` returns 200 for NBA games in 1990, 2022, 2023 and 2024 with full
+box scores, and **401 for NHL games**: "requires a Paid or Paid+ subscription".
+Only NHL *teams* is free, which is a lookup table, not training data. Without
+labels there is nothing to train at all, which outranks the 16% live-coverage
+gap that put hockey first on coverage — a gap the Phase 0/1 audit already
+flagged as within its own one-day-snapshot seasonality caveat.
+
+**Historical odds do not exist free for either sport, and three candidates were
+eliminated by probing:**
+
+- `balldontlie` `/v1/odds` → **401 Unauthorized**.
+- the-odds-api `/v4/historical/...` → **401**,
+  `HISTORICAL_UNAVAILABLE_ON_FREE_USAGE_PLAN`, verbatim. (Quota untouched:
+  480/500 remaining.)
+- **sportsbookreviewsonline.com** — the archive every search result still points
+  at for free NBA/NHL opening and closing lines — **returns 404 on the domain
+  root**. Not frozen, as the summaries claim: gone. This is the clearest case
+  yet for this project's rule of probing rather than reading; a plan built on
+  that source would have failed at the first download.
+
+**What the missing odds actually cost, which is the point.** It is not one weak
+feature. Everything this project grades on needs a historical price:
+
+- the **market baseline** — the entire standard the model is measured against.
+  Without it a backtest can only compare to uniform, and this file argues at
+  length that beating uniform is not the bar.
+- **CLV** — Section 19's *primary* criterion, which needs an opening and a
+  closing price for the same selection.
+- the **de-vigged consensus feature** — which Phase 2 measured as the one thing
+  that ever worked, and Phase 3 as effectively the model's whole edge.
+
+So a basketball connector could be written today and **nothing it produced could
+be validated**. It would ship a model with no yardstick, which is the failure
+mode Section 8's walk-forward-only rule exists to prevent.
+
+**Two unblocks, and one of them is free.**
+
+1. **Buy the history.** the-odds-api's paid tier restores `/v4/historical`. A
+   price check belongs in the same audit as the decision to spend, and has not
+   been done.
+2. **Build it forward, which this system is already shaped for.** `odds_quotes`
+   is append-only and stores raw plus normalized rows at every tick, so
+   registering basketball and ingesting live odds *accumulates the archive that
+   cannot be bought* — with an advantage the purchased one would not have: it is
+   recorded at the same fidelity the live board is read at, so the train/serve
+   skew Phase 3 found in the book-population features cannot arise. The registry
+   is config-driven precisely so this is three steps and no core rewrite
+   (Section 5).
+
+**Route 2 is the recommendation, and it is blocked behind the loop, not behind
+money.** It needs `service run` actually running, which is the user's outstanding
+call, and it costs provider quota per tick on top of the nine soccer leagues the
+existing guard already refuses to run hourly. It also needs patience: an NBA
+season's game count was **not measured** — the free tier returned **429 on the
+second rapid page request**, so the pagination count was abandoned rather than
+hammered, and no figure is recorded here in place of one.
+
+**Not started, deliberately.** A connector whose output cannot be walk-forward
+validated is exactly what Section 23 item 0 exists to catch before it is written.
+
 ### Next, in order
 
 - **Start the loop, and decide how it stays started.** Phase 6 removed the need
@@ -1133,7 +1219,8 @@ before cricket** — and it now stands as a decision rather than as half an audi
   publishes the breakdown below it; they disagree by 4.6 points on the one
   figure they share. Soccer is confirmed as the right current sport on both
   halves. For the *next* sport, coverage is the only half that discriminates and
-  the gap is 20x, so **basketball or ice hockey before cricket** stands as a
+  the gap is 20x, so **basketball** (item 11's audit picks it over ice hockey,
+  whose results are paid) **before cricket** stands as a
   decision. Numbers and caveats under the Phase 0/1 audit above.
 - **Section 17 behavioral analysis stays pending**: it needs a source carrying
   betting splits (bet-count % vs money % per side). None of the three connected
