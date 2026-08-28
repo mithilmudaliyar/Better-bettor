@@ -19,8 +19,10 @@ from better_bettor.service import (
     TickResult,
     budget_error,
     health,
+    provider_budget_errors,
     render,
     requests_per_hour,
+    requests_per_league_tick,
     serve,
     tick,
 )
@@ -141,10 +143,7 @@ def test_one_league_hourly_fits():
         leagues=1, providers=PROVIDERS, interval_seconds=DEFAULT_INTERVAL_SECONDS
     )
 
-    assert (
-        budget_error(rate, service.DEFAULT_REQUESTS_PER_HOUR, interval_seconds=3600)
-        is None
-    )
+    assert budget_error(rate, service.DEFAULT_REQUESTS_PER_HOUR, interval_seconds=3600) is None
 
 
 def test_the_refusal_names_an_interval_that_would_fit():
@@ -153,10 +152,7 @@ def test_the_refusal_names_an_interval_that_would_fit():
     message = budget_error(rate, 100, interval_seconds=3600)
     suggested = int(message.split("--interval ")[1].rstrip("."))
 
-    assert (
-        requests_per_hour(leagues=9, providers=PROVIDERS, interval_seconds=suggested)
-        <= 100
-    )
+    assert requests_per_hour(leagues=9, providers=PROVIDERS, interval_seconds=suggested) <= 100
 
 
 def test_a_zero_interval_is_rejected_rather_than_dividing_by_zero():
@@ -212,9 +208,7 @@ def loop(monkeypatch):
         calls.append((league, tuple(markets)))
         return [step("ingest")]
 
-    monkeypatch.setattr(
-        "better_bettor.storage.db.autopilot_state", fake.autopilot_state
-    )
+    monkeypatch.setattr("better_bettor.storage.db.autopilot_state", fake.autopilot_state)
     monkeypatch.setattr("better_bettor.storage.db.record_run", fake.record_run)
     monkeypatch.setattr("better_bettor.cycle.run", fake_cycle)
     return fake, calls
@@ -257,9 +251,7 @@ def test_a_toggle_that_was_never_set_reads_off_not_on(loop):
 
 def test_every_league_and_market_gets_a_turn(loop):
     _, calls = loop
-    registry = FakeRegistry(
-        epl=fake_league("h2h", "totals"), la_liga=fake_league("h2h")
-    )
+    registry = FakeRegistry(epl=fake_league("h2h", "totals"), la_liga=fake_league("h2h"))
 
     tick(None, registry, ["epl", "la_liga"], now=NOW)
 
@@ -401,9 +393,7 @@ def test_serve_keeps_ticking_when_every_tick_fails(monkeypatch):
     monkeypatch.setattr(service, "tick", failing_tick)
 
     with pytest.raises(KeyboardInterrupt):
-        serve(
-            ["epl"], interval_seconds=0, registry=FakeRegistry(), sleep=lambda _s: None
-        )
+        serve(["epl"], interval_seconds=0, registry=FakeRegistry(), sleep=lambda _s: None)
 
     assert ticks["n"] == 500
 
@@ -420,3 +410,94 @@ def test_serve_once_runs_exactly_one_tick(monkeypatch):
 
     assert serve(["epl"], once=True, registry=FakeRegistry(), sleep=lambda _s: None) == 0
     assert ticks["n"] == 1
+
+
+def test_status_staleness_follows_the_interval_it_is_told(capsys, monkeypatch):
+    """A 4-hourly loop must not read DEAD just because status assumed hourly.
+
+    The bound is three ticks; three ticks of *what* is the whole question. Left
+    at the default the readout condemns any loop slower than an hour, and a
+    watchdog that is wrong on a healthy service is worse than none.
+    """
+    from better_bettor.storage import db as service_db
+
+    ticked = datetime.now(UTC) - timedelta(hours=5)
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(service_db, "connect", lambda: _Conn())
+    monkeypatch.setattr(service_db, "autopilot_state", lambda conn: (True, ticked, "x"))
+    monkeypatch.setattr(service_db, "last_tick", lambda conn, p: (ticked, "success"))
+    monkeypatch.setattr(service_db, "last_successful_tick", lambda conn, p: ticked)
+
+    assert service.main(["status"]) == 0
+    assert "DEAD" in capsys.readouterr().out
+
+    assert service.main(["status", "--interval", "14400"]) == 0
+    assert "RUNNING" in capsys.readouterr().out
+
+
+def test_a_slower_interval_does_not_buy_a_bigger_burst():
+    """The provider's window refuses a burst the hourly average waves through.
+
+    Nine leagues is 117 requests fired back to back. At a 4-hour interval that
+    averages 29/hour, which the rate bar passes - and odds-api.io still refuses
+    at request 101, because its 100/hour is a sliding window rather than an
+    allowance to average against. The rate bar alone is the trusted-but-wrong
+    guard this module's own comments warn about.
+    """
+    providers = ["cloudbet", "the_odds_api", "odds_api_io"]
+    per_league = requests_per_league_tick(providers)
+    per_tick = 9 * per_league
+    rate = requests_per_hour(leagues=9, providers=providers, interval_seconds=14400)
+
+    assert rate <= 100, "the average really does fit - that is the trap"
+    assert per_tick > 100, "and the burst really does not"
+
+    assert budget_error(rate, 100, interval_seconds=14400) is None
+    refusal = budget_error(
+        rate, 100, interval_seconds=14400, per_tick=per_tick, per_league=per_league
+    )
+    assert refusal is not None
+    assert "slower --interval does not" in refusal
+    # It names a league count that actually fits, rather than just saying no.
+    assert f"at most {100 // per_league} league" in refusal
+
+
+def test_a_monthly_cap_is_not_an_hourly_one():
+    """The hourly bar is blind to the-odds-api's calendar month.
+
+    Nine leagues four-hourly is 23 requests/hour - inside any hourly budget -
+    and 1,620 against a cap of 500 per month. Left unguarded the loop runs for
+    three days and then goes quiet with cloudbet's single book on the board,
+    below the three-book minimum `predict` enforces, while the watchdog still
+    reports RUNNING because ticks keep landing. Silence that looks like health
+    is the failure mode worth a test.
+    """
+    providers = ["cloudbet", "the_odds_api"]
+
+    rate = requests_per_hour(leagues=9, providers=providers, interval_seconds=14400)
+    assert rate < 100, "the hourly bar waves it through - that is the trap"
+    assert budget_error(rate, 100, interval_seconds=14400, per_tick=18) is None
+
+    errors = provider_budget_errors(
+        leagues=9, providers=providers, interval_seconds=14400
+    )
+    assert len(errors) == 1, errors
+    assert "the_odds_api allows 500 requests per month" in errors[0]
+
+    # cloudbet has no measured cap, so it is not refused - and absence from the
+    # table must not read as "unlimited", only as "not measured".
+    assert "cloudbet" not in errors[0]
+    assert "cloudbet" not in service.PROVIDER_LIMITS
+
+    # The interval it names must actually fit, or the advice is worse than none.
+    slower = int(errors[0].split("--interval ")[1].split(",")[0])
+    assert provider_budget_errors(
+        leagues=9, providers=providers, interval_seconds=slower
+    ) == []

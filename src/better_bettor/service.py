@@ -79,6 +79,30 @@ DEFAULT_REQUESTS_PER_HOUR = 100
 # because it is trusted.
 PER_EVENT_PROVIDERS = frozenset({"odds_api_io"})
 
+
+# Each provider's own plan, as (requests, window in seconds). Probed, not read
+# off a pricing page: the-odds-api reports x-requests-remaining on every
+# response and returned 480 of 500 on 2026-08-25.
+#
+# The windows differ by four orders of magnitude and that is the whole point. A
+# single requests/hour budget models odds-api.io's sliding hour and is blind to
+# the-odds-api's calendar MONTH - nine leagues four-hourly is 23/hour, inside
+# any hourly bar, and 1,620/month against a cap of 500. It would run for three
+# days and then go quiet, leaving cloudbet's single book on the board. Below the
+# three-book minimum `predict` enforces, so nothing would be predicted, while
+# the watchdog reported RUNNING because ticks were still landing.
+#
+# A provider absent from this table has no cap we have measured. That is not the
+# same as having none, and it is deliberately not treated as unlimited-by-proof.
+HOUR = 3600
+MONTH = 30 * 24 * HOUR
+PROVIDER_LIMITS: dict[str, tuple[int, int]] = {
+    "odds_api_io": (100, HOUR),
+    "the_odds_api": (500, MONTH),
+}
+
+
+
 # A typical round in a 20-team league. Overridable, because a cup weekend or a
 # nine-league sweep is not typical, and the number is a rate estimate rather
 # than a measurement of what the next tick will do.
@@ -219,8 +243,76 @@ def requests_per_hour(
     return per_tick * (3600 / interval_seconds)
 
 
-def budget_error(rate: float, budget: int, *, interval_seconds: int) -> str | None:
-    """The refusal message, or None if the plan fits."""
+def provider_budget_errors(
+    *,
+    leagues: int,
+    providers: Iterable[str],
+    interval_seconds: int,
+    events_per_league: int = DEFAULT_EVENTS_PER_LEAGUE,
+) -> list[str]:
+    """One refusal per provider whose own plan the plan would overrun."""
+    if interval_seconds <= 0:
+        raise ValueError("interval must be positive")
+    errors = []
+    for provider in providers:
+        limit = PROVIDER_LIMITS.get(provider)
+        if limit is None:
+            continue
+        allowed, window = limit
+        per_tick = leagues * requests_per_league_tick(
+            [provider], events_per_league=events_per_league
+        )
+        over_window = per_tick * (window / interval_seconds)
+        if over_window <= allowed:
+            continue
+        per_league = per_tick / leagues
+        fits = int(allowed * interval_seconds / (window * per_league))
+        errors.append(
+            f"refusing to start: {provider} allows {allowed} requests per "
+            f"{_window_name(window)} and this plan needs {over_window:.0f}.\n"
+            f"  {leagues} league(s) costs {per_tick} request(s) per tick. Slow to "
+            f"--interval {int(interval_seconds * over_window / allowed) + 1}, "
+            f"or cut to {max(fits, 0)} league(s)."
+        )
+    return errors
+
+
+def _window_name(window: int) -> str:
+    return {HOUR: "hour", MONTH: "month"}.get(window, f"{window}s")
+
+
+def budget_error(
+    rate: float,
+    budget: int,
+    *,
+    interval_seconds: int,
+    per_tick: float | None = None,
+    per_league: float | None = None,
+) -> str | None:
+    """The refusal message, or None if the plan fits.
+
+    Two bars, and the second exists because the first can be satisfied by
+    slowing down while the provider still refuses. A tick fires its requests
+    back to back, and odds-api.io's 100/hour is a sliding window, not an
+    allowance to average against: nine leagues costs 117 requests in one burst,
+    so it trips at request 101 whether the loop runs hourly or daily. Rate alone
+    says 29/hour at a 4-hour interval and waves it through - which is this
+    module's own warning about a trusted-but-wrong guard, one level up.
+    """
+    if per_tick is not None and per_tick > budget:
+        return (
+            f"refusing to start: one tick costs at least {per_tick:.0f} requests "
+            f"and the budget is {budget} per hour.\n"
+            "  A tick fires them back to back, so a slower --interval does not\n"
+            "  help - the provider's window is what refuses, not the average.\n"
+            + (
+                f"  Cut the league list to at most {int(budget // per_league)} "
+                "league(s), or raise --requests-per-hour deliberately."
+                if per_league
+                else "  Cut the league list, or raise --requests-per-hour "
+                "deliberately."
+            )
+        )
     if rate <= budget:
         return None
     slower = int(3600 * rate / budget)
@@ -542,7 +634,17 @@ def main(argv: list[str] | None = None) -> int:
         # auditable, which is the rule market_phase already follows.
         flip.add_argument("--reason", required=True, help="why - recorded in the log")
 
-    sub.add_parser("status", help="the watchdog readout")
+    # The staleness bound is three ticks, so it only means anything if it
+    # knows the cadence the loop actually runs at. Left at the default, a
+    # healthy 4-hourly loop reads DEAD every time - and an indicator that
+    # cries wolf is an indicator nobody reads.
+    status = sub.add_parser("status", help="the watchdog readout")
+    status.add_argument(
+        "--interval",
+        type=int,
+        default=DEFAULT_INTERVAL_SECONDS,
+        help="the loop's tick interval in seconds - must match `run --interval`",
+    )
 
     run = sub.add_parser("run", help="run the loop")
     run.add_argument("leagues", nargs="*", help="default: every registered league")
@@ -564,25 +666,41 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "status":
         with db.connect() as conn:
-            print(render(health_from_db(conn)))
+            print(render(health_from_db(conn, interval_seconds=args.interval)))
         return 0
 
     registry = load_registry()
     leagues = args.leagues or list(registry.leagues)
+    per_league = requests_per_league_tick(registry.odds_providers)
     rate = requests_per_hour(
         leagues=len(leagues),
         providers=registry.odds_providers,
         interval_seconds=args.interval,
     )
-    error = budget_error(rate, args.requests_per_hour, interval_seconds=args.interval)
+    error = budget_error(
+        rate,
+        args.requests_per_hour,
+        interval_seconds=args.interval,
+        per_tick=len(leagues) * per_league,
+        per_league=per_league,
+    )
     # `--once` is a single tick a human asked for, not a rate. The guard is
     # about a loop left running, so it does not block one deliberate turn.
-    if error and not args.once:
-        print(error)
+    # Two guards, two failure modes. The one above protects a sliding hour; this
+    # one protects each provider's own plan, whose window may be a month.
+    plan_errors = provider_budget_errors(
+        leagues=len(leagues),
+        providers=registry.odds_providers,
+        interval_seconds=args.interval,
+    )
+    if not args.once and (error or plan_errors):
+        for message in ([error] if error else []) + plan_errors:
+            print(message)
         return 2
     print(
         f"loop: {len(leagues)} league(s), every {args.interval}s, "
-        f">= {rate:.0f} requests/hour against a budget of {args.requests_per_hour}"
+        f">= {len(leagues) * per_league} requests per tick and {rate:.0f}/hour "
+        f"against a budget of {args.requests_per_hour}"
     )
     return serve(
         leagues, interval_seconds=args.interval, once=args.once, registry=registry

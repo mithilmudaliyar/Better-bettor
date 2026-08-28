@@ -13,11 +13,17 @@ backtested on nine leagues and deliberately **not registered** — see Phase 8.
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
 
-**Delivery item 11 (next sport) is audited and also blocked** — basketball is
-the choice (NBA results are free back to 1990; NHL results are paid), but no
-free historical *odds* source exists for either, so nothing a connector produced
-could be walk-forward validated. The free unblock is to accumulate the archive
-from live ingestion, which needs the loop running. See "Delivery item 11". Phase 5 (safeguards, buckets, tiers, explainability,
+**The Phase A observation loop is RUNNING as of 2026-08-25** — nine leagues,
+every 14 hours, autopilot ON, supervised across reboots. Starting it found
+three defects in the rate-limit guard, one of which would have burned a month
+of the-odds-api's quota in three days and then reported RUNNING while the board
+went dark. See Phase 10.
+
+**Delivery item 11 (next sport) is audited and still blocked, but less so** —
+basketball is the choice (NBA results are free back to 1990; NHL results are
+paid), and no free historical *odds* source exists for either. The free unblock
+is to accumulate the archive from live ingestion, and the loop that does the
+accumulating is now running. See "Delivery item 11". Phase 5 (safeguards, buckets, tiers, explainability,
 dashboard) and Phase 6 (always-on service, autopilot toggle, watchdog) are built
 and exercised against live odds. The Phase A observation loop runs end to end;
 the Section 19 market gate and the Section 10 model gate both exist and both
@@ -825,6 +831,104 @@ already expressible (`settlements.returned` is an amount); the label and the
 count are not. Given the numbers above, that work buys access to a market whose
 price is a coin flip. It is recorded here as understood, not as pending.
 
+### Phase 10 — the loop is running, and starting it found three more defects
+
+The first of the three standing blockers is cleared. Nine leagues, every 14
+hours, autopilot ON, supervised across reboots:
+
+```powershell
+uv run python -m better_bettor.service status --interval 50400   # RUNNING
+```
+
+`run-service.cmd` is the supervisor entry point and a Startup-folder VBS shim
+launches it hidden at logon. **`schtasks /sc onlogon` was tried first and is
+refused without elevation** — the snippet this file used to carry would not
+have run as written. The Startup folder needs no privileges and gives the same
+at-logon guarantee; process-level restart still belongs to a container runtime
+if that is ever wanted, as Section 22 says.
+
+**The pattern held: five for five.** Every phase run against real odds has
+found something no test did, and this one found three, all in the rate-limit
+guard Phase 6 was proud of. Each is the same mistake at a different scale — the
+guard models one thing and the world enforces another.
+
+1. **The watchdog condemned any loop slower than an hour.** `status` had no
+   `--interval`, so its staleness bound was hardcoded at three *default* ticks
+   = 3h. A healthy 14-hourly loop reads **DEAD** on every check. That is worse
+   than a missing indicator: it sends someone to restart a loop that is running
+   exactly as instructed, and after the second false alarm nobody reads it
+   again. `status --interval 50400` now reports RUNNING with a 42h bound.
+
+2. **A slower interval bought a bigger burst.** The guard budgeted an hourly
+   *average* and odds-api.io enforces a *sliding window*. Nine leagues is 117
+   requests fired back to back; at a 4-hour interval that averages 29/hour, so
+   the guard passed it — and the provider still refuses at request 101. Phase
+   6's own comment warns that "a guard that passes the case its documentation
+   warns about is worse than no guard"; this was that, one level up. There is
+   now a per-tick bar alongside the rate bar, and it names the league count
+   that would fit.
+
+3. **The guard had no concept of a monthly cap, and that is the one that
+   mattered.** the-odds-api allows **500 requests per MONTH** — the registry
+   has said so in a comment since Phase 1 — and the guard only ever knew
+   requests per hour. Nine leagues four-hourly is 23/hour, inside any hourly
+   bar, and **1,620/month against a cap of 500**. It would have run for three
+   days and then gone quiet, leaving cloudbet's single book on the board. Below
+   the three-book minimum `predict` enforces, so nothing would be predicted —
+   while `service status` reported RUNNING, because ticks were still landing.
+   **Silence that looks like health**, arriving on day four of an unattended
+   loop.
+
+   `PROVIDER_LIMITS` now carries each provider's own plan as (requests, window),
+   and the windows differ by four orders of magnitude, which is the entire
+   point. Probed rather than read off a pricing page: the-odds-api returns
+   `x-requests-remaining` on every response and reported **480 of 500** on
+   2026-08-25. A provider absent from the table has no cap we have *measured* —
+   deliberately not the same as having none.
+
+**What that cap actually costs, since it now sets the cadence.** 500/month over
+nine leagues at 1 request each is 55 ticks a month — one every **13.1 hours**.
+14 hours is the configured interval (463/month, with headroom). That is not a
+choice about how fresh the board should be; it is the plan's ceiling.
+
+It matters less than it looks: the idempotency fix means one outcome is logged
+once however often the loop ticks, so Phase A's 200-resolved bar is not reached
+faster by ticking more. What a slow cadence risks is *missing* a fixture, and a
+14h tick gives every fixture about five looks inside `predict`'s 72h window.
+
+**odds-api.io was dropped from `odds_providers`, and it was measured, not
+assumed.** Counted over every quote in the working database:
+
+| provider | requests per league per tick | distinct books contributed |
+|---|---|---|
+| cloudbet | 1 | 1 |
+| the_odds_api | 1 | **21** |
+| **odds_api_io** | **11** | **2** (`1xbet`, `888Sport`) |
+
+**85% of the quota cost for 2 books of 24.** Nine leagues through it is the 117
+-request burst defect 2 refuses at any interval, so keeping it meant cutting to
+seven leagues.
+
+Two honest caveats against that trade, both recorded because they cut the other
+way. First, `888Sport` (odds-api.io) sits beside the-odds-api's `sport888` on 23
+of the same events under an unnormalised key — **suspected to be one operator
+counted twice in the live consensus, and NOT confirmed**: the two keys have zero
+co-observed selections in this snapshot, so the price comparison that would
+settle it could not be run. If they are one book, odds-api.io's real marginal
+contribution was *one*. Second, the registry's own comment says odds-api.io was
+"what makes continuous polling affordable between the wider snapshots" — and
+that is exactly what has been given up. Between the-odds-api's 14-hourly
+snapshots only cloudbet's single book remains, below the three-book minimum, so
+**the loop's useful cadence is now the-odds-api's cadence.** That is a
+consequence of the 500/month cap, not of dropping the connector; the connector
+is still built, tested and one registry line away from returning.
+
+**First supervised tick, verified end to end.** Cost exactly the 9 the-odds-api
+requests the guard predicted (480 -> 471, read from the response header before
+and after). Eight of nine leagues logged **0 outcomes** — not a defect: it is a
+Tuesday and they have no fixture inside `predict`'s 72h window. La Liga does,
+and logged 12.
+
 ### Known issues — open
 
 **6 duplicate Phase A prediction rows in the working database** (15 rows, 9
@@ -1005,51 +1109,28 @@ validated is exactly what Section 23 item 0 exists to catch before it is written
 
 ### Next, in order
 
-**State of play as of 2026-08-25: every remaining item is blocked, and all three
-blockers are the user's, not the code's.** This is not a stall — the research
-avenues were closed by measurement, one at a time, and the numbers are above.
+**State of play as of 2026-08-25: the loop is RUNNING, and that clears the
+first of the three blockers.** Nine leagues, every 14 hours, under a Startup-
+folder supervisor. The remaining two are still the user's. See "Phase 10" for
+what starting it cost and what it found.
 
 | blocked on | what it gates | what unblocks it |
 |---|---|---|
-| **the loop not running** | Phase A's 200-resolved bar; item 11's self-built basketball archive | two commands below; both modify the machine |
+| ~~the loop not running~~ | — | **done 2026-08-25, see Phase 10** |
 | **no Telegram credentials** | delivery item 10 | api_id/api_hash + an interactive login + which groups are legitimately joined |
-| **no free historical odds outside soccer** | delivery item 11 | buy it, or accumulate it by running the loop |
+| **no free historical odds outside soccer** | delivery item 11 | buy it, or keep the loop running and accumulate it — now actually possible |
 
 Section 17 (betting splits) stays blocked with no connected source, and item 12
-(real money) is gated behind 1–11 by the spec. **All six public-data signal
+(real money) is gated behind 1-11 by the spec. **All six public-data signal
 candidates are now screened and all six are negative**, so there is no research
-item left that does not need one of the three unblocks above.
+item left that does not need one of the two remaining unblocks.
 
-- **Start the loop, and decide how it stays started.** Phase 6 removed the need
-  for an external scheduler to call `cycle` in a loop — `service run epl` is the
-  loop, it survives a bad tick, and it enforces the quota budget itself. What it
-  does *not* do is survive a reboot or a crash of the process, which Section 22
-  leaves to a supervisor deliberately. Two steps, **neither run — both modify
-  the machine and are the user's call**:
-
-  ```powershell
-  # 1. Turn the toggle on. Currently OFF; verified on and off during Phase 6.
-  uv run python -m better_bettor.service on --reason "start EPL observation"
-
-  # 2. Keep the loop running across reboots. Either a scheduled task...
-  schtasks /create /tn "BetterBettor" /sc onstart /ru "$env:USERNAME" `
-    /tr "cmd /c cd /d C:\Users\mithi\Projects\Better-bettor && uv run python -m better_bettor.service run epl >> logs\service.log 2>&1"
-  ```
-
-  ...or `restart: unless-stopped` on a container, which is the other half of
-  what Section 22 asks for. Neither is built here because both already exist and
-  are better than anything this repo would grow into.
-
-  **Watch it with `service status`, not by whether the terminal is open.** That
-  is the readout Phase 6 exists for, and DEAD means the supervisor is not doing
-  its job — flipping the toggle will not help.
-
-  **Do not schedule it faster than the board changes.** Phase A's 200-resolved
-  bar is not reachable faster by ticking more often — the idempotency fix sees
-  to that — so extra frequency buys nothing but quota. One league hourly is 13
-  requests/hour against odds-api.io's 100; all nine is 117 and the guard refuses
-  it. Verified, not estimated: repeated verification ticks in one hour during
-  Phase 6 did trip its 429.
+- ~~Start the loop~~ **running since 2026-08-25.** Toggle ON, nine leagues,
+  `--interval 50400` (14h), supervised by `run-service.cmd` launched from a
+  Startup-folder VBS shim. `service status --interval 50400` reads RUNNING.
+  **Pass `--interval` when you check it** — the readout's staleness bound is
+  three ticks, and left at the hourly default it condemns this loop as DEAD
+  every time. Details and the three defects starting it exposed are in Phase 10.
 - ~~Asian handicap~~ **done, and the answer is "modelled, not registered".**
   The half-line slice is built, tested and backtested on nine leagues; the
   numbers and the decision are under "Asian handicap, built and measured"
@@ -1355,10 +1436,12 @@ uv run python -m better_bettor.champion review          # analyse the overfit-su
 uv run python -m better_bettor.buckets epl              # Section 14 odds-bucket table
 uv run python -m better_bettor.dashboard                # Section 18, every market
 
-uv run python -m better_bettor.service status           # Section 22 watchdog readout
+uv run python -m better_bettor.service status --interval 50400  # watchdog readout
 uv run python -m better_bettor.service on --reason "…"  # Section 11 autopilot toggle
-uv run python -m better_bettor.service run epl          # the always-on loop
+uv run python -m better_bettor.service run --interval 50400  # the running config
 uv run python -m better_bettor.service run epl --once   # one tick, then exit
+# --interval on `status` is not optional in practice: the staleness bound is
+# three ticks, so the hourly default reports the live 14-hourly loop as DEAD.
 
 uv run python -m better_bettor.gate epl                 # now covers EVERY modelled market
 uv run python -m better_bettor.catalog epl              # Section 6 catalog: what can be validated

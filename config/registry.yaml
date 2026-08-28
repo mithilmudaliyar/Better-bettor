@@ -343,9 +343,19 @@ sports:
 #   the_odds_api  - cross-book consensus (~22 UK books), but only 500 requests
 #                   per MONTH, so it is breadth on a slow cadence rather than a
 #                   polling workhorse
+# odds_api_io is deliberately NOT in this list, measured 2026-08-25. It cost 11
+# of the 13 requests a league costs per tick - 85% of the quota - and delivered
+# 2 bookmakers of the 24 on the board (1xbet, 888Sport) against the_odds_api's
+# 21 for one request. Nine leagues through it is 117 requests in one burst
+# against a 100/hour sliding window, so it is refused at any interval.
+#
+# What that costs, stated plainly rather than waved away: it was the provider
+# that made continuous polling affordable between the_odds_api's wide snapshots,
+# and without it cloudbet's single book is all that remains between them - below
+# the three-book minimum `predict` enforces. The loop's useful cadence is now
+# the_odds_api's cadence, and that is set by its 500/month cap, not by choice.
 odds_providers:
   - cloudbet
-  - odds_api_io
   - the_odds_api
 
 # Non-odds sources. Kept separate per Section 3 — a stats feed's implied
