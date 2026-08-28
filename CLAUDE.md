@@ -1481,10 +1481,32 @@ validated is exactly what Section 23 item 0 exists to catch before it is written
 
 ### Next, in order
 
-**State of play as of 2026-08-25: the loop is RUNNING, and that clears the
-first of the three blockers.** Nine leagues, every 14 hours, under a Startup-
-folder supervisor. The remaining two are still the user's. See "Phase 10" for
-what starting it cost and what it found.
+**State of play as of 2026-08-26: the loop is RUNNING and now actually
+observing both markets.** Nine leagues, every **28 hours**, under a Startup-
+folder supervisor that starts Docker itself. The two remaining blockers are
+still the user's. See "Phase 10" for what starting it cost and what it found.
+
+**What 2026-08-26 changed, since four of these entries moved:**
+
+- The loop **went silent for 23 hours** on its second day and nothing reported
+  it. `run-service.cmd` now starts the Docker daemon. **Operating instruction:
+  leave Docker Desktop running.**
+- **`totals` had never produced a prediction on any league** — the-odds-api was
+  never asked for the market. Fixed; 96 outcomes in the first tick after.
+  Cost the cadence: 14h → 28h, because the provider bills regions × markets.
+- **`catalog` could not have found that**, because it graded translation and
+  history and not book count. It counts books now, and nothing else is dead.
+- **Phase A counted rows rather than observations**, so its 200 bar was partly
+  a function of tick frequency. Caught before the first settlement, so no
+  published number moves.
+- **Phase A's exit is now projected from measured fixture rates**: mid-October
+  2026 for the fastest league/market, ~March 2027 for the slowest, as a
+  pessimistic bound. That is the answer to "when does this produce anything".
+
+**The one thing worth re-measuring rather than re-deriving: one uninterrupted
+week of ticking.** It settles the fixture-to-prediction conversion rate, which
+is the widest error bar in that projection, and it is the first week the loop
+has had a real chance at.
 
 | blocked on | what it gates | what unblocks it |
 |---|---|---|
@@ -1503,6 +1525,9 @@ item left that does not need one of the two remaining unblocks.
   **Pass `--interval` when you check it** — the readout's staleness bound is
   three ticks, and left at the hourly default it condemns this loop as DEAD
   every time. Details and the three defects starting it exposed are in Phase 10.
+  **And leave Docker Desktop running** — the supervisor starts the daemon at
+  logon now, but nothing restarts it if it is quit from the tray mid-session,
+  and the loop then stalls silently until the next logon.
 - ~~Asian handicap~~ **done, and the answer is "modelled, not registered".**
   The half-line slice is built, tested and backtested on nine leagues; the
   numbers and the decision are under "Asian handicap, built and measured"
