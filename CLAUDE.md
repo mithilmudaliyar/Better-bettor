@@ -1097,9 +1097,37 @@ validated is exactly what Section 23 item 0 exists to catch before it is written
      the benchmark book, so it is only interesting at best-of-N pricing, and it
      needs a plan with live seasons and a timestamp on the *report* rather than
      on the fixture.
-  4. Promoted/relegated handling and per-book bias — refinements of public data,
-     so expect them to score like the rest.
-  5. ~~Closing-line consensus as a training target~~ and ~~team news~~: closed,
+  4. ~~Promoted/relegated handling~~ **screened 2026-08-25, and the suspected
+     weakness is not there.** Features are built per league, so a promoted team
+     enters at `ELO_START` with no history and converges at K=20 — slowly. If
+     that hurt, the model's deficit to the market would be largest on rows where
+     a team has little league experience. Segmenting the held-out block by
+     `min(matches_played_home, matches_played_away)`, pooled over all nine
+     leagues, 13,037 priced test rows:
+
+     | league experience | n | model | market | gap |
+     |---|---|---|---|---|
+     | 0-20 matches | 299 | 1.0204 | 1.0208 | **−0.0003** |
+     | 20-38 matches | 325 | 1.0047 | 1.0061 | **−0.0014** |
+     | 38-76 matches | 676 | 0.9908 | 0.9875 | +0.0033 |
+     | 76-152 matches | 1,437 | 1.0041 | 0.9965 | +0.0076 |
+     | 152+ matches | 10,300 | 0.9973 | 0.9945 | +0.0028 |
+
+     **The model is at its relatively *best* on exactly the rows the hypothesis
+     said it would be worst on**, and slightly worse everywhere else. The likely
+     reason is the one this file keeps arriving at: with little history the
+     non-price features are mostly imputed, so the model leans on the consensus
+     price — and leaning on the price is where it performs best relative to the
+     market. The blend result already said its non-price half is worth ~zero.
+
+     Worth recording how this nearly went the other way: **on EPL alone the
+     20-38 band showed the model beating the market by 0.0113 — on n=59.**
+     Pooled to n=325 it is −0.0014. A promoted-team fix built on the first
+     number would have been built on nothing.
+
+  5. Per-book bias — still unscreened, and the only remaining public-data
+     candidate. Expect it to score like the rest, and screen before building.
+  6. ~~Closing-line consensus as a training target~~ and ~~team news~~: closed,
      numbers above.
 - ~~La Liga totals is worth one look~~ **looked at, and diagnosed. The features
   are wrong for it, the reason is structural, and the fix still does not clear
