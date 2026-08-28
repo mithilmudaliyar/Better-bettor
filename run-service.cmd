@@ -11,4 +11,12 @@ REM without changing the league count overruns the plan; `service run` refuses
 REM if you get it wrong, which is the point of the guard.
 cd /d "%~dp0"
 if not exist logs mkdir logs
+REM The database is a container, so the daemon is a dependency of the loop and
+REM not of the machine. Docker Desktop does not autostart on this box and at
+REM logon the supervisor beats it every time - which left the loop retrying for
+REM 23 hours against a daemon nobody had started (2026-08-26). Starting it here
+REM keeps the fix in the repo; a machine toggle would not survive a checkout.
+REM No wait loop on purpose: `serve` already retries the connection every 60s,
+REM which is exactly the patience a daemon boot needs, and it costs no quota.
+docker info >nul 2>&1 || start "" "%ProgramFiles%\Docker\Docker\Docker Desktop.exe"
 "%USERPROFILE%\.local\bin\uv" run python -m better_bettor.service run --interval 50400 >> logs\service.log 2>&1

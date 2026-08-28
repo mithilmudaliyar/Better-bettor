@@ -19,6 +19,14 @@ three defects in the rate-limit guard, one of which would have burned a month
 of the-odds-api's quota in three days and then reported RUNNING while the board
 went dark. See Phase 10.
 
+**It then went silent for 23 hours (2026-08-25 16:22 → 2026-08-26 15:28 UTC)
+and nothing said so** — Docker was down, the retry loop was working perfectly,
+and the heartbeat that would have reported it is a row in the database that was
+down. `run-service.cmd` now starts the daemon itself. **The one standing
+operating instruction is: leave Docker Desktop running.** See "The 23-hour
+silence" under Phase 10 — it is the sixth thing a live run has found that no
+test did, and the first found by reading a log.
+
 **Delivery item 11 (next sport) is audited and still blocked, but less so** —
 basketball is the choice (NBA results are free back to 1990; NHL results are
 paid), and no free historical *odds* source exists for either. The free unblock
@@ -940,19 +948,69 @@ is still built, tested and one registry line away from returning.
    sleeping fourteen hours through a thirty-second outage. It costs no quota:
    nothing was fetched.
 
-   **Docker Desktop's own autostart is `false` on this machine**, so the gap is
-   still half-open: the container will come back (`restart: unless-stopped` is
-   already in `docker-compose.yml`) but only once the daemon does. That is a
-   toggle in Docker Desktop > Settings > General, "Start Docker Desktop when you
-   sign in" — **not flipped, because it is a machine setting outside this
-   repo**. Until it is, the loop after a reboot retries every 60 seconds against
-   a daemon nobody started.
+   **Docker Desktop's own autostart was `false` on this machine, and the half-open
+   gap that left closed itself around the loop for 23 hours before anyone looked
+   — see "The 23-hour silence" below.** The fix is in `run-service.cmd` rather
+   than in the Docker settings toggle: a machine setting does not survive a
+   checkout, and the supervisor is already the repo's own entry point.
 
 **First supervised tick, verified end to end.** Cost exactly the 9 the-odds-api
 requests the guard predicted (480 -> 471, read from the response header before
 and after). Eight of nine leagues logged **0 outcomes** — not a defect: it is a
 Tuesday and they have no fixture inside `predict`'s 72h window. La Liga does,
 and logged 12.
+
+### The 23-hour silence, and the sixth finding a live run produced (2026-08-26)
+
+**The loop ran for 23 hours doing nothing, and every indicator the project has
+was correct throughout.** `logs/service.log` carries **243 consecutive
+`ConnectionTimeout('connection timeout expired')` lines** from 2026-08-25
+16:22 UTC to 2026-08-26 15:28 UTC. The process was alive, the toggle was ON,
+the retry loop was working exactly as designed — and the database was down, so
+the one thing that could have said so was the heartbeat row it could not write.
+
+**Two things the outage proved, and one it exposed.**
+
+- **Proved: the retry fix from Phase 10 defect 4 works against a real outage.**
+  It had only ever been reasoned about. Starting the daemon healed the running
+  process without touching it: the very next tick logged **162 h2h outcomes
+  across all nine leagues** — the largest Phase A harvest to date, four days of
+  weekend fixtures having accumulated inside `predict`'s 72h window. The nine
+  the-odds-api requests the guard predicts cost exactly nine (453 -> 444).
+- **Proved: `restart: unless-stopped` does its half.** The container was up one
+  second after the daemon was, with no intervention.
+- **Exposed: nothing starts the daemon.** Phase 10 recorded this as "the gap is
+  still half-open" and left it, on the correct reasoning that the Docker
+  Desktop autostart toggle is a machine setting outside the repo. The reasoning
+  was right and the conclusion was wrong — **the supervisor is in the repo**,
+  and it is the natural place to state a dependency the loop has and the
+  machine does not:
+
+  ```cmd
+  docker info >nul 2>&1 || start "" "%ProgramFiles%\Docker\Docker\Docker Desktop.exe"
+  ```
+
+  One line in `run-service.cmd`, and **deliberately no wait loop** — `serve`
+  already retries every 60 seconds, which is precisely the patience a daemon
+  boot needs, so the wait code that would normally follow this line already
+  exists one layer down. Verified both ways: a no-op when the daemon is up, and
+  it brought the daemon up in 6 seconds when it was down.
+
+**What this does not fix, stated plainly.** A daemon the user quits from the
+tray mid-session still stalls the loop until the next logon — the loop heals
+itself when Docker returns, but nothing brings Docker back inside a session.
+That is a real remaining hole and it is left open on purpose: closing it means
+a watcher process whose own liveness is then the unmonitored thing, and the
+project already refused a second health table for the same reason. **Leave
+Docker Desktop running** is the operating instruction, and it is now the only
+one.
+
+**The pattern is six for six.** Every phase run against real odds has found
+something no test did. This one is the first found by reading a log rather than
+a program's output, and the lesson generalises past Docker: *the failure mode of
+a supervised loop is not that it stops, it is that it keeps going*. 243 retries
+is what perfect resilience looks like from the inside of a system with nothing
+left to talk to.
 
 ### Known issues — open
 
