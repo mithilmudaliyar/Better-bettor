@@ -1209,6 +1209,68 @@ dict object 100 times, so the suite's "200 predictions" case was one prediction
 referenced 200 times and the old row count read it as 200. It went green
 throughout. Fixtures now build a distinct event per call, which is what those
 tests always meant.
+
+### When Phase A actually exits, measured rather than hoped
+
+**Nobody had computed this, and the honest counting fix above is what made it
+computable.** While "200 resolved" counted rows it was a function of cadence;
+now that it counts observations it is a function of fixtures, and fixtures can
+be measured.
+
+Two inputs, both measured, neither assumed:
+
+1. **Fixtures per active week per league**, from three seasons of
+   `match_results` (weeks with no fixture excluded, so this is the in-season
+   pace and not an annual average dragged down by the summer).
+2. **The conversion rate from fixture to prediction**, from the live board:
+   of 79 fixtures inside `predict`'s 72h window, **54 were predicted on h2h
+   (68%) and 48 on totals (61%)**. The rest are declined, correctly — below the
+   three-book minimum, or missing a feature. A projection assuming every
+   fixture yields a full set of outcomes would be optimistic by half again.
+
+Phase A needs 200 resolved observations, at 3 outcomes per h2h fixture and 2
+per totals fixture:
+
+| league | fixtures/week | weeks to 200 · h2h | weeks to 200 · totals |
+|---|---|---|---|
+| efl_champ | 15.6 | **7** | 11 |
+| efl_league_one | 14.0 | 8 | 12 |
+| efl_league_two | 14.0 | 8 | 12 |
+| epl | 10.4 | 10 | 16 |
+| la_liga | 10.4 | 10 | 16 |
+| serie_a | 10.3 | 10 | 16 |
+| bundesliga | 9.1 | 11 | 18 |
+| ligue_1 | 9.0 | 11 | 19 |
+| scottish_prem | 6.5 | 16 | **26** |
+
+**So the first market can reach the Phase B decision around mid-October 2026,
+and the last one not until roughly March 2027.** The 14-day minimum is already
+nearly met and is not the binding constraint anywhere; volume is.
+
+**Four things this projection does not include, all of which push right:**
+
+- **Outages.** The loop lost 23 hours on its second day. At a 28-hour cadence a
+  lost day is a lost tick, and a fixture that falls out of the 72h window
+  between two ticks is never predicted at all.
+- **Winter breaks.** Bundesliga and Ligue 1 stop for several weeks; the table
+  treats every week as an active one.
+- **Settlement lag.** These are weeks to *observe* 200, not to have 200
+  *resolved* — a fixture predicted 72h out settles days later.
+- **Phase A exit is not automatic.** Volume and 14 days are two of three bars;
+  the third is calibration, which is graded and can hold a market indefinitely.
+
+**What it changes.** It puts a number on a question the project has been
+carrying implicitly — *is the loop going to produce anything, and when* — and
+the number is months, not weeks, which is worth knowing before spending on
+anything that assumes sooner. It also makes the cadence decision legible: the
+14h → 28h change bought totals its existence and cost nothing here, because at
+2.7 looks per fixture the loop still sees every fixture it would have seen at 5.
+
+**And it re-ranks scottish_prem.** 26 weeks for its totals market is most of a
+season for one league/market pair, on a league that also could not be
+backtested on Asian handicap (379 rows against a 5-fold walk-forward) and has
+the worst CLV of the nine (-0.0057, the only negative). If anything is ever
+dropped to buy quota back, the measurement now says which.
 ### Known issues — open
 
 **6 duplicate Phase A prediction rows in the working database** (15 rows, 9
