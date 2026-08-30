@@ -1836,7 +1836,8 @@ observing both markets.** Nine leagues, every **28 hours**, under a Startup-
 folder supervisor that starts Docker itself. The two remaining blockers are
 still the user's. See "Phase 10" for what starting it cost and what it found.
 
-**What 2026-08-26 changed, since four of these entries moved:**
+**What 2026-08-26 changed. Nine defects, all found by running something and
+reading the output, against a suite that was green for every one of them:**
 
 - The loop **went silent for 23 hours** on its second day and nothing reported
   it. `run-service.cmd` now starts the Docker daemon. **Operating instruction:
@@ -1853,10 +1854,35 @@ still the user's. See "Phase 10" for what starting it cost and what it found.
   2026 for the fastest league/market, ~March 2027 for the slowest, as a
   pessimistic bound. That is the answer to "when does this produce anything".
 
+- **Phase A could never have exited**: nothing loaded the current season's
+  results, so all 303 predictions were unsettleable. `cycle` now backfills the
+  in-progress season before settling. **First 20 settlements followed
+  immediately** — 8 won, 12 lost, 6 distinct observations.
+- **An unpublished season parsed as an empty one** — HTTP 300 with an HTML body
+  slipped under a `>= 400` guard. Would have silently undone the fix above for
+  Bundesliga.
+- **Eight leagues split every fixture across two event keys.** 135 aliases
+  applied, 38 decisions left for a human.
+- **Section 16 had no caller at all**, and wiring it up is what found the alias
+  defect.
+
 **The one thing worth re-measuring rather than re-deriving: one uninterrupted
 week of ticking.** It settles the fixture-to-prediction conversion rate, which
-is the widest error bar in that projection, and it is the first week the loop
-has had a real chance at.
+is the widest error bar in the Phase A projection, and it is the first week the
+loop has had a real chance at.
+
+**The rule the day produced, stated once because it recurred three times:** *a
+guard that is described but not invoked is indistinguishable from a guard that
+found nothing.* `totals` was registered and never fetched; `explain` was built
+and never called; `unresolved_team_names` was a sentence in a docstring. This
+codebase writes good enough docstrings that the description reads like evidence.
+
+**And the second rule, which recurred four times:** every one of these was a
+component being correct about a question slightly different from the one being
+asked of it. `settle` truthfully reported "no published result yet" about a
+database nobody was filling. `reconcile` truthfully reported that every key
+rebuilt to itself. `catalog` truthfully reported that `totals` was modelled.
+None of them was wrong; all of them were answering next to the point.
 
 | blocked on | what it gates | what unblocks it |
 |---|---|---|
