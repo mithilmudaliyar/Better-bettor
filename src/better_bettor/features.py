@@ -27,6 +27,7 @@ easy to misuse:
 from __future__ import annotations
 
 from collections import defaultdict, deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -536,6 +537,7 @@ def upcoming_features(
     fixtures: list[dict[str, Any]],
     boards: dict[str, dict[str, dict[str, dict[str, float | None]]]] | None = None,
     *,
+    team_alias: Callable[[str], str] | None = None,
     min_history: int = FORM_WINDOW,
     market: str = MATCH_ODDS,
     benchmark: str = BENCHMARK_BOOK,
@@ -564,14 +566,28 @@ def upcoming_features(
         matches, {}, min_history=min_history, definition=definition, benchmark=benchmark
     )
     boards = boards or {}
+    # `state` is keyed by the ARCHIVE's team names, because `_accumulate` walks
+    # `match_results` - and those are canonical, since `backfill` resolves them
+    # through the registry on the way in. A live fixture carries the PROVIDER's
+    # name, which Section 3 stores verbatim on purpose.
+    #
+    # Looking one up with the other silently returns an empty state: zero
+    # matches played, every form and Elo feature at its default, and a
+    # `insufficient_history` flag that reads as a young club. It was doing that
+    # for Real Sociedad, Atletico Madrid, Inter Milan, Eintracht Frankfurt and
+    # every other club whose live spelling differs from the archive's - on the
+    # same fixture, `villarreal` had 762 matches and `villarrealcf` had none.
+    #
+    # The alias layer already knows the answer; nothing was asking it here.
+    resolve = team_alias or (lambda name: name)
 
     upcoming: list[UpcomingRow] = []
     for fixture in sorted(
         fixtures, key=lambda f: (_kickoff_of(f), f["event_key"])
     ):
         kickoff = _kickoff_of(fixture)
-        home = state[fixture["home_team"]]
-        away = state[fixture["away_team"]]
+        home = state[resolve(fixture["home_team"])]
+        away = state[resolve(fixture["away_team"])]
         upcoming.append(
             UpcomingRow(
                 event_key=fixture["event_key"],

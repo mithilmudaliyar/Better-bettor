@@ -461,3 +461,73 @@ def test_a_fixed_line_market_ignores_a_line_offered_on_the_row():
     rows = build_features([ah(0, 2, 1, 5.5)], min_history=0, market=TOTALS)
     assert [r.label for r in rows] == ["O"]
     assert rows[0].point is None
+
+
+# --------------------------------------------------------------------------
+# The archive spells teams one way and the live board another
+# --------------------------------------------------------------------------
+
+
+def _fixture(home, away):
+    return {
+        "event_key": "next",
+        "league_key": "epl",
+        "home_team": home,
+        "away_team": away,
+        "commence_time": datetime(2026, 2, 1, 15, 0, tzinfo=UTC),
+    }
+
+
+def test_a_live_spelling_the_archive_does_not_use_finds_no_history():
+    """The defect, stated as the behaviour it produced.
+
+    `state` is keyed by the ARCHIVE's names, because the walk reads
+    match_results. A live fixture carries the PROVIDER's name, which Section 3
+    stores verbatim. Looking one up with the other returns an empty state -
+    silently, because the state map defaults - so a club with two decades of
+    history is featurized as a debutant.
+    """
+    history = _season()
+
+    upcoming = upcoming_features(history, [_fixture("Arsenal FC", "Chelsea FC")], min_history=2)
+
+    assert upcoming[0].insufficient_history
+    assert upcoming[0].features["matches_played_home"] == 0
+
+
+def test_the_alias_layer_is_what_makes_the_lookup_work():
+    """Same fixture, same provider spelling, with the registry consulted.
+
+    Live: Real Sociedad, Atletico Madrid, Inter Milan, Eintracht Frankfurt and
+    every other club the archive abbreviates were all being predicted with a
+    blank history until this was wired. On one real fixture `villarreal` had
+    762 matches and `villarrealcf` had none.
+    """
+    history = _season()
+    alias = {"Arsenal FC": "Arsenal", "Chelsea FC": "Chelsea"}
+
+    upcoming = upcoming_features(
+        history,
+        [_fixture("Arsenal FC", "Chelsea FC")],
+        team_alias=lambda name: alias.get(name, name),
+        min_history=2,
+    )
+
+    assert not upcoming[0].insufficient_history
+    assert upcoming[0].features["matches_played_home"] > 0
+
+
+def test_a_name_the_alias_map_does_not_know_is_passed_through_unchanged():
+    """`canonical_team` returns an unknown name as-is, so a club that needs no
+    alias must keep working - and a genuinely new club must still read as new
+    rather than being mapped onto someone else."""
+    history = _season()
+
+    upcoming = upcoming_features(
+        history,
+        [_fixture("Arsenal", "Chelsea")],
+        team_alias=lambda name: name,
+        min_history=2,
+    )
+
+    assert not upcoming[0].insufficient_history

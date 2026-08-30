@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**638 tests passing, lint clean** (2026-08-26). Delivery item 10 (Telegram) is
+**641 tests passing, lint clean** (2026-08-26). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -1727,10 +1727,74 @@ The comment explaining the fix contained a `%` sign, psycopg read it as a
 parameter placeholder, and `ingest` began failing after fetching but before
 storing. It was caught by running the thing rather than by the suite — the
 tests did not cover this query path yet, which is exactly why they do now.
+
+### The model trained on one set of team names and predicted on another
+
+**The deepest defect of the day, and it was reached by pulling on a note that
+said "a team has no form history."** La Liga was flagging seven upcoming
+fixtures that way. The clubs were Real Sociedad, Espanyol, Alavés, Levante,
+Racing Santander — none of them new.
+
+The tell was on a single fixture:
+
+```
+la_liga:2026-08-28:alavés:villarreal      played away = 762
+la_liga:2026-08-28:deportivoalaves:villarrealcf   played away = 0
+```
+
+Same club, same afternoon, two spellings, and one of them has no history at all.
+
+**`upcoming_features` looked up `state[fixture["home_team"]]`.** `state` is
+keyed by the **archive's** team names — `_accumulate` walks `match_results`,
+and `backfill` resolves those through the registry on the way in. A live
+fixture carries the **provider's** name, which Section 3 stores verbatim on
+purpose. The two are different strings for roughly half the clubs in Europe,
+and the state map defaults, so the mismatch returned an empty history rather
+than raising.
+
+**So the model trained on Elo and form, and served predictions with both at
+their defaults, for every club the archive abbreviates.** Atlético Madrid,
+Athletic Bilbao, Inter Milan, Eintracht Frankfurt, Mönchengladbach, PSG,
+Sheffield United, QPR. This is the same train/serve skew Phase 3 found in the
+book-population features — *"the consensus level was correct; what broke were
+the features describing the book population around it"* — arriving a second
+time on the non-price half, and this time it made the features not wrong but
+absent.
+
+**The alias layer already knew the answer. Nothing was asking it here.**
+`upcoming_features` now takes a `team_alias` callable, exactly as
+`football_data.fetch_season` already did, and `predict` passes the league's
+`canonical_team`.
+
+| league | fixtures flagged "no form history" | after |
+|---|---|---|
+| la_liga | 7 | **1** |
+| bundesliga | 7 | **3** |
+| serie_a | 1 | **0** |
+| epl | 1 | 1 |
+
+Every remaining one is genuine: Elversberg (promoted, no Bundesliga past) and
+Coventry City (promoted, no EPL past).
+
+**Two prerequisites had to land first, which is why this was the last thing
+found rather than the first.** The clubs had to be *matched* to their archive
+spellings at all — 42 of them across eight leagues, and football-data
+abbreviates far past what any string comparison reaches (`athmadrid`,
+`espanol`, `mgladbach`, `einfrankfurt`, `parissg`, `bristolrvs`). Those were
+read off each league's archive vocabulary and written into the registry, taking
+teams-with-no-archive-history from **42 to 2**. Only then did the remaining
+"no form history" notes become small enough to be worth reading — and they
+pointed at the lookup rather than at the data.
+
+**And the false positive that guarded itself.** `espanyolbarcelona` matches
+`barcelona` by containment, and the report refused to suggest it because Espanyol
+is not Barcelona. The archive's actual spelling turned out to be `espanol` — so
+the refusal was not caution, it was correct, and an automated apply would have
+merged two clubs permanently.
 ### Known issues — open
 
-**38 team-alias decisions need a human, and they are the only reason eight
-leagues are not fully merged** (2026-08-26). `reconcile <league>` lists them,
+**Team aliases: 42 clubs had no archive history and now 2 do** (Elversberg,
+genuinely promoted). What remains needing a human is smaller than it was: (2026-08-26). `reconcile <league>` lists them,
 and it now lists ONLY those: a name already aliased is resolved through the
 registry before being reported, so the fix does not keep asking to be applied.
 

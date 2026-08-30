@@ -49,6 +49,7 @@ from better_bettor.paper import (
     scale_for_correlation,
     stake_for,
 )
+from better_bettor.registry import load_registry
 from better_bettor.storage import db
 
 # How far ahead to predict. The model learned an opening price days before
@@ -283,7 +284,17 @@ def run(
     notes.extend(board_notes)
 
     upcoming = []
-    for row in upcoming_features(matches, fixtures, boards, market=market):
+    league = load_registry().leagues.get(league_key)
+    for row in upcoming_features(
+        matches,
+        fixtures,
+        boards,
+        market=market,
+        # The archive stores canonical team names and a live fixture carries the
+        # provider's. Without this the model saw a blank history for every club
+        # the two spell differently.
+        team_alias=league.canonical_team if league is not None else None,
+    ):
         if row.event_key not in boards:
             continue
         books = row.features.get("books_priced")

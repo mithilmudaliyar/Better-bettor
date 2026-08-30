@@ -335,7 +335,18 @@ class UnresolvedTeam:
     league_key: str
     live_name: str
     live_slug: str
-    archive_slug: str
+    # None means no archive spelling could be matched to this club. That is a
+    # WEAKER finding than a match, not a safer one: the team still has no
+    # history, its features are still imputed, and the system still cannot
+    # settle it - all this says is that no counterpart could be guessed.
+    #
+    # It exists because string similarity misses the abbreviations: `qpr` and
+    # `queensparkrangers`, `sheffutd` and `sheffieldunited` share nothing a
+    # comparison can use, and both were absent from this report entirely while
+    # their clubs sat in the Championship with no history at all. A guard that
+    # only reports what it can solve is a guard with a blind spot shaped like
+    # its own cleverness.
+    archive_slug: str | None
     fixtures: int
 
     @property
@@ -354,11 +365,13 @@ class UnresolvedTeam:
         is fine - which is exactly why a person has to look, because the string
         cannot tell them apart.
         """
+        if self.archive_slug is None:
+            return False
         return _fold(self.live_slug).startswith(_fold(self.archive_slug))
 
     @property
-    def canonical(self) -> str:
-        """A name that slugs to the ARCHIVE's spelling.
+    def canonical(self) -> str | None:
+        """A name that slugs to the ARCHIVE's spelling, when one was found.
 
         The archive is the large, immutable side: hundreds of thousands of rows
         keyed at backfill time. Making the live spelling canonical would strand
@@ -366,11 +379,18 @@ class UnresolvedTeam:
         slug decides identity, so this is title-cased for readability and
         verified to slug back to the same thing.
         """
+        if self.archive_slug is None:
+            return None
         pretty = self.archive_slug.title()
         return pretty if _slug_of(pretty) == self.archive_slug else self.archive_slug
 
     @property
     def line(self) -> str:
+        if self.canonical is None:
+            return (
+                f"    {self.live_name}  ->  no archive spelling matched "
+                f"({self.fixtures} fixture(s) with no history)"
+            )
         return f'          "{self.canonical}": ["{self.live_name}"]'
 
 
@@ -418,9 +438,11 @@ def unresolved_team_names(conn, league_key: str) -> list[UnresolvedTeam]:
         if league is not None and _slug_of(league.canonical_team(name)) in known:
             continue
         matches = [candidate for candidate in known if _same_club(slug, candidate)]
-        if len(matches) != 1:
-            continue
-        out.append(UnresolvedTeam(league_key, name, slug, matches[0], fixtures))
+        # Exactly one match is a suggestion. Zero or several is still a
+        # finding - the club has no history either way - so it is reported
+        # without a counterpart rather than dropped.
+        archive_slug = matches[0] if len(matches) == 1 else None
+        out.append(UnresolvedTeam(league_key, name, slug, archive_slug, fixtures))
     return sorted(out, key=lambda t: (-t.fixtures, t.live_slug))
 
 
