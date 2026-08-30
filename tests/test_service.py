@@ -451,6 +451,10 @@ def test_serve_keeps_ticking_when_every_tick_fails(monkeypatch):
         return [TickResult("epl", ("h2h",), "failed", "provider down")]
 
     monkeypatch.setattr("better_bettor.storage.db.connect", fake_connect)
+    # Never ticked, so the cadence gate is open and every turn reaches `tick`.
+    # Without this the loop would fail on the gate's read instead of on the
+    # tick, and the test would pass while measuring the wrong failure.
+    monkeypatch.setattr("better_bettor.storage.db.last_successful_tick", lambda *_a: None)
     monkeypatch.setattr(service, "tick", failing_tick)
 
     with pytest.raises(KeyboardInterrupt):
@@ -468,6 +472,100 @@ def test_serve_once_runs_exactly_one_tick(monkeypatch):
 
     monkeypatch.setattr("better_bettor.storage.db.connect", fake_connect)
     monkeypatch.setattr(service, "tick", one_tick)
+
+    assert serve(["epl"], once=True, registry=FakeRegistry(), sleep=lambda _s: None) == 0
+    assert ticks["n"] == 1
+
+
+def test_a_restart_inside_the_cadence_does_not_spend_a_tick(monkeypatch):
+    """The quota guard budgets requests/interval; a restart ignores the interval.
+
+    `serve` ticked as its first act, unconditionally, and the supervisor starts
+    it at every logon - so on a machine switched off overnight the real cadence
+    was "once per logon". Measured before the fix: eleven `serve` starts in two
+    days and the-odds-api quota 470 -> 319, against a budget of ~31 for that
+    span. Phase 10's monthly-cap defect from the other side: there the loop
+    passed an hourly bar and overran a monthly cap, here it passes the monthly
+    bar and overruns it anyway because the divisor was never enforced.
+    """
+    ticks = {"n": 0}
+    slept: list[float] = []
+    runs: list[dict] = []
+
+    def counting_tick(*_a, **_k):
+        ticks["n"] += 1
+        return [TickResult("epl", ("h2h",), "success", "ok")]
+
+    def stop_after_one_sleep(seconds):
+        slept.append(seconds)
+        raise KeyboardInterrupt
+
+    eight_hours_ago = datetime.now(UTC) - timedelta(hours=8)
+    monkeypatch.setattr("better_bettor.storage.db.connect", fake_connect)
+    monkeypatch.setattr(
+        "better_bettor.storage.db.last_successful_tick", lambda *_a: eight_hours_ago
+    )
+    monkeypatch.setattr(
+        "better_bettor.storage.db.record_run", lambda _c, **kw: runs.append(kw)
+    )
+    monkeypatch.setattr(service, "tick", counting_tick)
+
+    with pytest.raises(KeyboardInterrupt):
+        serve(
+            ["epl"],
+            interval_seconds=100_800,
+            registry=FakeRegistry(),
+            sleep=stop_after_one_sleep,
+        )
+
+    assert ticks["n"] == 0, "a restart 8h into a 28h cadence must not fetch"
+    # It waits out the REMAINDER, not a fresh interval - otherwise the loop
+    # drifts to up to twice its cadence, which is the opposite overrun.
+    assert 20 * 3600 - 60 < slept[0] <= 20 * 3600
+    # And it says so, for the reason the autopilot pause does: a loop waiting
+    # deliberately and a dead loop look identical from outside without a row.
+    assert runs and runs[0]["outcome"] == "skipped"
+    assert "within cadence" in runs[0]["detail"]
+
+
+def test_a_restart_after_the_cadence_ticks_at_once(monkeypatch):
+    """The other half, and the one the 23-hour outage needs: a loop coming back
+    to work that is overdue must not wait another full interval for it."""
+    ticks = {"n": 0}
+
+    def counting_tick(*_a, **_k):
+        ticks["n"] += 1
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("better_bettor.storage.db.connect", fake_connect)
+    monkeypatch.setattr(
+        "better_bettor.storage.db.last_successful_tick",
+        lambda *_a: datetime.now(UTC) - timedelta(hours=40),
+    )
+    monkeypatch.setattr(service, "tick", counting_tick)
+
+    with pytest.raises(KeyboardInterrupt):
+        serve(["epl"], interval_seconds=100_800, registry=FakeRegistry(), sleep=lambda _s: None)
+
+    assert ticks["n"] == 1
+
+
+def test_once_ticks_even_inside_the_cadence(monkeypatch):
+    """`service run --once` is a human asking on purpose, and it is the
+    documented way to verify a fix against the live board. The gate exists to
+    stop unattended restarts spending quota, not to overrule an explicit ask."""
+    ticks = {"n": 0}
+
+    def counting_tick(*_a, **_k):
+        ticks["n"] += 1
+        return [TickResult("epl", ("h2h",), "success", "ok")]
+
+    monkeypatch.setattr("better_bettor.storage.db.connect", fake_connect)
+    monkeypatch.setattr(
+        "better_bettor.storage.db.last_successful_tick",
+        lambda *_a: datetime.now(UTC) - timedelta(minutes=1),
+    )
+    monkeypatch.setattr(service, "tick", counting_tick)
 
     assert serve(["epl"], once=True, registry=FakeRegistry(), sleep=lambda _s: None) == 0
     assert ticks["n"] == 1
@@ -594,6 +692,9 @@ def test_the_loop_survives_a_database_that_is_not_up_yet(capsys, monkeypatch):
         yield object()
 
     monkeypatch.setattr(service_db, "connect", _flaky)
+    # Never ticked, so the cadence gate is open: this test is about reaching the
+    # database at all, not about whether a tick is due once it is reachable.
+    monkeypatch.setattr(service_db, "last_successful_tick", lambda *_a: None)
     monkeypatch.setattr(service, "tick", lambda conn, reg, leagues: [])
 
     slept: list[float] = []

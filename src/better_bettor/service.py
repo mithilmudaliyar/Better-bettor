@@ -585,6 +585,43 @@ class _Stopper:
         self.stopping = True
 
 
+def _seconds_until_due(
+    conn, interval_seconds: int, *, now: datetime | None = None
+) -> float:
+    """How much of the cadence is left, measured from the last tick that landed.
+
+    `serve` ticks as its first act. That is right after an outage and wrong
+    after a restart, and a restart is the normal case here: the supervisor
+    starts this loop at every logon, so on a machine that is switched off
+    overnight the effective cadence is "once per logon" and not the interval
+    at all. The quota guard budgets `requests_per_tick * month / interval` and
+    refuses anything faster - and a restart walks straight past it, unmeasured,
+    because the guard reasons about an interval nothing enforces.
+
+    That is Phase 10's third defect from the other side. There the loop passed
+    an hourly bar and overran a monthly cap; here it passes the monthly bar and
+    overruns it anyway, because the divisor was never true.
+
+    Measured on this machine before the fix: **eleven `serve` starts in two
+    days** (the log's own `loop:` banners), the-odds-api quota 470 -> 319.
+    The budget for two days at a 28-hour cadence is about 31.
+
+    Reads the same row the watchdog does, and only `success` rows count - the
+    skipped heartbeat this gate itself writes must not postpone the next tick.
+    No last tick at all means the loop has never run, which is a reason to tick
+    now rather than to wait.
+    """
+    from better_bettor.storage import db
+
+    last = db.last_successful_tick(conn, SERVICE_PROVIDER)
+    if last is None:
+        return 0.0
+    elapsed = ((now or datetime.now(UTC)) - last).total_seconds()
+    # Clamped both ways: a clock that jumped backwards, or a row stamped in the
+    # future, must not park the loop for longer than one interval.
+    return max(0.0, min(float(interval_seconds), interval_seconds - elapsed))
+
+
 def serve(
     league_keys: list[str],
     *,
@@ -600,9 +637,25 @@ def serve(
     stopper = _Stopper()
     while True:
         stamp = f"{datetime.now(UTC):%Y-%m-%d %H:%M:%S}"
+        due_in = 0.0
         try:
             with db.connect() as conn:
-                results = tick(conn, registry, league_keys)
+                # `--once` is a human asking for a tick on purpose, so it never
+                # waits. The gate exists to stop restarts spending quota the
+                # cadence never budgeted, not to overrule an explicit request.
+                due_in = 0.0 if once else _seconds_until_due(conn, interval_seconds)
+                if due_in > 0:
+                    # The heartbeat, for the reason the autopilot pause writes
+                    # one: a loop deliberately waiting out its cadence and a
+                    # dead loop look identical from outside without it.
+                    db.record_run(
+                        conn,
+                        provider=SERVICE_PROVIDER,
+                        outcome="skipped",
+                        trigger_reason="scheduled",
+                        detail=f"within cadence, next tick due in {due_in / 3600:.1f} h",
+                    )
+                results = [] if due_in > 0 else tick(conn, registry, league_keys)
         except Exception as exc:  # noqa: BLE001 - any failure to reach the DB
             # An unreachable database is the one failure a restart guarantees:
             # the supervisor starts this loop at logon and the container runtime
@@ -620,6 +673,16 @@ def serve(
             # the alternative is sleeping 14 hours through a 30-second outage.
             # It costs no provider quota: nothing was fetched.
             sleep(min(RETRY_SECONDS, interval_seconds))
+            if stopper.stopping:
+                return 0
+            continue
+        if due_in > 0:
+            print(
+                f"[{stamp}] skipped  no tick: within cadence, "
+                f"next due in {due_in / 3600:.1f} h",
+                flush=True,
+            )
+            sleep(due_in)
             if stopper.stopping:
                 return 0
             continue
