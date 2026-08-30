@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -24,7 +25,11 @@ from better_bettor.sources.cloudbet import CloudbetSource
 from better_bettor.sources.odds_api_io import OddsApiIoSource
 from better_bettor.sources.the_odds_api import TheOddsApiSource
 from better_bettor.storage import db
-from better_bettor.validation import validate_events, validate_quotes
+from better_bettor.validation import (
+    check_price_shift,
+    validate_events,
+    validate_quotes,
+)
 
 PROVIDER_ENV = {
     "cloudbet": "CLOUDBET_AFFILIATE_KEY",
@@ -110,7 +115,38 @@ def ingest(league_key: str, providers: list[str] | None = None) -> int:
                 )
             db.upsert_events(conn, ev.accepted)
             written = db.insert_quotes(conn, qt.accepted)
-            db.log_validation_issues(conn, ev.issues + qt.issues, league_key=league_key)
+            # Section 4's outlier gate, which had never once run: the spec
+            # asks for it "at ingestion", `check_price_shift` was written and
+            # tested to do it, and nothing called the function. Zero
+            # `outlier_shift` rows had ever reached the suspect log.
+            #
+            # Compared against the PREVIOUS observation of the same selection
+            # at the same book, so it measures one book changing its mind
+            # rather than the spread between two books. It flags and never
+            # filters - a big genuine move is exactly what a real injury does,
+            # and the quote is already stored by the time this runs.
+            shifts = []
+            for event_key, market, outcome, book, previous, current in (
+                db.consecutive_price_changes(
+                    conn, source.provider, league_key, since=started
+                )
+            ):
+                issue = check_price_shift(previous, current)
+                if issue is None:
+                    continue
+                # The bare issue knows the two prices and nothing about which
+                # selection moved, which makes it unactionable in a log.
+                shifts.append(
+                    replace(
+                        issue,
+                        provider=source.provider,
+                        event_key=event_key,
+                        detail=f"{market}/{outcome} at {book}: {issue.detail}",
+                    )
+                )
+            db.log_validation_issues(
+                conn, ev.issues + qt.issues + shifts, league_key=league_key
+            )
             db.record_run(
                 conn, provider=source.provider, outcome="success", league_key=league_key,
                 quotes_written=written, quota_remaining=source.quota.remaining,

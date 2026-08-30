@@ -161,6 +161,66 @@ def insert_quotes(conn: psycopg.Connection, quotes: Iterable[OddsQuote]) -> int:
     return written
 
 
+def consecutive_price_changes(
+    conn: psycopg.Connection, provider: str, league_key: str, *, since: datetime
+) -> list[tuple[str, str, str, str, float, float]]:
+    """Each selection's newest price and the one before it, where they differ.
+
+    Feeds Section 4's outlier gate. Returns pairs rather than a verdict on
+    purpose: the threshold and the wording of the issue live in
+    `validation.check_price_shift`, and a second copy in SQL would drift from it
+    silently - which is the whole failure mode that gate exists to catch.
+
+    Only selections whose price actually moved are returned, because almost
+    none do on a given tick and the caller would otherwise walk thousands of
+    unchanged rows to find a handful.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            WITH ranked AS (
+                SELECT q.event_key, q.market_key, q.outcome_name, q.bookmaker_key,
+                       q.decimal_odds, q.observed_at,
+                       q.point,
+                       row_number() OVER (
+                           -- `point` is part of the identity, not a detail of
+                           -- it. Without it a handicap that moved -2 to -2.25
+                           -- reads as a near-total price collapse on one bet,
+                           -- and the first live run of this gate logged 42
+                           -- such phantoms in a single league. CLAUDE.md said
+                           -- so already about the archive: flattening by
+                           -- outcome name puts two different questions under
+                           -- one name.
+                           PARTITION BY q.event_key, q.market_key, q.outcome_name,
+                                        q.bookmaker_key, q.point
+                           ORDER BY q.observed_at DESC
+                       ) AS rn
+                FROM odds_quotes q
+                JOIN events e ON e.event_key = q.event_key
+                WHERE q.provider = %s AND e.league_key = %s
+            )
+            SELECT curr.event_key, curr.market_key, curr.outcome_name,
+                   curr.bookmaker_key, prev.decimal_odds, curr.decimal_odds
+            FROM ranked curr
+            JOIN ranked prev
+              ON prev.event_key = curr.event_key
+             AND prev.market_key = curr.market_key
+             AND prev.outcome_name = curr.outcome_name
+             AND prev.bookmaker_key = curr.bookmaker_key
+             AND prev.point IS NOT DISTINCT FROM curr.point
+             AND prev.rn = 2
+            WHERE curr.rn = 1
+              AND curr.observed_at >= %s
+              AND curr.decimal_odds <> prev.decimal_odds
+            """,
+            (provider, league_key, since),
+        )
+        return [
+            (event, market, outcome, book, float(previous), float(current))
+            for event, market, outcome, book, previous, current in cur.fetchall()
+        ]
+
+
 def log_validation_issues(
     conn: psycopg.Connection, issues: Iterable[ValidationIssue], *, league_key: str | None = None
 ) -> int:

@@ -475,3 +475,90 @@ def test_an_impossible_market_probability_is_refused_by_the_database(conn, run_i
     with pytest.raises(psycopg.errors.CheckViolation):
         _log_prediction(conn, run_id, market_probability=1.4)
     conn.rollback()
+
+
+# --------------------------------------------------------------------------
+# Section 4's outlier gate: the line is part of the selection's identity
+# --------------------------------------------------------------------------
+
+
+def _changes_for(conn, run_id):
+    """This run's price changes only.
+
+    The query is league-scoped by design and the test database accumulates
+    rows across tests, so filtering here rather than narrowing the function
+    keeps the test about the function's actual contract.
+    """
+    return [
+        (previous, current)
+        for event_key, *_rest, previous, current in db.consecutive_price_changes(
+            conn, "cloudbet", "epl", since=NOW - timedelta(hours=1)
+        )
+        if event_key == f"ek-{run_id}"
+    ]
+
+
+def _handicap(run_id, *, point, odds, minutes_ago):
+    return make_quote(
+        run_id,
+        market_key="asian_handicap",
+        outcome_name="home",
+        point=point,
+        decimal_odds=odds,
+        observed_at=NOW - timedelta(minutes=minutes_ago),
+    )
+
+
+def test_a_moved_line_is_not_a_moved_price(conn, run_id):
+    """The defect the first live run of this gate produced.
+
+    A handicap quoted at -2.00/1.39 and later at -2.25/2.40 is two different
+    bets, not one that collapsed 73%. Partitioning on outcome name alone read
+    every line move on every variable-line market as an extreme price shift -
+    42 phantoms in one league on the first run - which is the same mistake the
+    archive loader was already documented as avoiding.
+    """
+    db.upsert_events(conn, [make_event(run_id)])
+    db.insert_quotes(
+        conn,
+        [
+            _handicap(run_id, point=-2.0, odds=1.39, minutes_ago=30),
+            _handicap(run_id, point=-2.25, odds=2.40, minutes_ago=1),
+        ],
+    )
+    conn.commit()
+
+    changes = _changes_for(conn, run_id)
+
+    assert changes == []
+
+
+def test_a_real_move_at_one_line_is_still_reported(conn, run_id):
+    """The guard must not refuse the thing it is guarding."""
+    db.upsert_events(conn, [make_event(run_id)])
+    db.insert_quotes(
+        conn,
+        [
+            _handicap(run_id, point=-2.0, odds=1.39, minutes_ago=30),
+            _handicap(run_id, point=-2.0, odds=2.40, minutes_ago=1),
+        ],
+    )
+    conn.commit()
+
+    assert _changes_for(conn, run_id) == [(1.39, 2.40)]
+
+
+def test_a_market_with_no_line_still_compares(conn, run_id):
+    """`point` is NULL for h2h, and NULL never equals NULL in SQL - so a naive
+    join on it would silently exclude every headline market from the gate."""
+    db.upsert_events(conn, [make_event(run_id)])
+    db.insert_quotes(
+        conn,
+        [
+            make_quote(run_id, decimal_odds=3.5, observed_at=NOW - timedelta(minutes=30)),
+            make_quote(run_id, decimal_odds=6.0, observed_at=NOW - timedelta(minutes=1)),
+        ],
+    )
+    conn.commit()
+
+    assert _changes_for(conn, run_id) == [(3.5, 6.0)]

@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**635 tests passing, lint clean** (2026-08-26). Delivery item 10 (Telegram) is
+**638 tests passing, lint clean** (2026-08-26). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -1660,6 +1660,63 @@ was one win referenced eighteen times, which the old row count read as
 eighteen. Sixteen such fixtures were rewritten to real calls. That is the second
 test file today with this defect, and the pattern is worth naming: **a fixture
 built with list multiplication cannot exercise anything that deduplicates.**
+
+### Section 4's outlier gate had never run, and running it found the trap it was warned about
+
+**Swept for other modules with no caller after `explain` turned out to have
+none.** Every module now has a caller or a CLI — but two *functions* did not:
+`validation.check_price_shift` and `validation.scrape_failure`, both written,
+both tested, neither invoked anywhere in the package.
+
+`scrape_failure` is defensible: nothing in this system scrapes yet, so a
+constructor with no caller is correct. **`check_price_shift` is Section 4's
+outlier gate on price updates, its docstring says "applied at ingestion", and
+it was applied nowhere.** The suspect log confirmed it — 8 issues in total,
+`stale` and `superseded_event_key`, and **zero `outlier_shift` rows ever**.
+
+Everything else was already there: `data_validation_log` exists,
+`log_validation_issues` writes to it, `ingest` calls it for the other two
+checks. Only the gate itself was missing from the chain.
+
+**Wired at ingestion, comparing a selection against its own previous
+observation at the same book** — one book changing its mind, not the spread
+between two books. It flags and never filters, because a big genuine move is
+what a real injury looks like and the quote is stored either way.
+
+**The first live run logged 42 issues on one league, and all 42 were wrong.**
+
+```
+soccer.asian_handicap/period=ft/home at cloudbet: price moved 73% (1.39 -> 2.4)
+soccer.asian_handicap_period_first_half/period=1h/home: moved 99% (1.28 -> 2.55)
+```
+
+Those are not price moves. They are **line** moves — `-2.0` to `-2.25` — and
+the query partitioned on outcome name without `point`, so two different bets
+were read as one bet collapsing. **This project had already written the warning
+down**, about the archive, in the Asian handicap work: *"flattening by outcome
+name would let a close at −2.25 overwrite an open at −2, which is two different
+questions under one name."* The lesson was recorded and then repeated one layer
+away.
+
+With `point` in the partition the same league reports **21 real price changes,
+none of them beyond the threshold, and zero issues** — which is the honest
+answer for a quiet afternoon.
+
+Three tests pin it against the real database, including the one that would
+otherwise be silently wrong: **`point` is NULL for h2h, and NULL never equals
+NULL in SQL**, so a naive equality join would have excluded every headline
+market from the gate while looking correct.
+
+**The 42 phantom rows remain in `data_validation_log`.** It is append-only by
+trigger and deleting from the audit trail is the user's call, as the duplicate
+Phase A rows are. They are identifiable by `reason='outlier_shift' AND
+logged_at < '2026-08-26 17:04'`.
+
+**And one self-inflicted defect worth recording, because it nearly shipped.**
+The comment explaining the fix contained a `%` sign, psycopg read it as a
+parameter placeholder, and `ingest` began failing after fetching but before
+storing. It was caught by running the thing rather than by the suite — the
+tests did not cover this query path yet, which is exactly why they do now.
 ### Known issues — open
 
 **38 team-alias decisions need a human, and they are the only reason eight
