@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**628 tests passing, lint clean** (2026-08-26). Delivery item 10 (Telegram) is
+**633 tests passing, lint clean** (2026-08-26). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -1583,6 +1583,51 @@ result yet", which is a true statement about a database nobody was filling.
 `status` correctly showed 0 resolved. The defect lived in the space between
 them, where a step that nothing runs is indistinguishable from a step that
 found nothing to do.
+
+### An error page parsed as an empty season
+
+Found immediately after the settlement fix above, and it would have quietly
+undone that fix for one league.
+
+Backfilling the 2026/27 Bundesliga printed `parsed 0 results / 0 price rows`
+and `stored season 2627`. The league has not kicked off, so that looked exactly
+right. It was not:
+
+```
+GET .../mmz4281/2627/D1.csv
+  -> HTTP 300 Multiple Choices, content-type text/html, 19 lines of HTML
+```
+
+**The guard was `status_code >= 400`, and 300 walked under it.** `parse_csv`
+read an Apache content-negotiation error page, found no data rows, and returned
+an empty archive — so a file that does not exist was recorded as a season that
+happened and contained no football. Bundesliga's predictions would never have
+settled, every tick would have reported success, and the comment directly above
+the bound already said why that mattered: *"a 404 means that league-season does
+not exist, which is a different fact from 'the season had no matches'."* The
+distinction was written down and the number was wrong.
+
+**Two guards, because status alone is not proof of a CSV.** Only 200 is
+accepted, and the first line must carry a column the publisher actually writes
+(`Div`, `Date`, `HomeTeam`). A 200 serving a maintenance page is the same defect
+wearing a better status code.
+
+**And the fix needed a third state, or it would have replaced one wrong report
+with another.** `SeasonNotPublished` is raised for 300 and 404 and is *not* a
+failure: the league has not started, which calls for patience rather than
+attention, and a `backfill` step that goes red every day until September would
+be ignored by the time it meant something. `backfill` records it as `skipped`
+and exits zero. A 500 stays a failure, and there is a test asserting it does not
+become the gentler state.
+
+```
+-> 2627 D1 (.../2627/D1.csv)
+   not published yet: ... (HTTP 300)
+```
+
+**Three states, and the middle one is the whole point:** the provider is broken
+/ this season has not started / the season had no matches. Only the third is a
+claim about football, and before this the code could only say the third.
 ### Known issues — open
 
 **38 team-alias decisions need a human, and they are the only reason eight

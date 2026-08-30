@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from better_bettor.registry import load_registry
+from better_bettor.sources import football_data
 from better_bettor.sources.base import SourceUnavailable
 from better_bettor.sources.football_data import (
     MARKET_1X2,
@@ -178,3 +179,83 @@ def test_a_zero_in_an_aggregate_column_is_absence_not_a_price():
     home = next(o for o in archive.odds if o.outcome_name == "Home")
     assert home.open_odds == 8
     assert home.close_odds is None
+
+
+# --------------------------------------------------------------------------
+# A missing season is not an empty one (Section 4)
+# --------------------------------------------------------------------------
+
+
+class _Response:
+    def __init__(self, status_code, text, content_type="text/csv"):
+        self.status_code = status_code
+        self.text = text
+        self.headers = {"content-type": content_type}
+
+
+class _Client:
+    def __init__(self, response):
+        self._response = response
+
+    def get(self, _url):
+        return self._response
+
+
+ERROR_PAGE = (
+    '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN">\n'
+    "<html><head>\n<title>300 Multiple Choices</title>\n</head><body>\n"
+    "<h1>Multiple Choices</h1>\nThe document name you requested could not be found.\n"
+    "</body></html>\n"
+)
+
+
+def _fetch(response):
+    return football_data.fetch_season(
+        "2627", "D1", league_key="bundesliga", client=_Client(response)
+    )
+
+
+def test_a_300_is_an_unpublished_season_not_an_empty_one():
+    """The real response, recorded 2026-08-26.
+
+    football-data answers an unpublished season with HTTP 300 and an HTML body.
+    The old guard was `>= 400`, so this parsed as a CSV, yielded zero matches,
+    and the backfill reported success - a failure to observe collapsing into an
+    observation of nothing, which would have left Bundesliga's whole season
+    unsettleable while every report said the tick had worked.
+    """
+    with pytest.raises(football_data.SeasonNotPublished):
+        _fetch(_Response(300, ERROR_PAGE, content_type="text/html"))
+
+
+def test_a_404_is_the_same_third_state():
+    with pytest.raises(football_data.SeasonNotPublished):
+        _fetch(_Response(404, "Not Found", content_type="text/html"))
+
+
+def test_a_200_that_is_not_a_csv_is_refused_rather_than_parsed_as_empty():
+    """Status alone is not proof of a CSV. A body with no header the publisher
+    would write is not an empty season - it is something else, and the parser
+    would have called it zero matches."""
+    with pytest.raises(SourceUnavailable, match="no recognisable CSV header"):
+        _fetch(_Response(200, "<html>maintenance</html>", content_type="text/html"))
+
+
+def test_a_real_csv_still_parses():
+    """The guard must not refuse the thing it is guarding."""
+    csv = (
+        "Div,Date,HomeTeam,AwayTeam,FTHG,FTAG,FTR\n"
+        "D1,15/08/2026,Bayern Munich,Stuttgart,3,1,H\n"
+    )
+    archive, raw = _fetch(_Response(200, csv))
+
+    assert len(archive.results) == 1
+    assert raw == csv
+
+
+def test_a_server_error_stays_a_failure_not_a_missing_season():
+    """A 500 is the provider being broken, which is not patience-worthy."""
+    with pytest.raises(SourceUnavailable) as caught:
+        _fetch(_Response(500, "boom", content_type="text/html"))
+
+    assert not isinstance(caught.value, football_data.SeasonNotPublished)

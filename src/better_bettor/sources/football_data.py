@@ -43,6 +43,30 @@ from better_bettor.models import (
 from better_bettor.sources.base import SourceUnavailable
 
 BASE_URL = "https://www.football-data.co.uk/mmz4281"
+
+# Any one of these in the first line marks the publisher's own CSV. Checked
+# because a 200 with an HTML body parses to zero matches and reads as a
+# season that has not started.
+# 404 is the obvious one. 300 is what football-data actually returns for an
+# unpublished season - Apache content negotiation offering alternatives -
+# and it sat below the old `>= 400` bound, so the HTML error page was parsed
+# as a CSV and reported as an empty season.
+NOT_PUBLISHED_STATUSES = frozenset({300, 404})
+
+REQUIRED_COLUMNS = ("Div", "Date", "HomeTeam")
+
+
+class SeasonNotPublished(SourceUnavailable):
+    """The league-season file does not exist yet.
+
+    A third state, and it needs to be one. "The provider is broken" calls
+    for attention; "this season has not started" calls for patience; and
+    "the season had no matches" is a claim about football that neither of
+    the first two justifies. Collapsing the middle one into either of the
+    others makes a healthy pre-season tick read as a fault every day until
+    the league kicks off - or, as it did before this, makes a missing file
+    read as a season that happened and was empty.
+    """
 PROVIDER = "football_data_couk"
 
 # Kickoff times in these files are UK local wall-clock, with no zone marker.
@@ -116,10 +140,34 @@ def fetch_season(
         response = http.get(url)
     except httpx.HTTPError as exc:
         raise SourceUnavailable(f"{PROVIDER}: request failed for {url}: {exc}") from exc
-    if response.status_code >= 400:
+    if response.status_code in NOT_PUBLISHED_STATUSES:
+        raise SeasonNotPublished(
+            f"{PROVIDER}: {url} is not published yet (HTTP {response.status_code})"
+        )
+    if response.status_code != 200:
         # A 404 means that league-season does not exist, which is a different
         # fact from "the season had no matches".
+        #
+        # `>= 400` was the bound here, and 300 walked through it. Requesting
+        # the 2026/27 Bundesliga returned **HTTP 300 Multiple Choices with an
+        # HTML body** - Apache content negotiation offering alternatives for a
+        # file that is not published yet - and `parse_csv` read the error page,
+        # found no data rows, and reported an empty season. The backfill step
+        # then logged success. That is a failure to observe collapsing into an
+        # observation of nothing, which is the one substitution Section 4
+        # exists to prevent, and it would have kept Bundesliga's season
+        # unsettleable while every report said the tick had worked.
         raise SourceUnavailable(f"{PROVIDER}: HTTP {response.status_code} for {url}")
+
+    # Status alone is not proof of a CSV. A body that does not carry the
+    # publisher's own header is not an empty season either - it is something
+    # else entirely, and the parser would report it as zero matches.
+    header = response.text.lstrip().splitlines()[0] if response.text.strip() else ""
+    if not any(column in header for column in REQUIRED_COLUMNS):
+        raise SourceUnavailable(
+            f"{PROVIDER}: {url} returned {response.headers.get('content-type', '?')} "
+            f"with no recognisable CSV header - not an empty season"
+        )
 
     archive = parse_csv(response.text, league_key=league_key, team_alias=team_alias)
     return archive, response.text

@@ -62,6 +62,17 @@ def backfill(league_key: str, seasons: list[str]) -> int:
             archive, raw_csv = football_data.fetch_season(
                 season, division, league_key=league.key, team_alias=league.canonical_team,
             )
+        except football_data.SeasonNotPublished as exc:
+            # Not a failure. The league has not started, and reporting that as
+            # one makes every pre-season tick read as broken.
+            print(f"   not published yet: {exc}")
+            with db.connect() as conn:
+                db.record_run(
+                    conn, provider=PROVIDER, outcome="skipped", trigger_reason="manual",
+                    league_key=league_key, detail=str(exc), started_at=started,
+                )
+                conn.commit()
+            continue
         except SourceUnavailable as exc:
             print(f"   unavailable: {exc}")
             failures += 1
