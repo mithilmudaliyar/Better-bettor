@@ -93,12 +93,29 @@ def run(
     rate-limit budget in `service` counts one ingest per league per tick, and
     this is what makes that count true.
     """
+    from better_bettor import backfill as backfill_module
     from better_bettor import ingest as ingest_module
     from better_bettor import predict as predict_module
     from better_bettor import settle as settle_module
 
+    # Refresh the in-progress season BEFORE settling, because `settle` reads
+    # `match_results` and nothing else writes it. Without this the archive
+    # stops at the end of the previous season and every prediction the loop
+    # makes stays open forever - which is exactly what was happening: 0 of 303
+    # predictions had settled, on any league, because the results simply were
+    # not there. Phase A's exit was not slow, it was unreachable.
+    #
+    # Cheap enough to do every tick: football-data is a static CSV per league
+    # season, no key and no measured quota, and `store_season` is idempotent.
+    season = backfill_module.current_season()
     results = [
-        _step("ingest", lambda: _describe_ingest(ingest_module.ingest(league, None)))
+        _step(
+            "backfill",
+            lambda: _describe_backfill(
+                backfill_module.backfill(league, [season]), season
+            ),
+        ),
+        _step("ingest", lambda: _describe_ingest(ingest_module.ingest(league, None))),
     ]
 
     # Tag step names with the market only when there is more than one, so the
@@ -125,6 +142,18 @@ def run(
                 )
             )
     return results
+
+
+def _describe_backfill(exit_code: int, season: str) -> str:
+    """A season that publishes nothing yet is not a failure.
+
+    Bundesliga's 2026/27 CSV was reachable and empty on 2026-08-26 - the league
+    had not started. Reporting that as a failed step would make a healthy tick
+    read as broken every week until the season opens.
+    """
+    if exit_code == 0:
+        return f"season {season} refreshed"
+    return f"season {season} reported exit {exit_code}"
 
 
 def _describe_ingest(exit_code: int) -> str:

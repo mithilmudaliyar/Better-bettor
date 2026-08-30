@@ -37,6 +37,10 @@ def stubbed(monkeypatch):
 
     monkeypatch.setattr(cycle.db, "connect", fake_connect)
 
+    def backfill(_league, _seasons):
+        calls.append("backfill")
+        return 0
+
     def ingest(_league, _providers):
         calls.append("ingest")
         return 0
@@ -49,6 +53,7 @@ def stubbed(monkeypatch):
         calls.append("settle")
         return "1 won, 1 lost"
 
+    monkeypatch.setattr("better_bettor.backfill.backfill", backfill)
     monkeypatch.setattr("better_bettor.ingest.ingest", ingest)
     monkeypatch.setattr("better_bettor.predict.run", predict)
     monkeypatch.setattr("better_bettor.settle.run", settle)
@@ -64,8 +69,8 @@ def test_the_three_steps_run_in_order(stubbed):
     # Ingest first so predict sees the freshest board; settle last so a fixture
     # that finished during the turn resolves in it.
     results = run("epl")
-    assert stubbed == ["ingest", "predict", "settle"]
-    assert [r.name for r in results] == ["ingest", "predict", "settle"]
+    assert stubbed == ["backfill", "ingest", "predict", "settle"]
+    assert [r.name for r in results] == ["backfill", "ingest", "predict", "settle"]
     assert all(r.ok for r in results)
 
 
@@ -77,24 +82,24 @@ def test_a_failed_ingest_does_not_stop_settlement(stubbed, monkeypatch):
     )
 
     results = run("epl")
-    assert stubbed == ["predict", "settle"]
-    assert results[0].name == "ingest" and not results[0].ok
-    assert all(r.ok for r in results[1:])
+    assert stubbed == ["backfill", "predict", "settle"]
+    assert results[1].name == "ingest" and not results[1].ok
+    assert all(r.ok for r in results[2:])
 
 
 def test_a_non_zero_ingest_exit_code_is_a_failure_not_a_summary(stubbed, monkeypatch):
     monkeypatch.setattr("better_bettor.ingest.ingest", lambda _league, _p: 2)
     results = run("epl")
-    assert not results[0].ok
-    assert "exited 2" in results[0].error
+    assert not results[1].ok
+    assert "exited 2" in results[1].error
 
 
 def test_a_failed_predict_does_not_stop_settlement(stubbed, monkeypatch):
     monkeypatch.setattr("better_bettor.predict.run", throwing(ValueError("no model")))
     results = run("epl")
-    assert stubbed == ["ingest", "settle"]
-    assert not results[1].ok
-    assert results[2].ok
+    assert stubbed == ["backfill", "ingest", "settle"]
+    assert not results[2].ok
+    assert results[3].ok
 
 
 # --------------------------------------------------------------------------

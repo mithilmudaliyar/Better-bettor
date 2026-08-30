@@ -43,6 +43,14 @@ archive never produces means a prediction can never settle at all. 135 aliases
 applied, 38 left for a human because merging two clubs is silent and permanent.
 See "Eight leagues were splitting every fixture in two".
 
+**And Phase A could never have exited at all**, because nothing loaded the
+current season's results: `settle` reads `match_results`, the archive stopped
+at 2026-05-24, and every one of 303 predictions was open and would have stayed
+open forever. `cycle` now refreshes the in-progress season before settling.
+**First 20 settlements followed immediately** — 8 won, 12 lost, and 6 distinct
+observations rather than 20 rows, which is the same day's counting fix proving
+itself. See "Phase A could never have exited".
+
 **Delivery item 11 (next sport) is audited and still blocked, but less so** —
 basketball is the choice (NBA results are free back to 1990; NHL results are
 paid), and no free historical *odds* source exists for either. The free unblock
@@ -1504,6 +1512,77 @@ would have caught a defect turned out not to run: the fetcher never asked for
 guard that is described but not invoked is indistinguishable from a guard that
 found nothing** — and this codebase writes such good docstrings that the
 description reads like evidence.
+
+### Phase A could never have exited, because nothing loaded this season's results
+
+**The single most consequential defect found so far.** `settle` reads
+`match_results`. Nothing writes `match_results` except `backfill`, which is a
+manual command. So on 2026-08-26, with the loop running and 303 predictions
+logged:
+
+```
+match_results, every league:  latest result 2026-05-24
+rows for the 2026/27 season:  0
+predictions settled:          0
+```
+
+The archive stopped at the end of last season, the loop had been predicting
+2026/27 fixtures since it started, and **every prediction was open and would
+have stayed open forever, on every league.** Phase A's exit was not slow. It
+was unreachable, and the progress bar said `0%` in a way that read like
+patience.
+
+**The data was there the whole time.** football-data publishes the in-progress
+season under the same URL scheme — probed, not assumed: `2627/E0.csv` returned
+200 with 10 rows through 2026-08-24. One command per league loaded **130
+results across eight leagues** (Bundesliga's file is reachable and empty; the
+league has not kicked off).
+
+**First settlements in the project's history, immediately:**
+
+```
+Settlement — epl, h2h
+  settled  20  (won 8, lost 12, void 0)
+  pending   9  (no published result yet)
+```
+
+**And those 20 rows are 6 observations, which is today's other fix proving
+itself on live data hours after it was written.** `status` reads:
+
+```
+  Phase A progress 3%  (needs 14d and 200 resolved)
+  settled          6
+  hit rate         33.3%
+  calibration      0.0351
+```
+
+Before the row-versus-observation fix that would have read **20 of 200** — a
+3.3× inflation of Phase A's own exit bar, on the very first settlement batch.
+The fix landed before any number depended on it by a matter of hours, which is
+luck, not process.
+
+**The durable fix is one step in the cycle, and its position is the point.**
+`cycle` now runs **backfill → ingest → predict → settle**, refreshing the
+current season *before* settling so a fixture that finished since the last tick
+resolves on this one. `current_season()` derives the code from the date (July
+is the boundary: 2026-07-01 onward is `2627`), so nobody has to remember to
+bump it in July.
+
+It costs nothing worth counting: football-data is a static CSV per league
+season, no key, no measured quota, and the season store is idempotent.
+
+**A season that publishes nothing is not a failed step.** Bundesliga's 2026/27
+file is reachable and empty because the league has not started. Reporting that
+as a failure would make a healthy tick read as broken every week until it does
+— the same mistake as the "markets with no model were recorded as failures"
+defect from Phase 6, which is now three occurrences of one shape.
+
+**Why this went unnoticed for so long is worth stating.** Every component was
+correct. `backfill` works. `settle` works — it correctly reports "no published
+result yet", which is a true statement about a database nobody was filling.
+`status` correctly showed 0 resolved. The defect lived in the space between
+them, where a step that nothing runs is indistinguishable from a step that
+found nothing to do.
 ### Known issues — open
 
 **38 team-alias decisions need a human, and they are the only reason eight

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -23,6 +23,29 @@ from better_bettor.sources.base import SourceUnavailable
 from better_bettor.storage import db
 
 PROVIDER = football_data.PROVIDER
+
+
+def current_season(today: date | None = None) -> str:
+    """The season football-data is publishing right now, as it writes it.
+
+    A European league season spans two calendar years and the publisher names
+    the file for both - "2627" for 2026/27. July is the boundary: anything from
+    July onward belongs to the season that ENDS the following year.
+
+    This exists because nothing was loading the in-progress season at all.
+    `settle` reads `match_results`, the archive stopped at 2026-05-24, and the
+    live loop had been predicting 2026/27 fixtures since it started - so every
+    prediction sat unsettled and Phase A could never resolve one, on any league,
+    ever. Not a slow path: a closed one.
+    """
+    today = today or datetime.now(UTC).date()
+    start = today.year if today.month >= SEASON_STARTS_IN_JULY else today.year - 1
+    return f"{start % 100:02d}{(start + 1) % 100:02d}"
+
+
+# European seasons roll over in July. Named rather than inlined because the
+# boundary month is the whole content of the rule.
+SEASON_STARTS_IN_JULY = 7
 
 
 def backfill(league_key: str, seasons: list[str]) -> int:
