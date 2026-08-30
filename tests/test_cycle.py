@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 import pytest
 
 from better_bettor import cycle
+from better_bettor.backfill import BackfillOutcome
 from better_bettor.cycle import StepResult, _step, render, run
 
 NOW = datetime(2026, 8, 24, 9, 0, tzinfo=UTC)
@@ -37,9 +38,9 @@ def stubbed(monkeypatch):
 
     monkeypatch.setattr(cycle.db, "connect", fake_connect)
 
-    def backfill(_league, _seasons):
+    def backfill(_league, seasons):
         calls.append("backfill")
-        return 0
+        return BackfillOutcome(stored=tuple(seasons))
 
     def ingest(_league, _providers):
         calls.append("ingest")

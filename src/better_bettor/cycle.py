@@ -111,9 +111,7 @@ def run(
     results = [
         _step(
             "backfill",
-            lambda: _describe_backfill(
-                backfill_module.backfill(league, [season]), season
-            ),
+            lambda: backfill_module.backfill(league, [season]).describe(),
         ),
         _step("ingest", lambda: _describe_ingest(ingest_module.ingest(league, None))),
     ]
@@ -142,18 +140,6 @@ def run(
                 )
             )
     return results
-
-
-def _describe_backfill(exit_code: int, season: str) -> str:
-    """A season that publishes nothing yet is not a failure.
-
-    Bundesliga's 2026/27 CSV was reachable and empty on 2026-08-26 - the league
-    had not started. Reporting that as a failed step would make a healthy tick
-    read as broken every week until the season opens.
-    """
-    if exit_code == 0:
-        return f"season {season} refreshed"
-    return f"season {season} reported exit {exit_code}"
 
 
 def _describe_ingest(exit_code: int) -> str:

@@ -1625,6 +1625,16 @@ become the gentler state.
    not published yet: ... (HTTP 300)
 ```
 
+**And the exit code then told the same lie one layer up.** `backfill` returned
+pass/fail, so `cycle` had to pick a neighbour for the middle state and picked
+the wrong one — Bundesliga logged `season 2627 refreshed` on every tick for a
+season that does not exist. `BackfillOutcome` carries the three states instead,
+and the step now reads `stored 2627` for EPL and `2627 not published yet` for
+Bundesliga, both green and neither claiming work that did not happen. **A
+three-state fact squeezed through a two-state return is a two-state fact
+again**, which is the same lesson `Criterion.met` and `Breaker.tripped` already
+carry.
+
 **Three states, and the middle one is the whole point:** the provider is broken
 / this season has not started / the season had no matches. Only the third is a
 claim about football, and before this the code could only say the third.

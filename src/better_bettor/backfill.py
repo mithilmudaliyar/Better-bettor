@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -48,12 +49,45 @@ def current_season(today: date | None = None) -> str:
 SEASON_STARTS_IN_JULY = 7
 
 
-def backfill(league_key: str, seasons: list[str]) -> int:
+@dataclass(frozen=True)
+class BackfillOutcome:
+    """What a backfill actually did, in three states rather than one code.
+
+    An exit code collapses "stored it", "there is nothing to store yet" and
+    "the provider broke" into pass/fail, and the caller then reports the middle
+    one as whichever neighbour it picked. `cycle` picked "refreshed", so
+    Bundesliga logged `season 2627 refreshed` every tick for a season that does
+    not exist yet - a report of work that did not happen, which is the shape
+    this file keeps finding.
+    """
+
+    stored: tuple[str, ...] = ()
+    not_published: tuple[str, ...] = ()
+    failed: tuple[str, ...] = ()
+
+    @property
+    def exit_code(self) -> int:
+        return 1 if self.failed else 0
+
+    def describe(self) -> str:
+        parts = []
+        if self.stored:
+            parts.append(f"stored {', '.join(self.stored)}")
+        if self.not_published:
+            parts.append(f"{', '.join(self.not_published)} not published yet")
+        if self.failed:
+            parts.append(f"{', '.join(self.failed)} FAILED")
+        return "; ".join(parts) or "nothing requested"
+
+
+def backfill(league_key: str, seasons: list[str]) -> BackfillOutcome:
     registry = load_registry()
     league = registry.league(league_key)
     division = league.provider_key(PROVIDER)
 
-    failures = 0
+    stored: list[str] = []
+    not_published: list[str] = []
+    failed: list[str] = []
     for season in seasons:
         started = datetime.now(UTC)
         url = football_data.season_url(season, division)
@@ -66,6 +100,7 @@ def backfill(league_key: str, seasons: list[str]) -> int:
             # Not a failure. The league has not started, and reporting that as
             # one makes every pre-season tick read as broken.
             print(f"   not published yet: {exc}")
+            not_published.append(season)
             with db.connect() as conn:
                 db.record_run(
                     conn, provider=PROVIDER, outcome="skipped", trigger_reason="manual",
@@ -75,7 +110,7 @@ def backfill(league_key: str, seasons: list[str]) -> int:
             continue
         except SourceUnavailable as exc:
             print(f"   unavailable: {exc}")
-            failures += 1
+            failed.append(season)
             with db.connect() as conn:
                 db.record_run(
                     conn, provider=PROVIDER, outcome="failed", trigger_reason="manual",
@@ -103,8 +138,9 @@ def backfill(league_key: str, seasons: list[str]) -> int:
             )
             conn.commit()
         print(f"   stored season {season}")
+        stored.append(season)
 
-    return 1 if failures else 0
+    return BackfillOutcome(tuple(stored), tuple(not_published), tuple(failed))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -115,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
         "seasons", nargs="+", help="season codes as the publisher writes them, e.g. 2324",
     )
     args = parser.parse_args(argv)
-    return backfill(args.league, args.seasons)
+    return backfill(args.league, args.seasons).exit_code
 
 
 if __name__ == "__main__":
