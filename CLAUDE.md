@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**633 tests passing, lint clean** (2026-08-26). Delivery item 10 (Telegram) is
+**635 tests passing, lint clean** (2026-08-26). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -1628,6 +1628,38 @@ become the gentler state.
 **Three states, and the middle one is the whole point:** the provider is broken
 / this season has not started / the season had no matches. Only the third is a
 claim about football, and before this the code could only say the third.
+
+### Two numbers for one metric, on one screen
+
+The first dashboard run after settlements existed printed both of these:
+
+```
+PHASE STATUS      epl/h2h  Phase A   6 settled
+RAW HIT RATE      epl/h2h  20 bets   8 won  12 lost   40.0%
+```
+
+and `status epl` said **33.3%**. Three panels, two answers, one metric.
+
+`_standing` counted raw settled rows while everything else had moved to
+observations. `predict` re-logs an outcome whenever its price moves, so 20 rows
+were 6 outcomes — and a winning outcome observed seven times counted seven wins.
+
+**This module's own docstring forbids exactly this**: it composes existing
+renderers "because a dashboard computing ROI its own way would eventually
+disagree with the gate that promotes on it, and then the interesting question is
+which one is lying." The rule was stated, and one panel did not follow it.
+
+`_standing` now calls `status.first_observation_per_outcome`, so counts come
+from observations and **money still comes from rows** — two stakes on one
+outcome at two prices are two real bets for the bankroll. Both panels now read
+6 and 33.3%.
+
+**And four dashboard tests were passing on one dict.** `[_row(...)] * 18`
+repeats a single object eighteen times, so the suite's "18 wins at 1.05" case
+was one win referenced eighteen times, which the old row count read as
+eighteen. Sixteen such fixtures were rewritten to real calls. That is the second
+test file today with this defect, and the pattern is worth naming: **a fixture
+built with list multiplication cannot exercise anything that deduplicates.**
 ### Known issues — open
 
 **38 team-alias decisions need a human, and they are the only reason eight

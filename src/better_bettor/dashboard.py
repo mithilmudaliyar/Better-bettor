@@ -90,14 +90,27 @@ class Standing:
 
 
 def _standing(key: str, rows: list[dict]) -> Standing:
+    """Counts over OBSERVATIONS, money over rows - the same split as `status`.
+
+    `predict` re-logs an outcome whenever its price moves, so the settled log
+    holds several rows per outcome and the count is a function of how often the
+    loop ticked. Counting rows here put **40.0% (8 of 20)** in the hit-rate
+    panel while `status` reported **33.3% (2 of 6)** for the same market on the
+    same screen - two numbers for one metric, which is the disagreement this
+    module's docstring says a dashboard must never produce.
+
+    Money is different and stays on rows: two stakes on one outcome at two
+    prices are two bets with two real outcomes for the bankroll.
+    """
+    observed = status.first_observation_per_outcome(rows)
     staked = [r for r in rows if float(r["stake"]) > 0]
     units_staked = sum(float(r["stake"]) for r in staked)
     return Standing(
         key=key,
-        bets=len(rows),
-        wins=sum(1 for r in rows if r["result"] == Result.WON.value),
-        losses=sum(1 for r in rows if r["result"] == Result.LOST.value),
-        voids=sum(1 for r in rows if r["result"] == Result.VOID.value),
+        bets=len(observed),
+        wins=sum(1 for r in observed if r["result"] == Result.WON.value),
+        losses=sum(1 for r in observed if r["result"] == Result.LOST.value),
+        voids=sum(1 for r in observed if r["result"] == Result.VOID.value),
         staked_bets=len(staked),
         units_staked=units_staked,
         units_net=sum(float(r["returned"]) for r in staked) - units_staked,

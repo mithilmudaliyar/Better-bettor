@@ -11,6 +11,9 @@ section is written to prevent.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from itertools import count
+
+import pytest
 
 from better_bettor import buckets, dashboard, risk
 from better_bettor.paper import Result
@@ -19,7 +22,25 @@ from better_bettor.registry import League, MarketSpec, Registry
 NOW = datetime(2026, 8, 24, 12, 0, tzinfo=UTC)
 
 
-def _row(*, probability: float, price: float, result: Result, stake: float = 1.0):
+_events = count(1)
+
+
+def _row(
+    *,
+    probability: float,
+    price: float,
+    result: Result,
+    stake: float = 1.0,
+    event: str | None = None,
+    outcome: str = "Home",
+):
+    """One settled prediction, on its own fixture unless told otherwise.
+
+    A fresh `event_key` per call because that is what these tests mean by
+    "another bet". Two rows on ONE fixture and outcome are the same outcome
+    observed twice, which the standings now count once - pass `event=` to build
+    that case deliberately.
+    """
     if result is Result.WON:
         returned = stake * price
     elif result is Result.VOID:
@@ -27,6 +48,8 @@ def _row(*, probability: float, price: float, result: Result, stake: float = 1.0
     else:
         returned = 0.0
     return {
+        "event_key": event or f"epl:2026-01-01:home{next(_events)}:away",
+        "outcome_name": outcome,
         "predicted_probability": probability,
         "odds_at_prediction": price,
         "stake": stake,
@@ -69,10 +92,10 @@ def test_a_losing_market_can_have_the_better_hit_rate():
     # Section 18's own example, and its mirror.
     #   longshots: 10 wins at 3.00, 10 losses -> 50% hit rate, +10 units
     #   chalk:     18 wins at 1.05, 2 losses  -> 90% hit rate, -1.1 units
-    longshots = [_row(probability=0.5, price=3.0, result=Result.WON)] * 10
-    longshots += [_row(probability=0.5, price=3.0, result=Result.LOST)] * 10
-    chalk = [_row(probability=0.9, price=1.05, result=Result.WON)] * 18
-    chalk += [_row(probability=0.9, price=1.05, result=Result.LOST)] * 2
+    longshots = [_row(probability=0.5, price=3.0, result=Result.WON) for _ in range(10)]
+    longshots += [_row(probability=0.5, price=3.0, result=Result.LOST) for _ in range(10)]
+    chalk = [_row(probability=0.9, price=1.05, result=Result.WON) for _ in range(18)]
+    chalk += [_row(probability=0.9, price=1.05, result=Result.LOST) for _ in range(2)]
 
     standings = dashboard.leaderboard({"longshots": longshots, "chalk": chalk})
     by_key = {s.key: s for s in standings}
@@ -87,8 +110,8 @@ def test_a_losing_market_can_have_the_better_hit_rate():
 
 
 def test_the_worked_example_produces_the_numbers_section_18_states():
-    rows = [_row(probability=0.5, price=3.0, result=Result.WON)] * 10
-    rows += [_row(probability=0.5, price=3.0, result=Result.LOST)] * 10
+    rows = [_row(probability=0.5, price=3.0, result=Result.WON) for _ in range(10)]
+    rows += [_row(probability=0.5, price=3.0, result=Result.LOST) for _ in range(10)]
     s = dashboard.leaderboard({"m": rows})[0]
     assert s.hit_rate == 0.5
     assert s.units_net == 10.0
@@ -96,7 +119,7 @@ def test_the_worked_example_produces_the_numbers_section_18_states():
 
 
 def test_the_hit_rate_panel_contains_no_money():
-    rows = [_row(probability=0.5, price=3.0, result=Result.WON)] * 3
+    rows = [_row(probability=0.5, price=3.0, result=Result.WON) for _ in range(3)]
     panel = dashboard.hit_rate_panel(dashboard.leaderboard({"m": rows}))
     assert "win %" in panel
     for word in ("unit", "ROI", "staked", "net"):
@@ -110,7 +133,7 @@ def test_the_unit_panel_carries_the_worked_example_verbatim():
 
 
 def test_the_unit_panel_contains_no_win_counts():
-    rows = [_row(probability=0.5, price=3.0, result=Result.WON)] * 3
+    rows = [_row(probability=0.5, price=3.0, result=Result.WON) for _ in range(3)]
     panel = dashboard.unit_pnl_panel(dashboard.leaderboard({"m": rows}))
     assert "won" not in panel and "lost" not in panel
 
@@ -122,8 +145,8 @@ def test_the_unit_panel_contains_no_win_counts():
 
 def test_a_phase_a_market_has_a_hit_rate_and_no_roi():
     # Zero-stake shadow predictions: observed, never wagered.
-    rows = [_row(probability=0.5, price=3.0, result=Result.WON, stake=0.0)] * 4
-    rows += [_row(probability=0.5, price=3.0, result=Result.LOST, stake=0.0)] * 4
+    rows = [_row(probability=0.5, price=3.0, result=Result.WON, stake=0.0) for _ in range(4)]
+    rows += [_row(probability=0.5, price=3.0, result=Result.LOST, stake=0.0) for _ in range(4)]
     s = dashboard.leaderboard({"epl/h2h": rows})[0]
     assert s.hit_rate == 0.5
     assert s.roi is None
@@ -140,7 +163,7 @@ def test_a_market_with_no_stakes_sorts_below_a_losing_one():
 
 
 def test_all_voids_gives_no_hit_rate_rather_than_zero():
-    rows = [_row(probability=0.5, price=3.0, result=Result.VOID)] * 5
+    rows = [_row(probability=0.5, price=3.0, result=Result.VOID) for _ in range(5)]
     s = dashboard.leaderboard({"m": rows})[0]
     assert s.hit_rate is None
     assert s.voids == 5
@@ -154,8 +177,8 @@ def test_an_empty_calibration_panel_does_not_claim_perfect_calibration():
 
 def test_the_calibration_panel_shows_the_gap_it_measures():
     # Says 90%, happens 50% of the time.
-    rows = [_row(probability=0.9, price=1.1, result=Result.WON)] * 5
-    rows += [_row(probability=0.9, price=1.1, result=Result.LOST)] * 5
+    rows = [_row(probability=0.9, price=1.1, result=Result.WON) for _ in range(5)]
+    rows += [_row(probability=0.9, price=1.1, result=Result.LOST) for _ in range(5)]
     panel = dashboard.calibration_panel(rows)
     assert "90.0%" in panel
     assert "50.0%" in panel
@@ -163,7 +186,7 @@ def test_the_calibration_panel_shows_the_gap_it_measures():
 
 
 def test_voids_do_not_enter_the_calibration_panel():
-    rows = [_row(probability=0.5, price=2.0, result=Result.VOID)] * 5
+    rows = [_row(probability=0.5, price=2.0, result=Result.VOID) for _ in range(5)]
     assert "not 'perfectly calibrated'" in dashboard.calibration_panel(rows)
 
 
@@ -223,8 +246,8 @@ def _safeguard() -> risk.SafeguardStatus:
 
 
 def test_the_report_renders_every_required_panel():
-    rows = [_row(probability=0.6, price=2.0, result=Result.WON)] * 4
-    rows += [_row(probability=0.6, price=2.0, result=Result.LOST)] * 4
+    rows = [_row(probability=0.6, price=2.0, result=Result.WON) for _ in range(4)]
+    rows += [_row(probability=0.6, price=2.0, result=Result.LOST) for _ in range(4)]
     report = dashboard.render(
         market_statuses=[],
         rows_by_market={("epl", "h2h"): rows},
@@ -286,3 +309,44 @@ def test_an_empty_report_states_that_nothing_has_been_observed():
     )
     assert "No market has been observed yet" in report
     assert "Nothing settled yet" in report
+
+
+def test_the_hit_rate_panel_agrees_with_status_about_one_metric():
+    """The disagreement this fix removes, on the numbers it produced live.
+
+    `predict` re-logs an outcome whenever its price moves, so the settled log
+    holds several rows per outcome. Counting rows put 40.0% (8 of 20) in the
+    hit-rate panel while `status` reported 33.3% (2 of 6) for the same market
+    on the same screen. A dashboard that computes a metric its own way
+    eventually disagrees with the thing that promotes on it, and then the
+    interesting question is which one is lying.
+    """
+    same = "epl:2026-01-01:fulham:chelsea"
+    rows = [
+        _row(probability=0.5, price=2.0, result=Result.WON, event=same, stake=0.0),
+        _row(probability=0.5, price=2.1, result=Result.WON, event=same, stake=0.0),
+        _row(probability=0.5, price=2.2, result=Result.WON, event=same, stake=0.0),
+        _row(probability=0.5, price=3.0, result=Result.LOST, stake=0.0),
+    ]
+
+    standing = dashboard.leaderboard({"epl/h2h": rows})[0]
+
+    assert standing.bets == 2
+    assert standing.hit_rate == 0.5
+
+
+def test_money_still_counts_every_staked_row():
+    """Deduping observations must not dedupe BETS. Two stakes on one outcome at
+    two prices are two bets with two real outcomes for the bankroll."""
+    same = "epl:2026-01-01:fulham:chelsea"
+    rows = [
+        _row(probability=0.5, price=2.0, result=Result.WON, event=same, stake=1.0),
+        _row(probability=0.5, price=3.0, result=Result.WON, event=same, stake=1.0),
+    ]
+
+    standing = dashboard.leaderboard({"epl/h2h": rows})[0]
+
+    assert standing.bets == 1
+    assert standing.staked_bets == 2
+    assert standing.units_staked == 2.0
+    assert standing.units_net == pytest.approx(3.0)
