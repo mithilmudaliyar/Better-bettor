@@ -167,3 +167,46 @@ def test_a_turn_that_finds_nothing_to_do_still_exits_zero(stubbed, monkeypatch):
         "better_bettor.settle.run", lambda _c, _league, *, market: "nothing to settle"
     )
     assert cycle.main(["epl"]) == 0
+
+
+def test_the_tick_line_names_the_note_kinds_rather_than_counting_them():
+    """"40 note(s)" is what this printed while the pipeline was broken.
+
+    On 2026-08-27 the-odds-api's twenty books were failing to translate on 61%
+    of fixtures, three leagues logged zero h2h outcomes, and the reason was in
+    those notes in plain English. A bare count cannot separate a quiet Tuesday
+    from a pipeline that has stopped working, and both read as a successful
+    tick.
+    """
+    notes = [
+        "efl_champ:2026-08-29:wolves:stoke: only 1 book(s) price the full market",
+        "efl_champ:2026-08-29:derby:swansea: only 1 book(s) price the full market",
+        "efl_champ:2026-08-29:bolton:lincolncity: no live h2h price within the age bound",
+    ]
+
+    line = cycle._describe_predict([], notes)
+
+    assert "3 note(s)" in line
+    assert "2x only N book(s) price the full market" in line
+    assert "1x no live h2h price within the age bound" in line
+
+
+def test_note_kinds_stay_readable_when_there_are_many():
+    line = cycle._describe_predict([], [f"e{i}: reason number {i}" for i in range(9)])
+    # Nine fixtures, nine kinds after the digits are blanked - so this is the
+    # cap doing its job rather than a grouping failure.
+    assert "and 6 other kind(s)" not in line, "digits are blanked, so these group"
+    assert "9x reason number N" in line
+
+
+def test_a_tick_with_nothing_to_report_says_nothing_extra():
+    assert cycle._describe_predict([], []) == "0 outcomes logged"
+
+
+def test_a_dry_run_does_not_claim_to_have_logged_anything():
+    """"36 outcomes logged" printed directly above a note saying "nothing
+    written" - two answers to one question on one line, which is the defect
+    `dashboard`'s own docstring forbids one layer up."""
+    assert "none logged" in cycle._describe_predict([1, 2], [], written=False)
+    assert "logged" in cycle._describe_predict([1, 2], [])
+    assert "none logged" not in cycle._describe_predict([1, 2], [])

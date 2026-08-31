@@ -22,8 +22,10 @@ applied to the loop: a failure to observe is not an observation of nothing.
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import traceback
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -127,7 +129,8 @@ def run(
                 _step(
                     name("predict", market),
                     lambda m=market: _describe_predict(
-                        *predict_module.run(conn, league, market=m, dry_run=dry_run)
+                        *predict_module.run(conn, league, market=m, dry_run=dry_run),
+                        written=not dry_run,
                     ),
                 )
             )
@@ -151,9 +154,61 @@ def _describe_ingest(exit_code: int) -> str:
     return "live board ingested"
 
 
-def _describe_predict(picks, notes) -> str:
-    detail = f"{len(picks)} outcomes logged"
-    return f"{detail}; {len(notes)} note(s)" if notes else detail
+# How many distinct note KINDS to name in the tick line. Three is enough to
+# separate "the board is thin today" from "one thing is wrong with every
+# fixture", and few enough that the line stays readable in a log.
+_NOTE_KINDS_SHOWN = 3
+
+
+def _note_kind(note: str) -> str:
+    """A note stripped to its shape, so notes about different fixtures group.
+
+    Notes are `"<event_key>: <what happened>"` with the counts inline, so the
+    text is unique per fixture and un-summarisable as it stands. Dropping the
+    key and blanking the digits leaves the KIND: "only N book(s) price the full
+    market" is one thing that happened ten times, not ten things.
+
+    Deliberately a text normalisation rather than a category enum on the note
+    itself. `predict` builds these strings at a dozen call sites and an enum
+    would have to be threaded through all of them plus their tests; this
+    degrades gracefully for a note shape nobody anticipated, which is the shape
+    that will matter.
+
+    Only free-standing numbers are blanked. Blanking every digit turns `h2h`
+    into `hNh` and `period=1h` into `period=Nh`, which is a market name a
+    reader then cannot look up - the summary has to stay greppable against the
+    thing it is summarising.
+    """
+    _, _, what = note.partition(": ")
+    text = what or note
+    return re.sub(r"(?<![A-Za-z0-9])\d+(?![A-Za-z0-9])", "N", text)
+
+
+def _describe_predict(picks, notes, *, written: bool = True) -> str:
+    """The tick line, and why it names the notes rather than counting them.
+
+    `"36 outcomes logged; 40 note(s)"` is what this printed while the-odds-api's
+    twenty books were failing to translate on 61% of fixtures, three leagues
+    were logging zero h2h outcomes, and the reason was sitting in those notes in
+    plain English. A bare count cannot distinguish a quiet Tuesday from a
+    pipeline that has stopped working, and both look like a successful tick.
+    """
+    # "logged" is a claim about the ledger, and a dry run makes none. The line
+    # said "36 outcomes logged" directly above a note reading "nothing
+    # written" - two answers to one question on one line, which is the defect
+    # the dashboard's own docstring already forbids one layer up.
+    detail = f"{len(picks)} outcomes {'logged' if written else 'computed, none logged'}"
+    if not notes:
+        return detail
+
+    kinds = Counter(_note_kind(note) for note in notes)
+    named = ", ".join(
+        f"{count}x {kind}" for kind, count in kinds.most_common(_NOTE_KINDS_SHOWN)
+    )
+    rest = len(kinds) - min(len(kinds), _NOTE_KINDS_SHOWN)
+    if rest:
+        named += f", and {rest} other kind(s)"
+    return f"{detail}; {len(notes)} note(s): {named}"
 
 
 def _describe_settle(tally) -> str:
