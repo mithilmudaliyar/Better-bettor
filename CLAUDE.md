@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**648 tests passing, lint clean** (2026-08-27). Delivery item 10 (Telegram) is
+**650 tests passing, lint clean** (2026-08-27). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -2002,6 +2002,43 @@ canonical is normally the archive's spelling - and it is right here precisely
 because the epl archive has no Coventry rows to be canonical with. CLAUDE.md
 listed "every prediction on their season would have failed to settle" as the
 open risk; it is closed, and closed by a check rather than by assumption.
+
+### What the residue actually costs, measured before deciding what to do with it
+
+**`reconcile` reported the residue and never reported its price.** The
+superseded keys are not only noise in a fixture count: `settle` joins
+`match_results` on `event_key` and the archive publishes under the CANONICAL
+key, so **every prediction logged against a superseded key waits forever for a
+result that arrives under a different name.**
+
+```
+284 of 735 prediction rows (39%) are stranded under a superseded key
+```
+
+**That number is true and reads as a catastrophe, and it is almost entirely
+redundant.** `predict` re-logs every still-live fixture on every tick, so once
+an alias lands the loop starts writing the same outcomes under the new key and
+the old rows become duplicates of observations the ledger already holds:
+
+| | |
+|---|---|
+| distinct outcomes observed under a **current** key | 326 |
+| stale-key outcomes that **already have a live twin** | **223** |
+| outcomes the ledger holds **nowhere else** | **6** |
+
+So what is actually at risk is **six observations against a 200 bar**, all of
+them la_liga, and the quarantine decision is safe rather than costly. Both
+numbers are now printed, because printing only the 284 makes a six-observation
+loss look like a disaster and printing only the 6 hides what is being deleted.
+Unmeasured stays distinct from zero, as `Criterion.met` and `Breaker.tripped`
+already are.
+
+**And this is why `settle` is deliberately NOT taught to resolve keys.** It
+would recover those six and make every one of the 223 settle twice - one
+fixture counted as several observations, which is the row-versus-observation
+defect fixed the day before, returning through a second identity instead of a
+second tick. Six observations is not worth changing how the entire historical
+ledger is graded. Recorded as a decision, not as an omission.
 
 ### Known issues — open
 

@@ -18,11 +18,14 @@ NOW = datetime(2026, 8, 23, 12, 0, tzinfo=UTC)
 REGISTRY = load_registry()
 
 
-def superseded(key, rebuilt="epl:2026-08-23:a:b", *, quotes=10, live=False, last=NOW):
+def superseded(
+    key, rebuilt="epl:2026-08-23:a:b", *, quotes=10, live=False, last=NOW, predictions=0
+):
     return Superseded(
         event_key=key, rebuilt_key=rebuilt, home_team="A", away_team="B",
         commence_time=NOW, quotes=quotes, last_quote=last,
         reason="team alias resolves to a different canonical name", is_live=live,
+        predictions=predictions,
     )
 
 
@@ -171,3 +174,57 @@ def test_clubs_that_share_a_city_are_not_merged():
         ("borussiadortmund", "borussiamonchengladbach"),
     ):
         assert not reconcile._same_club(left, right), f"{left} / {right}"
+
+
+def test_the_report_says_what_leaving_the_residue_costs():
+    """A superseded key is not only noise. `settle` joins `match_results` on
+    `event_key` and the archive publishes under the CANONICAL key, so every
+    prediction logged against a superseded one waits forever for a result that
+    arrives under a different name. 284 of 735 prediction rows on 2026-08-27,
+    and nothing reported it - the quarantine decision was being made without
+    the number that makes it a decision."""
+    out = render(
+        league_key="la_liga",
+        superseded=[
+            superseded("la_liga:2026-08-29:realsociedad:espanyol", predictions=5),
+            superseded("la_liga:2026-08-30:celta:athleticbilbao", predictions=0),
+        ],
+        splits=[],
+        suggestions=[],
+        unresolved=[],
+        synthetic=[],
+    )
+    assert "5 prediction(s) are logged against these keys and can never settle" in out
+    assert "5 stranded prediction(s)" in out
+    # A key with no predictions says nothing rather than "0 stranded", which
+    # would read as a measured absence on a line that is already long.
+    assert "0 stranded" not in out
+
+
+def test_the_report_separates_a_lost_observation_from_a_duplicate_one():
+    """The raw stranded count is alarming and almost entirely redundant.
+
+    `predict` re-logs every still-live fixture on every tick, so once an alias
+    lands the loop writes the same outcomes under the canonical key and the old
+    rows become duplicates. On 2026-08-27: 284 stranded rows, 229 distinct
+    outcomes, 223 with a twin and 6 without. Printing only the 284 makes a
+    six-observation loss read as a catastrophe, and printing only the 6 hides
+    what is being deleted.
+    """
+    stale = [superseded("la_liga:2026-08-29:realsociedad:espanyol", predictions=57)]
+
+    out = render(
+        league_key="la_liga", superseded=stale, splits=[], suggestions=[],
+        unresolved=[], synthetic=[], unrecoverable=6,
+    )
+    assert "57 prediction(s)" in out
+    assert "6 of them name an outcome the ledger holds NOWHERE else" in out
+
+    # Not measured is not zero. A report that silently prints "0 unique" when
+    # nobody counted would authorise a deletion on evidence that was never
+    # gathered - the same tri-state rule as Criterion.met and Breaker.tripped.
+    unmeasured = render(
+        league_key="la_liga", superseded=stale, splits=[], suggestions=[],
+        unresolved=[], synthetic=[],
+    )
+    assert "was not measured, which is not the same as none being unique" in unmeasured

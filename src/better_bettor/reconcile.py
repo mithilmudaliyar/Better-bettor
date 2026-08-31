@@ -53,6 +53,13 @@ class Superseded:
     quotes: int
     last_quote: datetime | None
     reason: str
+    # Predictions logged against this key. They can never settle: `settle`
+    # joins `match_results` on `event_key`, and the archive produces the
+    # CANONICAL key, so a prediction under a superseded one waits for a result
+    # that will arrive under a different name. Counted and printed because it
+    # is the cost of leaving the residue in place, and nothing else reports it
+    # - 284 of 735 prediction rows on 2026-08-27, 39% of the ledger.
+    predictions: int = 0
     # True when this key received a quote in the newest ingestion tick. A
     # superseded key that is STILL being written means the split is happening
     # now and is a code bug; one that stopped is residue from before the
@@ -87,7 +94,12 @@ def find_superseded(conn, league_key: str, registry=None) -> list[Superseded]:
         cur.execute(
             """
             SELECT e.event_key, e.league_key, e.home_team, e.away_team, e.commence_time,
-                   count(q.*) AS quotes, max(q.observed_at) AS last_quote
+                   count(q.*) AS quotes, max(q.observed_at) AS last_quote,
+                   -- A scalar subquery rather than a second LEFT JOIN: joined
+                   -- in, predictions and quotes would multiply each other and
+                   -- both counts would be wrong in the same direction.
+                   (SELECT count(*) FROM predictions p WHERE p.event_key = e.event_key)
+                     AS predictions
             FROM events e
             LEFT JOIN odds_quotes q ON q.event_key = e.event_key
             WHERE (e.league_key = %s OR e.event_key LIKE %s)
@@ -105,7 +117,7 @@ def find_superseded(conn, league_key: str, registry=None) -> list[Superseded]:
         rows = cur.fetchall()
 
     found: list[Superseded] = []
-    for key, stored_league, home, away, commence, quotes, last_quote in rows:
+    for key, stored_league, home, away, commence, quotes, last_quote, predictions in rows:
         try:
             rebuilt = rebuild_key(league_key, home, away, commence, registry)
             reason = "team alias resolves to a different canonical name"
@@ -119,6 +131,7 @@ def find_superseded(conn, league_key: str, registry=None) -> list[Superseded]:
             Superseded(
                 key, rebuilt, home, away, commence, quotes, last_quote, reason,
                 is_live=_in_latest_tick(last_quote, latest_tick),
+                predictions=predictions,
             )
         )
     return found
@@ -558,6 +571,48 @@ def quarantine(conn, rows: list[Superseded], *, directory: Path = QUARANTINE_DIR
     return path
 
 
+def unrecoverable_observations(conn, superseded: list[Superseded]) -> int:
+    """Outcomes observed ONLY under a superseded key, so quarantining loses them.
+
+    The raw stranded count is alarming and almost entirely redundant, and the
+    difference is what makes the quarantine decision safe to take. `predict`
+    re-logs every still-live fixture on every tick, so once an alias lands the
+    loop starts writing the same outcomes under the CANONICAL key - and the old
+    rows become duplicates of observations the ledger already holds.
+
+    Measured on 2026-08-27, when the number was at its worst: 284 stranded
+    prediction rows across nine leagues, 229 distinct outcomes, of which **223
+    already had a twin under the current key and 6 did not**. So "39% of the
+    ledger can never settle" is true and reads as a catastrophe, while what is
+    actually at risk is six observations against a 200 bar.
+
+    That is also why `settle` is deliberately NOT taught to resolve keys.
+    Resolving would recover those six and make every one of the 223 settle
+    twice - one fixture counted as several observations, which is exactly the
+    row-versus-observation defect this project fixed on 2026-08-26, returning
+    through a second identity instead of a second tick.
+    """
+    stale_keys = {row.event_key for row in superseded}
+    if not stale_keys:
+        return 0
+    rebuilt = {row.event_key: row.rebuilt_key for row in superseded}
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT event_key, market_key, outcome_name FROM predictions "
+            "WHERE event_key = ANY(%s) OR event_key = ANY(%s)",
+            (list(stale_keys), sorted({row.rebuilt_key for row in superseded})),
+        )
+        rows = cur.fetchall()
+    live: set[tuple[str, str, str]] = set()
+    stale: set[tuple[str, str, str]] = set()
+    for key, market, outcome in rows:
+        if key in stale_keys:
+            stale.add((rebuilt[key], market, outcome))
+        else:
+            live.add((key, market, outcome))
+    return len(stale - live)
+
+
 def render(
     league_key: str,
     superseded: list[Superseded],
@@ -565,6 +620,7 @@ def render(
     splits: list[SplitFixture] | None = None,
     suggestions: list[AliasSuggestion] | None = None,
     unresolved: list[UnresolvedTeam] | None = None,
+    unrecoverable: int | None = None,
 ) -> str:
     lines = [f"Registry reconciliation — {league_key}", ""]
     splits = splits or []
@@ -653,11 +709,30 @@ def render(
                 "Residue from before the registry was corrected:"
             ),
         ]
+        stranded = sum(row.predictions for row in stale)
+        if stranded:
+            lines.append(
+                f"  {stranded} prediction(s) are logged against these keys and can never "
+                "settle - the archive publishes the result under the canonical key."
+            )
+            if unrecoverable is None:
+                lines.append(
+                    "  How many of those are unique was not measured, which is not "
+                    "the same as none being unique."
+                )
+            else:
+                lines.append(
+                    f"  {unrecoverable} of them name an outcome the ledger holds "
+                    "NOWHERE else. The rest are duplicates of observations logged "
+                    "under the canonical key, because the loop re-predicts every "
+                    "still-live fixture on every tick."
+                )
         for row in stale:
             last = f"last quote {row.last_quote:%Y-%m-%d}" if row.last_quote else "no quotes"
+            stuck = f", {row.predictions} stranded prediction(s)" if row.predictions else ""
             lines.append(
                 f"    {row.event_key}  ->  {row.rebuilt_key}"
-                f"  ({row.quotes} quotes, {last})"
+                f"  ({row.quotes} quotes, {last}{stuck})"
             )
         lines.append("")
 
@@ -736,7 +811,8 @@ def main(argv: list[str] | None = None) -> int:
         unresolved = unresolved_team_names(conn, args.league)
         print(
             render(
-                args.league, superseded, synthetic, splits, suggestions, unresolved
+                args.league, superseded, synthetic, splits, suggestions, unresolved,
+                unrecoverable=unrecoverable_observations(conn, superseded),
             )
         )
 
