@@ -31,7 +31,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from better_bettor import buckets, confidence, gate, risk, service, status
+from better_bettor import buckets, confidence, gate, reconcile, risk, service, status
 from better_bettor.paper import Result
 from better_bettor.registry import Registry, load_registry
 
@@ -413,6 +413,24 @@ def render(
     )
 
 
+def _current_key(row: dict, registry: Registry) -> str:
+    """The event_key this prediction's fixture would be given today.
+
+    Falls back to the stored key rather than guessing: a row whose event has no
+    team names (or an unregistered league) is left under its own identity, which
+    at worst restores the old behaviour for that one row.
+    """
+    home, away = row.get("home_team"), row.get("away_team")
+    if not home or not away:
+        return row["event_key"]
+    try:
+        return reconcile.rebuild_key(
+            row["league_key"], home, away, row.get("commence_time"), registry
+        )
+    except (KeyError, LookupError, ValueError):
+        return row["event_key"]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="The Section 18 dashboard for every registered market."
@@ -501,7 +519,16 @@ def main(argv: list[str] | None = None) -> int:
     # Section 15's ranking is graded against the SAME odds-bucket history the
     # confidence tiers are earned from, so it is built after the buckets rather
     # than inside the loop above.
-    open_picks = confidence.picks_from_open(open_rows, bucket_stats)
+    open_picks = confidence.picks_from_open(
+        open_rows,
+        bucket_stats,
+        # One fixture, one candidate. An alias applied after a prediction was
+        # logged leaves that row open under the superseded key, so ranking on
+        # the stored key offered the same match two and three times over, at
+        # prices only the newest of them still carries. `rebuild_key` is the
+        # same question `reconcile` asks of every stored event.
+        resolve_event_key=lambda row: _current_key(row, registry),
+    )
     print(
         render(
             market_statuses=statuses,

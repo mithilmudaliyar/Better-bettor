@@ -23,6 +23,7 @@ bucket is miscalibrated (Section 14's table). That is the mechanism working.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -230,6 +231,7 @@ def picks_from_open(
     bucket_stats: list[BucketStats],
     *,
     now: datetime | None = None,
+    resolve_event_key: Callable[[dict], str] | None = None,
 ) -> list[RankedPick]:
     """Turn unsettled predictions into ranked candidates.
 
@@ -254,18 +256,30 @@ def picks_from_open(
     picks on matches already played, at prices nobody can take. The two
     questions share a query and not an answer.
 
+    **One FIXTURE is one candidate, not one stored key.** `resolve_event_key`
+    maps a row to the key its fixture carries today, and without it the ranking
+    is per stored key - which stopped being per fixture the moment the alias
+    layer landed. A prediction logged before an alias stays open under the old
+    key, so the panel offered `lille:parissaintgermain Away` and
+    `lille:parissg Away` as two candidates, `barcelona:athleticbilbao` and
+    `barcelona:athbilbao` as two more, and Racing Santander v Elche as three.
+    Every duplicate but the newest is a price nobody can take, which is the
+    exact failure the per-tick dedupe above was built to prevent - arriving
+    through a second identity rather than a second tick.
+
     **Unknown kickoff is not a future kickoff.** A row whose event carries no
     `commence_time` is dropped rather than assumed live. Recommending a bet is
     the one place guessing costs money, and an absent timestamp is not evidence
     that a match has not started.
     """
     now = now or datetime.now(UTC)
+    resolve = resolve_event_key or (lambda row: row["event_key"])
     newest: dict[tuple[str, str, str], dict] = {}
     for row in rows:
         kickoff = row.get("commence_time")
         if kickoff is None or kickoff <= now:
             continue
-        key = (row["event_key"], row["market_key"], row["outcome_name"])
+        key = (resolve(row), row["market_key"], row["outcome_name"])
         seen = newest.get(key)
         if seen is None or row["predicted_at"] > seen["predicted_at"]:
             newest[key] = row

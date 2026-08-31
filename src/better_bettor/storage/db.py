@@ -638,7 +638,14 @@ def open_predictions(
                    -- only one of them is settlement. "Unsettled" correctly
                    -- includes a match played an hour ago; "bettable" does
                    -- not, and `picks_from_open` needs to tell them apart.
-                   e.commence_time
+                   e.commence_time,
+                   -- The team names, for the same reason one step further on:
+                   -- an alias applied after a prediction was logged gives the
+                   -- fixture a new event_key, and the old rows stay open under
+                   -- the old one. Ranking on the stored key then offers one
+                   -- match several times under several identities. These let
+                   -- the ranking rebuild the key the fixture has today.
+                   e.home_team, e.away_team
             FROM predictions p
             LEFT JOIN settlements s ON s.prediction_id = p.id
             LEFT JOIN match_results r ON r.event_key = p.event_key

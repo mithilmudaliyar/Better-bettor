@@ -364,3 +364,46 @@ def test_the_same_outcome_in_different_markets_is_not_deduplicated():
     ]
 
     assert len(picks_from_open(rows, [])) == 2
+
+
+def test_one_fixture_under_two_keys_is_one_candidate_at_the_newest_price():
+    """The per-tick dedupe, defeated by a second identity instead of a second tick.
+
+    An alias applied after a prediction was logged gives the fixture a new
+    `event_key` and leaves the old rows open under the old one. Ranking on the
+    stored key then offered `lille:parissaintgermain Away` and `lille:parissg
+    Away` as two candidates, `barcelona:athleticbilbao` and
+    `barcelona:athbilbao` as two more, and Racing Santander v Elche as three -
+    every duplicate but the newest at a price nobody can take.
+    """
+    stale = dict(open_row("Away", at=1, price=1.78))
+    stale["event_key"] = "ligue_1:2026-08-28:lille:parissaintgermain"
+    live = dict(open_row("Away", at=2, price=1.76))
+    live["event_key"] = "ligue_1:2026-08-28:lille:parissg"
+
+    canonical = {
+        "ligue_1:2026-08-28:lille:parissaintgermain": "ligue_1:2026-08-28:lille:parissg",
+    }
+
+    assert len(picks_from_open([stale, live], [])) == 2, "stored keys alone see two"
+
+    picks = picks_from_open(
+        [stale, live],
+        [],
+        resolve_event_key=lambda row: canonical.get(row["event_key"], row["event_key"]),
+    )
+    assert len(picks) == 1
+    assert picks[0].price == 1.76, "the newest observation wins, not the best edge"
+    assert "parissg" in picks[0].label
+
+
+def test_two_real_fixtures_are_not_merged_by_the_resolver():
+    """The guard on the guard: resolving to a shared key must come from the alias
+    map, never from a coincidence like a shared kickoff in one league."""
+    a = dict(open_row("Home", at=1))
+    a["event_key"] = "epl:2026-08-29:arsenal:chelsea"
+    b = dict(open_row("Home", at=2))
+    b["event_key"] = "epl:2026-08-29:everton:fulham"
+
+    picks = picks_from_open([a, b], [], resolve_event_key=lambda row: row["event_key"])
+    assert len(picks) == 2
