@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**641 tests passing, lint clean** (2026-08-26). Delivery item 10 (Telegram) is
+**644 tests passing, lint clean** (2026-08-27). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -1791,6 +1791,114 @@ pointed at the lookup rather than at the data.
 is not Barcelona. The archive's actual spelling turned out to be `espanol` — so
 the refusal was not caution, it was correct, and an automated apply would have
 merged two clubs permanently.
+### The alias fix cost 73% of the h2h board, and the verification measured the wrong thing (2026-08-27)
+
+**The largest single regression this project has produced, and it was shipped
+by the fix directly above it.** Merging eight leagues' split fixtures onto one
+`event_key` was verified by counting books on the key - Bundesliga's Bayern v
+Stuttgart went to 21 books from 20+1, Scottish Premiership merged 9 of 11.
+Every one of those counts was true. `predict` then threw 20 of the 21 away.
+
+**Merging rewrites the EVENT's team names. It does not rewrite the quote's
+`outcome_name`, and Section 3 stores that verbatim on purpose.** So an event
+now reads `Wolves`/`Stoke` while the-odds-api's own quotes on it still say
+`Wolverhampton Wanderers`/`Stoke City`. `canonical_selection` slug-compares the
+two, fails, and both team outcomes of all 20 books become translation failures.
+Only `Draw` survives - so **no the-odds-api book prices the FULL market**, the
+fixture falls to cloudbet's single price, and it is declined below the
+three-book minimum. Correctly, and silently.
+
+**The arithmetic was the tell, and it was sitting in the notes.** 20 books x 2
+team outcomes = the `40 quote(s) could not be translated` printed against every
+affected fixture, with `20` on the ten-book ones. It was next to
+`only 1 book(s) price the full market` in the same list, on the same fixture,
+and nothing connected them because the service log prints `N note(s)`.
+
+**Measured on the live board, not argued:**
+
+| | |
+|---|---|
+| live fixtures priced by the-odds-api on h2h | 130 |
+| of which the team outcomes could not translate | **79 (61%)** |
+| h2h outcomes logged, 2026-08-26 19:18 tick | **192** |
+| h2h outcomes logged, 2026-08-27 03:34 tick | **51** |
+
+Per league on the 03:34 tick: **la_liga 0, bundesliga 0, efl_league_two 0**,
+efl_champ 6 of a possible 36, efl_league_one 3 of 27. Three leagues observed
+nothing at all on their headline market and the tick logged `success`.
+
+**The fix is yesterday's fix one layer over.** `canonical_selection` now takes
+the league's alias map, exactly as `upcoming_features` was given it hours
+earlier for the same reason - the archive spells a club one way and the live
+board another. Both sides are resolved rather than only the outcome, so an
+event row written before its league had aliases matches too; `canonical_team`
+is idempotent on a name it already knows.
+
+**Verified, and the recovery cost no quota.** `predict` reads *stored* quotes,
+so the nine leagues were simply re-predicted against the board the 03:34 tick
+had already paid for: **147 h2h observations recovered**, 198 computed against
+51 already logged, the difference landing exactly - which is also the
+idempotency key proving itself on live data.
+
+| | before | after |
+|---|---|---|
+| efl_champ h2h | 6 | **36** |
+| la_liga h2h | 0 | **21** |
+| bundesliga h2h | 0 | **21** |
+| efl_league_two h2h | 0 | **36** |
+
+**The lesson is about the verification, not the code.** The alias work was
+verified by measuring books-on-the-key, which is what changed, rather than
+predictions-produced, which is what mattered. That is the project's recurring
+shape stated one notch sharper: *a component being correct about a question
+slightly different from the one being asked* - and here the component was the
+verification itself.
+
+**And it re-dates every h2h number the loop has produced.** Everything logged
+between the aliases landing and this fix is a board missing its widest
+provider on the leagues where the spellings differ.
+
+### A restart inside the cadence spent a tick the quota never budgeted
+
+Found while reading the log at the top of the same session. `serve` ticked as
+its first act, unconditionally - right after an outage, wrong after a restart,
+and **a restart is the normal case here**: the supervisor starts the loop at
+every logon. On a machine switched off overnight the effective cadence was
+"once per logon" and not the interval at all.
+
+**This is Phase 10's third defect from the other side.** There the loop passed
+an hourly bar and overran a monthly cap. Here it passes the monthly bar and
+overruns it anyway, because the guard budgets
+`requests_per_tick * month / interval` against a divisor nothing enforces.
+
+Measured from the log's own `loop:` banners rather than reasoned about:
+**eleven `serve` starts in two days**, the-odds-api quota **470 -> 319**. The
+budget for that span at a 28-hour cadence is about 31 credits. Some of those
+starts were deliberate verification runs during development; the mechanism is
+what makes it structural from here, and the deployment is a Startup-folder
+shim.
+
+`_seconds_until_due` reads the same row the watchdog does, and only `success`
+rows count - the skipped heartbeat this gate itself writes must not postpone
+the next tick. Three details that are decisions:
+
+- **It waits out the REMAINDER, not a fresh interval.** Sleeping a full
+  interval after a skip drifts the loop to up to twice its cadence, which is
+  the opposite overrun.
+- **`--once` never waits.** It is a human asking on purpose, and the documented
+  way to verify a fix against the live board.
+- **The skip writes a `skipped` heartbeat**, for the reason the autopilot pause
+  writes one.
+
+Verified live: the restart that picked up both of today's fixes logged
+`skipped  no tick: within cadence, next due in 27.6 h` and left
+`quota remaining: 319` untouched.
+
+**And two existing tests had to be told the loop now reads one more row.**
+Without that the 500-consecutive-failing-ticks test fails on the gate instead
+of on the tick - it would have passed while measuring the wrong failure, which
+is the same sentence as the paragraph above it.
+
 ### Known issues — open
 
 **Team aliases: 42 clubs had no archive history and now 2 do** (Elversberg,
@@ -1994,10 +2102,34 @@ validated is exactly what Section 23 item 0 exists to catch before it is written
 
 ### Next, in order
 
-**State of play as of 2026-08-26: the loop is RUNNING and now actually
-observing both markets.** Nine leagues, every **28 hours**, under a Startup-
-folder supervisor that starts Docker itself. The two remaining blockers are
-still the user's. See "Phase 10" for what starting it cost and what it found.
+**State of play as of 2026-08-27: the loop is RUNNING and its h2h board is
+whole again.** Nine leagues, every **28 hours**, under a Startup-folder
+supervisor that starts Docker itself. The two remaining blockers are still the
+user's. See "Phase 10" for what starting it cost and what it found.
+
+**What 2026-08-27 changed. Two defects, both found by reading output, and the
+first is the largest regression this project has produced:**
+
+- **Yesterday's alias fix cost 73% of the h2h board.** Merging the event keys
+  rewrote the EVENT's team names and not the QUOTE's outcome names, so
+  the-odds-api's 20 books stopped translating on 79 of 130 fixtures and every
+  one of those fell to cloudbet's single price and was declined. h2h outcomes
+  per tick went **192 -> 51**, with **la_liga, bundesliga and efl_league_two
+  logging zero** while the tick reported success. Fixed, and **147 observations
+  recovered from stored quotes at zero quota cost**.
+  **The alias work was verified by counting books on the key - which is what
+  changed - rather than predictions produced, which is what mattered.**
+- **A restart inside the cadence spent a full tick.** `serve` ticked
+  unconditionally at startup and the supervisor starts it at every logon, so
+  the quota guard's divisor was never enforced: **eleven starts in two days,
+  quota 470 -> 319** against a budget of ~31 for that span. Gated on
+  `last_successful_tick`; `--once` still always ticks. Verified live - the
+  restart that picked up both fixes cost 0 credits.
+
+**Both are the same shape as everything before them, and the shape now has two
+halves.** A component correct about a question slightly different from the one
+being asked - and, new today, *a verification measuring the thing that changed
+rather than the thing that mattered*.
 
 **What 2026-08-26 changed. Nine defects, all found by running something and
 reading the output, against a suite that was green for every one of them:**
