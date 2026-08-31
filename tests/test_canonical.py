@@ -173,3 +173,52 @@ def test_the_live_price_lands_where_the_model_learned_a_coefficient():
     rows = [("pinnacle", "h2h", "Draw", None, 3.60, T0)]
     board, _ = board_from_rows(rows, home_team=HOME, away_team=AWAY)
     assert board["pinnacle"]["Draw"] == {"open": 3.60, "close": None}
+
+
+def test_a_provider_spelling_translates_through_the_leagues_alias_map():
+    """The defect the alias layer created one layer over.
+
+    Merging two providers onto one `event_key` rewrites the EVENT's team names
+    to the archive's spelling. It does not rewrite the quote's `outcome_name`,
+    which Section 3 stores verbatim on purpose - so The Odds API kept naming
+    the 1X2 outcomes "Wolverhampton Wanderers"/"Stoke City" on an event that
+    now read "Wolves"/"Stoke", both team outcomes failed to translate, only
+    "Draw" survived, and no Odds API book priced the full market. The fixture
+    then fell to Cloudbet's single price and was declined below the three-book
+    minimum. 79 of 130 live fixtures, the day after the aliases landed.
+    """
+    alias = {"wolverhampton wanderers": "Wolves", "stoke city": "Stoke"}
+    rows = [
+        ("bet365_uk", "h2h", "Wolverhampton Wanderers", None, 1.54, T0),
+        ("bet365_uk", "h2h", "Draw", None, 4.50, T0),
+        ("bet365_uk", "h2h", "Stoke City", None, 6.80, T0),
+    ]
+
+    board, unmapped = board_from_rows(rows, home_team="Wolves", away_team="Stoke")
+    assert unmapped == 2, "without the map, both team outcomes are lost"
+    assert set(board["bet365_uk"]) == {"Draw"}
+
+    board, unmapped = board_from_rows(
+        rows,
+        home_team="Wolves",
+        away_team="Stoke",
+        team_alias=lambda name: alias.get(name.lower(), name),
+    )
+    assert unmapped == 0
+    assert set(board["bet365_uk"]) == {"Home", "Draw", "Away"}
+
+
+def test_an_event_stored_before_the_alias_existed_still_matches():
+    """Both sides go through the map, not only the outcome. An event row written
+    before its league had aliases carries the provider's spelling, and matching
+    a canonical outcome against it would fail in the other direction."""
+    alias = {"wolverhampton wanderers": "Wolves"}
+    rows = [("bet365_uk", "h2h", "Wolves", None, 1.54, T0)]
+    board, unmapped = board_from_rows(
+        rows,
+        home_team="Wolverhampton Wanderers",
+        away_team="Stoke",
+        team_alias=lambda name: alias.get(name.lower(), name),
+    )
+    assert unmapped == 0
+    assert board["bet365_uk"]["Home"]["open"] == 1.54

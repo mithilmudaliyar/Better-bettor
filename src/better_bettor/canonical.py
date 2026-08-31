@@ -28,7 +28,7 @@ Two rules, both from Section 2's "no silent assumptions":
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 
 from better_bettor.features import MARKETS, MATCH_ODDS, TOTALS
@@ -70,14 +70,30 @@ def canonical_selection(
     home_team: str,
     away_team: str,
     point: float | None = None,
+    team_alias: Callable[[str], str] | None = None,
 ) -> tuple[str, str] | None:
     """``(market, outcome)`` in our vocabulary, or None if unrecognised.
 
     ``home_team``/``away_team`` are needed because The Odds API names the 1X2
     outcomes after the clubs, so "Everton" is the home outcome in one fixture
-    and the away outcome in the next. They must already be the league's
-    canonical spellings â€” the connectors apply the registry's alias map before
-    an event is built, so by the time a quote is stored they are.
+    and the away outcome in the next.
+
+    ``team_alias`` is the league's alias map, and leaving it out is how this
+    broke. The event's team names ARE canonical - the connectors resolve them
+    before an event is built, which is what merges two providers onto one
+    ``event_key``. The OUTCOME name is not: Section 3 stores what the provider
+    actually said, verbatim and on purpose. So the moment the alias layer
+    landed, an event read ``Wolves``/``Stoke`` while The Odds API's own quotes
+    on it still said ``Wolverhampton Wanderers``/``Stoke City``, the slugs
+    stopped matching, and both of that book's team outcomes became translation
+    failures. Only ``Draw`` survived, so no Odds API book priced the full
+    market and the fixture fell to Cloudbet's single price - below the
+    three-book minimum, and declined.
+
+    Measured on the live board the day after the aliases were applied: **79 of
+    130 fixtures**, 20 books each thrown away. Both sides are resolved rather
+    than only the outcome, so an event row stored before the alias existed is
+    matched too; ``canonical_team`` is idempotent on a name it already knows.
     """
     market = MARKET_ALIASES.get(market_key)
     if market is None:
@@ -92,10 +108,11 @@ def canonical_selection(
 
     word = _OUTCOME_WORDS.get(outcome_name.strip().lower())
     if word is None and market == MATCH_ODDS:
-        slug = _slug(outcome_name)
-        if slug == _slug(home_team):
+        resolve = team_alias or (lambda name: name)
+        slug = _slug(resolve(outcome_name))
+        if slug == _slug(resolve(home_team)):
             word = "Home"
-        elif slug == _slug(away_team):
+        elif slug == _slug(resolve(away_team)):
             word = "Away"
 
     return (market, word) if word in definition.outcomes else None
@@ -123,6 +140,7 @@ def board_from_rows(
     home_team: str,
     away_team: str,
     market: str = MATCH_ODDS,
+    team_alias: Callable[[str], str] | None = None,
 ) -> tuple[dict[str, dict[str, dict[str, float | None]]], int]:
     """Latest live price per book and outcome, shaped for the feature store.
 
@@ -148,6 +166,7 @@ def board_from_rows(
             home_team=home_team,
             away_team=away_team,
             point=point,
+            team_alias=team_alias,
         )
         if selection is None:
             # Only a market we DO model, whose outcome we could not resolve, is

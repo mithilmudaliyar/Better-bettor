@@ -278,13 +278,23 @@ def run(
     if not fixtures:
         return [], [f"no fixtures for {league_key!r} within {horizon_hours}h"]
 
+    league = load_registry().leagues.get(league_key)
+    team_alias = league.canonical_team if league is not None else None
+
     boards, board_notes = _live_boards(
-        conn, fixtures, market=market, max_age_minutes=max_age_minutes
+        conn,
+        fixtures,
+        market=market,
+        max_age_minutes=max_age_minutes,
+        # The same alias map the features need, for the same reason one layer
+        # down: a merged event carries the archive's spelling of a club and The
+        # Odds API's quotes on it still carry the provider's, so without this
+        # every one of that provider's team outcomes is a translation failure.
+        team_alias=team_alias,
     )
     notes.extend(board_notes)
 
     upcoming = []
-    league = load_registry().leagues.get(league_key)
     for row in upcoming_features(
         matches,
         fixtures,
@@ -293,7 +303,7 @@ def run(
         # The archive stores canonical team names and a live fixture carries the
         # provider's. Without this the model saw a blank history for every club
         # the two spell differently.
-        team_alias=league.canonical_team if league is not None else None,
+        team_alias=team_alias,
     ):
         if row.event_key not in boards:
             continue
@@ -352,7 +362,7 @@ def run(
     return picks, notes
 
 
-def _live_boards(conn, fixtures, *, market: str, max_age_minutes: int):
+def _live_boards(conn, fixtures, *, market: str, max_age_minutes: int, team_alias=None):
     boards: dict[str, dict[str, dict[str, dict[str, float | None]]]] = {}
     notes: list[str] = []
     for fixture in fixtures:
@@ -363,6 +373,7 @@ def _live_boards(conn, fixtures, *, market: str, max_age_minutes: int):
             home_team=fixture["home_team"],
             away_team=fixture["away_team"],
             market=market,
+            team_alias=team_alias,
         )
         if unmapped:
             notes.append(f"{key}: {unmapped} quote(s) could not be translated")
