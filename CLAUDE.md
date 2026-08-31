@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**644 tests passing, lint clean** (2026-08-27). Delivery item 10 (Telegram) is
+**648 tests passing, lint clean** (2026-08-27). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -1956,6 +1956,53 @@ bound, skipped` note on every tick, and on efl_champ that was 19 such notes
 burying the one line that said `only 1 book(s) price the full market` - the
 line that would have found this morning's regression a day earlier.
 
+### One fixture, several identities, several recommendations
+
+**Third occurrence today of the same root, and the third module to key on an
+identity the alias layer had changed under it.** Running `dashboard` once
+printed Section 15's "best bets right now" list with six duplicates in its top
+ten:
+
+```
+ligue_1:2026-08-28:lille:parissaintgermain Away  1.78  +8.4%
+ligue_1:2026-08-28:lille:parissg           Away  1.76  +8.5%
+la_liga:2026-08-27:barcelona:athleticbilbao Home 1.30  +7.7%
+la_liga:2026-08-27:barcelona:athbilbao      Home 1.28  +5.8%
+```
+
+plus Racing Santander v Elche under **three** keys, and two efl_champ fixtures
+under keys nothing has written to since 2026-08-26.
+
+**`picks_from_open` already had the rule and already stated it**: "one outcome
+observed many times is one candidate, at the newest price... otherwise a single
+fixture fills a best-bets list with copies of itself at prices no longer on
+offer." It keys on the **stored** `event_key`, which was one-per-fixture until
+the aliases landed. A prediction logged before an alias stays open under the
+superseded key, so the same defect arrived through a second identity rather
+than a second tick.
+
+`resolve_event_key` maps a row to the key its fixture carries today, via
+`reconcile.rebuild_key` - the same question `reconcile` asks of every stored
+event. `open_predictions` now returns the team names to rebuild from; it was
+already joining `events`.
+
+**Recency decides, not edge.** The stale Lille key showed the *larger* number
+(+8.4% at 1.78 against +8.5%... and Santander's stale copy +6.2% against
++4.9%), so ranking on edge would systematically prefer whichever copy had been
+priced longest ago. Two candidates left the visible list entirely once
+deduplicated, which is the correct answer: their real price is not where the
+stale one said.
+
+**And one thing this run confirmed rather than broke.** `epl:2026-08-29:
+coventrycity:hullcity` is settleable: yesterday's current-season backfill has
+already loaded `Arsenal v Coventry City, 2026-08-21` into `match_results`, and
+the epl alias resolves football-data's `Coventry` to the live board's
+`Coventry City`. That is the *reverse* of this project's usual direction -
+canonical is normally the archive's spelling - and it is right here precisely
+because the epl archive has no Coventry rows to be canonical with. CLAUDE.md
+listed "every prediction on their season would have failed to settle" as the
+open risk; it is closed, and closed by a check rather than by assumption.
+
 ### Known issues — open
 
 **Team aliases: 42 clubs had no archive history and now 2 do** (Elversberg,
@@ -2183,10 +2230,24 @@ first is the largest regression this project has produced:**
   `last_successful_tick`; `--once` still always ticks. Verified live - the
   restart that picked up both fixes cost 0 credits.
 
-**Both are the same shape as everything before them, and the shape now has two
-halves.** A component correct about a question slightly different from the one
-being asked - and, new today, *a verification measuring the thing that changed
-rather than the thing that mattered*.
+- **The recommendation panel offered one fixture under several identities.**
+  Six of the top ten were duplicates, and the stale copy carried the *larger*
+  edge. Same root as the first: `picks_from_open` keyed on the stored
+  `event_key`, which stopped being one-per-fixture when the aliases landed.
+- **The fixture-to-prediction conversion is 99% on h2h, not 68%.** The old
+  number divided 66 real conversions by 160 event keys, 93 of which are
+  superseded residue. Every weeks-to-Phase-B row shortens by about a third -
+  first decision early October 2026, last early January 2027.
+
+**Three modules keyed on an identity the alias layer had changed under them**
+(`canonical`, `picks_from_open`, and the conversion denominator), which is
+worth stating as a rule: *changing what an event is called changes it for every
+reader, and the readers are in different files.* Same family as the
+registry/translator/fetcher rule from 2026-08-26.
+
+**And the shape now has two halves.** A component correct about a question
+slightly different from the one being asked - and, new today, *a verification
+measuring the thing that changed rather than the thing that mattered*.
 
 **What 2026-08-26 changed. Nine defects, all found by running something and
 reading the output, against a suite that was green for every one of them:**
