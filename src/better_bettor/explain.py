@@ -135,7 +135,34 @@ class Contribution:
 
     @property
     def direction(self) -> int:
+        """Whether this feature pushes the outcome UP or down.
+
+        The sign of the contribution, which is what decides "mainly because of"
+        against "despite". Not the same question as which way the feature
+        itself moved - see `value_direction`.
+        """
         return 1 if self.contribution >= 0 else -1
+
+    @property
+    def value_direction(self) -> int:
+        """Whether the feature itself sits ABOVE or below its training mean.
+
+        The templates describe the feature, not its effect: "a strong home-side
+        rating" is a claim about the rating. Selecting between the pair by the
+        sign of the CONTRIBUTION inverts every column whose coefficient is
+        negative, and it did - a Barcelona home fixture priced at 1.28 was
+        explained as "mainly because of the cross-book consensus leaning to the
+        home side, the cross-book consensus leaning to the away side and the
+        cross-book consensus leaning to a draw". All three read as rising, the
+        three probabilities sum to one, and the market was emphatically not
+        leaning to a draw. What was true is that the consensus leaned AWAY from
+        the draw and the away side, and that is why Home was high.
+
+        `value` is the standardized feature, so its sign is the deviation from
+        the mean directly. Zero deviation contributes nothing and is filtered
+        out before any phrase is asked for.
+        """
+        return 1 if self.value >= 0 else -1
 
     def phrase(self) -> str:
         """This contribution as a clause, or a plain fallback if untemplated.
@@ -149,7 +176,7 @@ class Contribution:
         rising, falling = TEMPLATES.get(
             self.feature, (f"a higher {self.feature}", f"a lower {self.feature}")
         )
-        clause = rising if self.direction > 0 else falling
+        clause = rising if self.value_direction > 0 else falling
         return f"{clause} (imputed)" if self.imputed else clause
 
 

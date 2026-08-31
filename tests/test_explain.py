@@ -123,8 +123,19 @@ def test_a_present_feature_is_not_labelled_imputed():
 # --------------------------------------------------------------------------
 
 
-def _c(feature: str, contribution: float) -> explain.Contribution:
-    return explain.Contribution(feature, 1.0, contribution)
+def _c(
+    feature: str, contribution: float, value: float | None = None
+) -> explain.Contribution:
+    """A contribution, defaulting to the POSITIVE-coefficient case.
+
+    With no `value` the feature is assumed to have moved the same way it
+    pushed, which is what a positive coefficient does and what most of these
+    columns have. Pass `value` explicitly to build the negative-coefficient
+    case, where the two signs come apart - see the test below.
+    """
+    if value is None:
+        value = 1.0 if contribution >= 0 else -1.0
+    return explain.Contribution(feature, value, contribution)
 
 
 def test_the_sentence_names_the_drivers_and_the_counterweight():
@@ -242,3 +253,34 @@ def test_the_vig_entry_states_the_structural_edge_plainly():
 def test_every_glossary_key_is_lowercase():
     # `define` lowercases its input, so an uppercase key would be unreachable.
     assert all(k == k.lower() for k in explain.GLOSSARY)
+
+
+def test_the_phrase_describes_the_feature_and_the_clause_describes_its_push():
+    """Two different questions, and they were sharing one sign.
+
+    The templates describe the FEATURE - "a strong home-side rating" is a claim
+    about the rating - while "mainly because of" against "despite" describes
+    its push on the outcome. Selecting the phrase by the sign of the
+    contribution inverts every column whose coefficient is negative.
+
+    Live proof: a Barcelona home fixture priced at 1.28 was explained as
+    "mainly because of the cross-book consensus leaning to the home side, the
+    cross-book consensus leaning to the away side and the cross-book consensus
+    leaning to a draw". Three probabilities that sum to one cannot all be
+    rising, and the market was emphatically not leaning to a draw. The truth is
+    that it leaned AWAY from the draw, and that is why Home was high.
+    """
+    # Feature BELOW its mean, pushing the outcome UP: a negative coefficient.
+    sentence = explain.reason_for(
+        "Home", 0.82, [_c("consensus_prob_draw", 0.9, value=-1.4)]
+    )
+    assert "mainly because of" in sentence, "a positive contribution still supports"
+    assert "leaning away from a draw" in sentence
+    assert "leaning to a draw" not in sentence
+
+    # And the mirror: feature ABOVE its mean, pushing the outcome DOWN.
+    mirror = explain.reason_for(
+        "Home", 0.10, [_c("consensus_prob_draw", -0.9, value=1.4)]
+    )
+    assert "held back by" in mirror
+    assert "leaning to a draw" in mirror

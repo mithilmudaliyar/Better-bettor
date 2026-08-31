@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**650 tests passing, lint clean** (2026-08-27). Delivery item 10 (Telegram) is
+**651 tests passing, lint clean** (2026-08-27). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -2039,6 +2039,58 @@ fixture counted as several observations, which is the row-versus-observation
 defect fixed the day before, returning through a second identity instead of a
 second tick. Six observations is not worth changing how the entire historical
 ledger is graded. Recorded as a decision, not as an omission.
+
+### Section 16 explained every negative-coefficient feature backwards
+
+**Found by reading `predict --explain` output for coherence rather than for
+plausibility**, which is the only way this one shows up - each sentence reads
+perfectly well on its own. A Barcelona home fixture priced at **1.28**:
+
+```
+Model puts Home at 82.1%, mainly because of the cross-book consensus leaning
+to the home side, the cross-book consensus leaning to the away side and the
+cross-book consensus leaning to a draw.
+```
+
+Three probabilities that sum to one cannot all be rising, and the market was
+emphatically not leaning to a draw. The same fixture's Draw sentence cited **"a
+weak home-side rating"** for Barcelona.
+
+**One sign was answering two questions.** `Contribution.direction` is
+`sign(coef * value)` and it decided both
+
+- which clause the feature goes in - "mainly because of" against "despite",
+  which really is a question about the push, and
+- which of the template's two phrases is used - and the templates describe the
+  **feature**, not its effect. "A strong home-side rating" is a claim about the
+  rating.
+
+So every column with a negative coefficient was described backwards. A *low*
+`consensus_prob_draw` pushing Home up rendered as "the consensus leaning to a
+draw", and a *high* `elo_home` pushing Draw down rendered as "a weak home-side
+rating".
+
+`value_direction` is the sign of the standardized feature and now picks the
+phrase; `direction` keeps the push and keeps the because/despite split. Same
+fixture after:
+
+```
+Model puts Home at 82.1%, mainly because of the cross-book consensus leaning
+to the home side, the cross-book consensus leaning away from the away side and
+the cross-book consensus leaning away from a draw.
+```
+
+**Two things worth keeping.** The module's own docstring already drew this
+distinction for a different reason - "a *low* rest-days figure is a
+fixture-congestion story, not a negative amount of rest" - and the code then
+picked between the pair with the wrong sign. And the test that pinned the
+flip built its fixture with `value` hardcoded to 1.0 for both directions, so
+it could only ever have tested the coupling it was meant to guard.
+
+**This is also what a Section 16 defect looks like from outside: nothing.**
+Every sentence was grammatical, confident and specific. The only tell was
+arithmetic - three consensus features cannot all rise at once - and it took
+putting the sentence next to the price.
 
 ### Known issues — open
 
