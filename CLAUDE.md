@@ -1899,6 +1899,63 @@ Without that the 500-consecutive-failing-ticks test fails on the gate instead
 of on the tick - it would have passed while measuring the wrong failure, which
 is the same sentence as the paragraph above it.
 
+### The conversion rate was measuring residue, and Phase A is a third closer than the projection says
+
+**The projection's widest error bar has been measured, and it was wrong in the
+optimistic direction for once.** CLAUDE.md's Phase A table divides by a
+fixture-to-prediction conversion of **68% on h2h and 61% on totals**, taken
+from a Wednesday snapshot, with a note that it was probably measuring
+phantoms. It was. Measured today against the live board, with the outcome-alias
+defect fixed:
+
+| | h2h | totals |
+|---|---|---|
+| "upcoming fixtures" in the 72h window | 160 | 160 |
+| of those, with a quote in the last 6 hours | **67** | **67** |
+| priced by 3+ books, so predicted on | **66** | **60** |
+| conversion, on real fixtures | **99%** | **90%** |
+
+**93 of the 160 are superseded event keys**, and `reconcile` names them exactly
+- 19 on efl_champ against 19 stale, and so on for every league. They are
+residue from before the aliases: no provider has written to them since
+2026-08-26, they can never be predicted on, and they sit in
+`load_upcoming_fixtures` looking like fixtures that failed to convert. The
+old 68% was 66 real conversions divided by 160 keys.
+
+**The one h2h fixture that does not convert is Elversberg**, which is the
+promoted club with no archive counterpart, already open below. Bundesliga
+totals is the one weak cell (3 of 8) and is a real gap rather than residue -
+far fewer books price Over/Under there.
+
+**Revised, on the same measured fixture rates and the same 200-observation
+bar:**
+
+| league | fixtures/week | weeks to 200 - h2h | weeks to 200 - totals |
+|---|---|---|---|
+| efl_champ | 15.6 | 7 -> **5** | 11 -> **8** |
+| efl_league_one | 14.0 | 8 -> **5** | 12 -> **8** |
+| efl_league_two | 14.0 | 8 -> **5** | 12 -> **8** |
+| epl | 10.4 | 10 -> **7** | 16 -> **11** |
+| la_liga | 10.4 | 10 -> **7** | 16 -> **11** |
+| serie_a | 10.3 | 10 -> **7** | 16 -> **11** |
+| bundesliga | 9.1 | 11 -> **8** | 18 -> **13** |
+| ligue_1 | 9.0 | 11 -> **8** | 19 -> **13** |
+| scottish_prem | 6.5 | 16 -> **11** | 26 -> **18** |
+
+**So the first Phase B decision moves from mid-October to around the start of
+October 2026, and the last from roughly March 2027 to early January.** Every
+caveat on the original still stands and still pushes right: outages, winter
+breaks, settlement lag, and the fact that calibration can hold a market in
+Phase A regardless of volume. This is one board on one day, as the 68% was -
+the difference is that its denominator is now the fixtures that exist.
+
+**And it sharpens the case for quarantining the residue**, which is the user's
+call and is recorded below rather than taken. 93 dead keys are not just noise
+in a projection: every one of them produces a `no live price within the age
+bound, skipped` note on every tick, and on efl_champ that was 19 such notes
+burying the one line that said `only 1 book(s) price the full market` - the
+line that would have found this morning's regression a day earlier.
+
 ### Known issues — open
 
 **Team aliases: 42 clubs had no archive history and now 2 do** (Elversberg,
