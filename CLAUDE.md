@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**651 tests passing, lint clean** (2026-08-27). Delivery item 10 (Telegram) is
+**657 tests passing, lint clean** (2026-08-27). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -2092,6 +2092,68 @@ Every sentence was grammatical, confident and specific. The only tell was
 arithmetic - three consensus features cannot all rise at once - and it took
 putting the sentence next to the price.
 
+### Thirteen clubs were named by their slug, so their history was invisible
+
+**Found within a minute of making the note kinds visible**, which is the point
+of the change that preceded it. The tick line used to read `40 note(s)`; it now
+reads:
+
+```
+predict  36 outcomes logged; 25 note(s): 19x no live h2h price within the age
+bound, skipped, 5x a team has no form history ...
+```
+
+Five of twelve efl_champ fixtures with no form history, and the clubs were
+**West Brom, QPR, Sheffield United, West Ham and Lincoln** - none of them new.
+
+**2026-08-26's alias generation wrote the archive SLUG as the canonical name.**
+`Qpr`, `Westbrom`, `Sheffieldunited`, `Athmadrid`, `Parissg`. The rule was
+already written down two sections above it - *canonical is always the spelling
+the archive uses* - and the generator broke it.
+
+**Nothing about identity broke, which is exactly why nothing reported it.**
+`event_key` is built from slugs and `_slug("Westbrom") == _slug("West Brom")`,
+so every key-level check passed, `reconcile` reported nothing, and settlement
+kept working. The **feature store** keys team state on the raw archive name, so
+`state[canonical_team(name)]` returned an empty history: zero matches played,
+default Elo, imputed form. That is the same train/serve skew as yesterday's
+`upcoming_features` fix, reintroduced through the alias **values** rather than
+through their absence.
+
+| club | matches invisible | club | matches invisible |
+|---|---|---|---|
+| QPR | 828 | Ath Bilbao | 798 |
+| Ath Madrid | 798 | Paris SG | 775 |
+| Ein Frankfurt | 680 | M'gladbach | 680 |
+| Sheffield United | 506 | West Brom | 460 |
+| La Coruna | 418 | Bristol Rvs | 368 |
+| Le Mans | 190 | Sheffield Weds | 184 |
+| West Ham | 46 | | |
+
+**13 clubs, five leagues, 6,731 team-matches.** It was also **forking the
+archive going forward**, which is what made it findable at all: `cycle`
+backfills the current season through the same alias map, so `match_results` had
+started holding one club under two names and the training walk was treating
+them as two clubs.
+
+Each canonical name is corrected to the archive's spelling with the slug form
+kept as an alias, so the handful of rows already written under it still
+resolve. **Verified key-neutral**: 312 stored events, 161 superseded before and
+161 after, and zero rebuild targets moved. **Verified effective**: efl_champ
+went from five fixtures reporting no form history to one, and that one is
+Lincoln, whose Championship record really is two matches.
+
+`reconcile` now reports the class, and `forked_names` is pure - the question is
+about two dictionaries and testing it should not need a database.
+
+**One cost that cannot be undone, and it is small.** Today's predictions on
+fixtures involving those 13 clubs were logged with the empty state, and Phase A
+grades the **earliest** observation per outcome, so re-predicting would not
+replace them. Roughly a tenth of today's sample. The blend result bounds the
+damage: the non-price half of the feature set is worth about zero on top of a
+price, so these are predictions with a correct consensus and a defaulted Elo -
+worse, but not by much, and worth knowing rather than quietly repaired.
+
 ### Known issues — open
 
 **Team aliases: 42 clubs had no archive history and now 2 do** (Elversberg,
@@ -2327,6 +2389,16 @@ first is the largest regression this project has produced:**
   number divided 66 real conversions by 160 event keys, 93 of which are
   superseded residue. Every weeks-to-Phase-B row shortens by about a third -
   first decision early October 2026, last early January 2027.
+
+- **Section 16 explained every negative-coefficient feature backwards.** One
+  sign picked both the clause ("because" vs "despite") and which of the
+  template's two phrases to use, and the templates describe the FEATURE. A
+  Barcelona home fixture at 1.28 was explained as "the cross-book consensus
+  leaning to a draw".
+- **Thirteen clubs were named in the registry by their slug**, so the feature
+  store found no history for them: 6,731 team-matches invisible, and event keys
+  slug both sides so every identity check passed. Found by making the tick
+  line name its note kinds instead of counting them.
 
 **Three modules keyed on an identity the alias layer had changed under them**
 (`canonical`, `picks_from_open`, and the conversion denominator), which is
