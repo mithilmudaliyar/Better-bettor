@@ -80,10 +80,17 @@ def first_observation_per_outcome(rows: list[dict]) -> list[dict]:
 
     ROI deliberately does NOT use this. Every staked row is a real bet, and two
     stakes on one outcome at two prices are two bets, not one observed twice.
+
+    The market is part of an outcome's identity even though every caller so far
+    passes one market's rows. Left out, a caller that pools markets - and
+    `dashboard`'s calibration curve is one - would collapse `h2h` and `totals`
+    predictions on the same fixture wherever they share an outcome name, and
+    the collapse would look exactly like correct deduplication.
     """
-    seen: dict[tuple[str, str], dict] = {}
+    seen: dict[tuple[str, str | None, str], dict] = {}
     for row in rows:  # settled_predictions returns oldest first
-        seen.setdefault((row["event_key"], row["outcome_name"]), row)
+        key = (row["event_key"], row.get("market_key"), row["outcome_name"])
+        seen.setdefault(key, row)
     return list(seen.values())
 
 

@@ -402,7 +402,15 @@ def render(
                 )
             ),
             "",
-            calibration_panel(all_rows),
+            # Observations, not rows, for the reason `_standing` already uses
+            # them: `predict` re-logs an outcome whenever its price moves, so a
+            # curve built from rows is weighted by how volatile each fixture
+            # was rather than by how often the model was right. This is the
+            # panel where that matters most - Phase A's exit is graded on
+            # calibration, and CLAUDE.md called it "the worse half" of the
+            # row-versus-observation defect. The fix landed in `status` and in
+            # `_standing` and stopped one panel short.
+            calibration_panel(status.first_observation_per_outcome(all_rows)),
             "",
             "SAFEGUARDS (Section 13)",
             "",

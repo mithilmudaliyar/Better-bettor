@@ -775,7 +775,7 @@ def settled_predictions(
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT p.predicted_at, p.event_key, p.outcome_name,
+            SELECT p.predicted_at, p.event_key, p.market_key, p.outcome_name,
                    p.predicted_probability, p.market_probability,
                    p.odds_at_prediction, p.stake, p.phase, p.model_version,
                    s.result, s.returned, s.closing_odds

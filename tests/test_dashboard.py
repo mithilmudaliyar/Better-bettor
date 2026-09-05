@@ -33,6 +33,7 @@ def _row(
     stake: float = 1.0,
     event: str | None = None,
     outcome: str = "Home",
+    market: str = "h2h",
 ):
     """One settled prediction, on its own fixture unless told otherwise.
 
@@ -49,6 +50,7 @@ def _row(
         returned = 0.0
     return {
         "event_key": event or f"epl:2026-01-01:home{next(_events)}:away",
+        "market_key": market,
         "outcome_name": outcome,
         "predicted_probability": probability,
         "odds_at_prediction": price,
@@ -296,6 +298,82 @@ def test_the_safeguard_panel_reports_paper_mode_because_nothing_is_armed():
     )
     assert "no circuit breakers apply" in report
     assert "TRIPPED" not in report
+
+
+def test_the_calibration_curve_is_built_from_observations_not_rows():
+    """The row-versus-observation defect in the panel where it matters most.
+
+    `predict` re-logs an outcome whenever its price moves, so a curve built
+    from rows is weighted by how volatile each fixture was rather than by how
+    often the model was right - and Phase A's exit is graded on calibration.
+    CLAUDE.md called this "the worse half" of that defect and fixed it in
+    `status` and in `_standing`; the calibration panel kept reading rows.
+
+    Measured on the live board when this was found: the panel summed to n=22
+    against a hit-rate panel reporting 8 bets, and the observed rate in one
+    band read 88.9% where the observations said 66.7%.
+    """
+    # One fixture whose price moved four times, and one seen once.
+    volatile = [
+        _row(probability=0.55, price=2.0, result=Result.WON, event="epl:vol", stake=0.0)
+        for _ in range(4)
+    ]
+    quiet = [
+        _row(probability=0.25, price=4.0, result=Result.LOST, event="epl:quiet", stake=0.0)
+    ]
+
+    report = dashboard.render(
+        market_statuses=[],
+        rows_by_market={("epl", "h2h"): volatile + quiet},
+        registry=_registry(),
+        safeguards=[],
+        bucket_stats=[],
+        now=NOW,
+    )
+
+    band = next(line for line in report.splitlines() if line.startswith("  50%-60%"))
+    assert band.split()[1] == "1", (
+        f"one outcome observed four times is one observation: {band}"
+    )
+    # And the panel agrees with the hit-rate panel, which is the disagreement
+    # this module's docstring says a dashboard must never produce.
+    bets = next(line for line in report.splitlines() if line.startswith("  epl/h2h"))
+    assert bets.split()[1] == "2"
+
+
+def test_pooling_markets_does_not_merge_two_bets_on_one_fixture():
+    """One fixture can carry an outcome name in more than one market.
+
+    The calibration panel pools every market on the report, so the market is
+    part of an outcome's identity. Left out, the second prediction vanishes -
+    and it would look exactly like correct deduplication.
+    """
+    rows = {
+        ("epl", "h2h"): [
+            _row(
+                probability=0.55, price=2.0, result=Result.WON,
+                event="epl:shared", outcome="Over", market="h2h", stake=0.0,
+            )
+        ],
+        ("epl", "totals"): [
+            _row(
+                probability=0.55, price=2.0, result=Result.LOST,
+                event="epl:shared", outcome="Over", market="totals", stake=0.0,
+            )
+        ],
+    }
+
+    report = dashboard.render(
+        market_statuses=[],
+        rows_by_market=rows,
+        registry=_registry(),
+        safeguards=[],
+        bucket_stats=[],
+        now=NOW,
+    )
+
+    band = next(line for line in report.splitlines() if line.startswith("  50%-60%"))
+    assert band.split()[1] == "2", f"two markets, two predictions: {band}"
 
 
 def test_an_empty_report_states_that_nothing_has_been_observed():
