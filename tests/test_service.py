@@ -520,12 +520,62 @@ def test_a_restart_inside_the_cadence_does_not_spend_a_tick(monkeypatch):
 
     assert ticks["n"] == 0, "a restart 8h into a 28h cadence must not fetch"
     # It waits out the REMAINDER, not a fresh interval - otherwise the loop
-    # drifts to up to twice its cadence, which is the opposite overrun.
-    assert 20 * 3600 - 60 < slept[0] <= 20 * 3600
+    # drifts to up to twice its cadence, which is the opposite overrun. The
+    # remainder is now waited in heartbeat-sized pieces, so the claim is pinned
+    # on what the loop says is left rather than on one sleep call.
+    assert "due in 20.0 h" in runs[0]["detail"]
+    assert slept[0] <= service.HEARTBEAT_SECONDS
     # And it says so, for the reason the autopilot pause does: a loop waiting
     # deliberately and a dead loop look identical from outside without a row.
     assert runs and runs[0]["outcome"] == "skipped"
     assert "within cadence" in runs[0]["detail"]
+
+
+def test_a_loop_waiting_out_its_cadence_still_says_it_is_alive(monkeypatch):
+    """The two clocks collapsed into one when the cadence reached 28 hours.
+
+    `serve` slept the whole remainder in a single call, so between ticks it
+    wrote nothing at all - which left the liveness bound no choice but to be
+    three TICKS, and a loop killed the moment after a tick read RUNNING for the
+    next 84 hours. That is the 23-hour silence of 2026-08-25 being invisible on
+    the watchdog built because of it.
+
+    So a loop inside its cadence must speak repeatedly without working once.
+    """
+    ticks = {"n": 0}
+    slept: list[float] = []
+    runs: list[dict] = []
+
+    def stop_after_three(seconds):
+        slept.append(seconds)
+        if len(slept) == 3:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr("better_bettor.storage.db.connect", fake_connect)
+    monkeypatch.setattr(
+        "better_bettor.storage.db.last_successful_tick",
+        lambda *_a: datetime.now(UTC) - timedelta(hours=1),
+    )
+    monkeypatch.setattr(
+        "better_bettor.storage.db.record_run", lambda _c, **kw: runs.append(kw)
+    )
+    monkeypatch.setattr(
+        service, "tick", lambda *_a, **_k: ticks.__setitem__("n", ticks["n"] + 1) or []
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        serve(
+            ["epl"],
+            interval_seconds=100_800,
+            registry=FakeRegistry(),
+            sleep=stop_after_three,
+        )
+
+    assert ticks["n"] == 0, "27 hours short of due - it must not fetch"
+    assert len(runs) == 3, "three wakes, three heartbeats"
+    assert {r["outcome"] for r in runs} == {"skipped"}
+    # And every wake is bounded by the heartbeat, not by the tick cadence.
+    assert all(s <= service.HEARTBEAT_SECONDS for s in slept)
 
 
 def test_a_restart_after_the_cadence_ticks_at_once(monkeypatch):
@@ -572,15 +622,21 @@ def test_once_ticks_even_inside_the_cadence(monkeypatch):
 
 
 def test_status_staleness_follows_the_interval_it_is_told(capsys, monkeypatch):
-    """A 4-hourly loop must not read DEAD just because status assumed hourly.
+    """A 28-hourly loop must not read DEAD just because status assumed hourly.
 
     The bound is three ticks; three ticks of *what* is the whole question. Left
-    at the default the readout condemns any loop slower than an hour, and a
-    watchdog that is wrong on a healthy service is worse than none.
+    at an unrelated hourly default the readout condemns any loop slower than an
+    hour, and a watchdog that is wrong about a healthy service is worse than no
+    watchdog at all.
+
+    Since the loop speaks hourly and works every 28 hours, the two clocks carry
+    their own bounds: a recent heartbeat with no work yet is a loop waiting out
+    its cadence, and the interval decides how long that stays reasonable.
     """
     from better_bettor.storage import db as service_db
 
-    ticked = datetime.now(UTC) - timedelta(hours=5)
+    beat = datetime.now(UTC) - timedelta(minutes=2)
+    worked = datetime.now(UTC) - timedelta(hours=5)
 
     class _Conn:
         def __enter__(self):
@@ -590,23 +646,33 @@ def test_status_staleness_follows_the_interval_it_is_told(capsys, monkeypatch):
             return False
 
     monkeypatch.setattr(service_db, "connect", lambda: _Conn())
-    monkeypatch.setattr(service_db, "autopilot_state", lambda conn: (True, ticked, "x"))
-    monkeypatch.setattr(service_db, "last_tick", lambda conn, p: (ticked, "success"))
-    monkeypatch.setattr(service_db, "last_successful_tick", lambda conn, p: ticked)
+    monkeypatch.setattr(service_db, "autopilot_state", lambda conn: (True, worked, "x"))
+    monkeypatch.setattr(service_db, "last_tick", lambda conn, p: (beat, "skipped"))
+    monkeypatch.setattr(service_db, "last_successful_tick", lambda conn, p: worked)
 
-    # Five hours is healthy for the loop that is actually configured, and this
-    # is the whole point of the constant: the bare `status` call is the one a
-    # human types, and it used to condemn a working loop because its default
-    # was an hour that nothing runs at.
+    # Five hours without work is healthy for the loop that is actually
+    # configured, and this is the whole point of the constant: the bare
+    # `status` call is the one a human types, and it used to condemn a working
+    # loop because its default was an hour that nothing runs at.
     assert service.main(["status"]) == 0
     assert "RUNNING" in capsys.readouterr().out
 
-    # And it still follows an interval it IS told, in both directions.
+    # And it still follows an interval it IS told. Told to expect work hourly,
+    # five hours without any is FAILING - not DEAD, because the loop is still
+    # speaking, and sending someone to restart a live process is the false
+    # alarm this whole readout exists to avoid.
     assert service.main(["status", "--interval", "3600"]) == 0
-    assert "DEAD" in capsys.readouterr().out
+    assert "FAILING" in capsys.readouterr().out
 
     assert service.main(["status", "--interval", "14400"]) == 0
     assert "RUNNING" in capsys.readouterr().out
+
+    # Silence is the other clock, and no interval excuses it: the loop promises
+    # a heartbeat every hour whatever its cadence, so five hours of nothing at
+    # all is DEAD however slowly it was meant to work.
+    monkeypatch.setattr(service_db, "last_tick", lambda conn, p: (worked, "success"))
+    assert service.main(["status"]) == 0
+    assert "DEAD" in capsys.readouterr().out
 
 
 def test_a_slower_interval_does_not_buy_a_bigger_burst():
@@ -731,6 +797,8 @@ def test_the_loop_survives_a_database_that_is_not_up_yet(capsys, monkeypatch):
         )
 
     assert slept[:3] == [service.RETRY_SECONDS] * 3, slept
-    # Once the database answers, the loop is back on its real cadence.
-    assert slept[3] == 50400
+    # Once the database answers, the loop is off the retry cadence and back on
+    # its own - which is the heartbeat, since the tick cadence is longer than
+    # one heartbeat and the loop must speak in between.
+    assert slept[3] == service.HEARTBEAT_SECONDS
     assert "no tick" in capsys.readouterr().out

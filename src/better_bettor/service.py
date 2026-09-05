@@ -86,6 +86,23 @@ DEFAULT_INTERVAL_SECONDS = 3600
 # ignored.
 STALE_AFTER_TICKS = 3
 
+# How often the loop reports that it is ALIVE, independent of how often it
+# WORKS. Phase 6 built the watchdog on two clocks - "is the process alive" and
+# "is work getting done" - and they were genuinely distinct while the cadence
+# was hourly. At 28 hours they collapsed into one: `serve` slept the entire
+# interval in a single call, so nothing at all was written between ticks, the
+# liveness bound had no choice but to be three TICKS, and a loop killed the
+# moment after a tick read RUNNING for the next 84 hours. The 23-hour silence
+# of 2026-08-25 would still be invisible today, on a watchdog built because of
+# it.
+#
+# So the loop wakes at least this often and writes a `skipped` heartbeat when
+# it is not due. The tick cadence is untouched and this costs no provider
+# quota: nothing is fetched on a heartbeat wake, and `_seconds_until_due`
+# counts only `success` rows, so a heartbeat cannot postpone the work it exists
+# to prove is still coming.
+HEARTBEAT_SECONDS = 3600
+
 # How long to wait before retrying a tick that could not reach the database.
 # Short on purpose - see the retry in `serve`.
 RETRY_SECONDS = 60
@@ -180,6 +197,7 @@ class ServiceHealth:
     last_tick_at: datetime | None
     last_tick_outcome: str | None
     last_success_at: datetime | None
+    silent_after: timedelta
     stale_after: timedelta
 
     @property
@@ -200,6 +218,7 @@ def health(
     last_success_at: datetime | None,
     now: datetime,
     interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
+    heartbeat_seconds: int = HEARTBEAT_SECONDS,
 ) -> ServiceHealth:
     """Classify the two clocks against the toggle.
 
@@ -207,13 +226,21 @@ def health(
     are combinations that are a nuisance to reproduce against a live database:
     on-but-dead, off-and-dead, on-and-never-ticked.
     """
+    # Two bounds, because there are two clocks and one number cannot grade
+    # both. Silence is measured against how often the loop SPEAKS; staleness
+    # against how often its work is due to LAND. `min` because a loop ticking
+    # faster than it heartbeats already speaks every tick, and a silence bound
+    # looser than its own cadence would be slack nothing asked for.
+    silent_after = timedelta(
+        seconds=min(heartbeat_seconds, interval_seconds) * STALE_AFTER_TICKS
+    )
     stale_after = timedelta(seconds=interval_seconds * STALE_AFTER_TICKS)
 
     def classify() -> Health:
         if last_tick_at is None:
             # Never ticked. Not stale - stale implies it used to run.
             return Health.NEVER_STARTED
-        if now - last_tick_at > stale_after:
+        if now - last_tick_at > silent_after:
             # No heartbeat. True whether or not the toggle is on: a stopped
             # process will not resume when someone flips the toggle, and
             # reporting it as PAUSED would promise that it will.
@@ -233,6 +260,7 @@ def health(
         last_tick_at=last_tick_at,
         last_tick_outcome=last_tick_outcome,
         last_success_at=last_success_at,
+        silent_after=silent_after,
         stale_after=stale_after,
     )
 
@@ -242,6 +270,7 @@ def health_from_db(
     *,
     now: datetime | None = None,
     interval_seconds: int = CONFIGURED_INTERVAL_SECONDS,
+    heartbeat_seconds: int = HEARTBEAT_SECONDS,
 ) -> ServiceHealth:
     from better_bettor.storage import db
 
@@ -256,6 +285,7 @@ def health_from_db(
         last_success_at=db.last_successful_tick(conn, SERVICE_PROVIDER),
         now=now or datetime.now(UTC),
         interval_seconds=interval_seconds,
+        heartbeat_seconds=heartbeat_seconds,
     )
 
 
@@ -626,6 +656,7 @@ def serve(
     league_keys: list[str],
     *,
     interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
+    heartbeat_seconds: int = HEARTBEAT_SECONDS,
     once: bool = False,
     registry: Registry | None = None,
     sleep=time.sleep,
@@ -682,7 +713,10 @@ def serve(
                 f"next due in {due_in / 3600:.1f} h",
                 flush=True,
             )
-            sleep(due_in)
+            # Bounded, so the loop speaks more often than it works. Sleeping
+            # the whole remainder in one call is what collapsed the two clocks
+            # into one - see HEARTBEAT_SECONDS.
+            sleep(min(due_in, heartbeat_seconds))
             if stopper.stopping:
                 return 0
             continue
@@ -694,7 +728,7 @@ def serve(
             )
         if once or stopper.stopping:
             return 0
-        sleep(interval_seconds)
+        sleep(min(interval_seconds, heartbeat_seconds))
         if stopper.stopping:
             return 0
 
@@ -753,7 +787,14 @@ def render(h: ServiceHealth, *, now: datetime | None = None) -> str:
         f"  process alive    last tick {_ago(h.last_tick_at, now)}"
         + (f" ({h.last_tick_outcome})" if h.last_tick_outcome else ""),
         f"  work landing     last success {_ago(h.last_success_at, now)}",
-        f"  stale after      {h.stale_after.total_seconds() / 3600:.1f} h",
+        (
+            f"  silent after     {h.silent_after.total_seconds() / 3600:.1f} h"
+            "  (nothing said at all -> DEAD)"
+        ),
+        (
+            f"  stale after      {h.stale_after.total_seconds() / 3600:.1f} h"
+            "  (speaking, nothing landing -> FAILING)"
+        ),
         "",
         f"  {ADVICE[h.state]}",
     ]
