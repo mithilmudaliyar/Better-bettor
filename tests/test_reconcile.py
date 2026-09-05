@@ -228,3 +228,36 @@ def test_the_report_separates_a_lost_observation_from_a_duplicate_one():
         unresolved=[], synthetic=[],
     )
     assert "was not measured, which is not the same as none being unique" in unmeasured
+
+
+def test_a_canonical_name_the_archive_does_not_use_hides_that_club_s_history():
+    """Event keys are built from slugs, so this passes every key-level check.
+
+    2026-08-26's alias generation wrote the archive SLUG as the canonical name -
+    `Qpr`, `Westbrom`, `Athmadrid`, `Parissg` - instead of the archive's own
+    spelling. `event_key` slugs both sides, so nothing about identity broke and
+    `reconcile` reported nothing. The feature store keys team state on the RAW
+    archive name, so every one of those clubs predicted with zero matches
+    played, default Elo and imputed form: 13 clubs, five leagues, 6,731
+    team-matches invisible.
+    """
+    counts = {"West Brom": 460, "Westbrom": 2, "Blackburn": 300}
+
+    found = reconcile.forked_names(
+        "efl_champ", counts, {"westbrom": "Westbrom", "blackburn": "Blackburn"}
+    )
+
+    assert [f.canonical for f in found] == ["Westbrom"]
+    assert found[0].archive_name == "West Brom"
+    assert found[0].archive_matches == 460
+    assert found[0].canonical_matches == 2
+
+
+def test_the_registry_pointing_at_the_archive_s_own_spelling_is_not_a_finding():
+    """The fork can persist in the data - the current-season backfill has
+    already written rows under the old name - and it stops mattering the moment
+    the registry names the side the history is on."""
+    counts = {"West Brom": 460, "Westbrom": 2}
+    assert reconcile.forked_names("efl_champ", counts, {"westbrom": "West Brom"}) == []
+    # And a club spelled one way is never a fork, however it is aliased.
+    assert reconcile.forked_names("efl_champ", {"Blackburn": 9}, {"blackburn": "Blackburn"}) == []

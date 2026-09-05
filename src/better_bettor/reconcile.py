@@ -571,6 +571,88 @@ def quarantine(conn, rows: list[Superseded], *, directory: Path = QUARANTINE_DIR
     return path
 
 
+@dataclass(frozen=True)
+class ForkedName:
+    """One club the archive spells two ways, where the registry picked the wrong one.
+
+    Event keys are built from SLUGS, so `Westbrom` and `West Brom` are one
+    fixture and every key-level check passes. The feature store is not: the
+    team state map is keyed by the archive's raw name, and
+    `state[canonical_team(name)]` silently returns an empty history when the
+    canonical name is not the string `match_results` holds.
+
+    That is how 2026-08-26's alias generation went wrong. It wrote the archive
+    SLUG as the canonical name - `Qpr`, `Westbrom`, `Athmadrid`, `Parissg` -
+    instead of the archive's own spelling, and every one of those clubs then
+    predicted with zero matches played, default Elo and imputed form. 13 clubs
+    across five leagues, 6,731 team-matches of history invisible.
+
+    It also forks the archive going forward, which is what makes it findable:
+    `cycle` backfills the current season through the same alias map, so
+    `match_results` ends up holding one club under two names and the training
+    walk treats them as two clubs.
+    """
+
+    league_key: str
+    slug: str
+    canonical: str
+    archive_name: str
+    archive_matches: int
+    canonical_matches: int
+
+    @property
+    def line(self) -> str:
+        return (
+            f"    {self.canonical!r} should be {self.archive_name!r}"
+            f"  ({self.archive_matches} match(es) invisible to the feature store, "
+            f"{self.canonical_matches} under the registry's spelling)"
+        )
+
+
+def forked_names(league_key: str, counts: dict[str, int], aliases: dict[str, str]) -> list[ForkedName]:
+    """Clubs the archive spells two ways, worst first.
+
+    `counts` is team name -> matches played in this league's archive, `aliases`
+    the registry's slug -> canonical map. Pure, because the question is about
+    two dictionaries and testing it should not need a database.
+    """
+    by_slug: dict[str, list[str]] = {}
+    for name in counts:
+        by_slug.setdefault(_slug_of(name), []).append(name)
+
+    found: list[ForkedName] = []
+    for slug, spellings in by_slug.items():
+        canonical = aliases.get(slug)
+        if canonical is None or len(spellings) < 2:
+            continue
+        best = max(spellings, key=lambda n: counts[n])
+        if best == canonical:
+            continue
+        found.append(
+            ForkedName(
+                league_key, slug, canonical, best, counts[best], counts.get(canonical, 0)
+            )
+        )
+    return sorted(found, key=lambda f: -f.archive_matches)
+
+
+def find_forked_names(conn, league_key: str, registry=None) -> list[ForkedName]:
+    registry = registry or load_registry()
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT t, count(*) FROM (
+                SELECT home_team AS t FROM match_results WHERE league_key = %s
+                UNION ALL
+                SELECT away_team FROM match_results WHERE league_key = %s
+            ) x GROUP BY 1
+            """,
+            (league_key, league_key),
+        )
+        counts = dict(cur.fetchall())
+    return forked_names(league_key, counts, registry.league(league_key).team_aliases)
+
+
 def unrecoverable_observations(conn, superseded: list[Superseded]) -> int:
     """Outcomes observed ONLY under a superseded key, so quarantining loses them.
 
@@ -621,11 +703,27 @@ def render(
     suggestions: list[AliasSuggestion] | None = None,
     unresolved: list[UnresolvedTeam] | None = None,
     unrecoverable: int | None = None,
+    forked: list[ForkedName] | None = None,
 ) -> str:
     lines = [f"Registry reconciliation — {league_key}", ""]
     splits = splits or []
     suggestions = suggestions or []
     unresolved = unresolved or []
+    forked = forked or []
+
+    if forked:
+        lost = sum(f.archive_matches for f in forked)
+        lines += [
+            f"  {len(forked)} club(s) are named in the registry by a spelling the",
+            f"  archive does not use, hiding {lost} team-match(es) of history.",
+            (
+                "  Event keys are built from slugs so every key-level check passes; "
+                "the feature store keys on the raw name and returns an empty history."
+            ),
+            "",
+        ]
+        lines += [f.line for f in forked]
+        lines.append("")
 
     if splits:
         lost = sum(split.lost_books for split in splits)
@@ -813,6 +911,7 @@ def main(argv: list[str] | None = None) -> int:
             render(
                 args.league, superseded, synthetic, splits, suggestions, unresolved,
                 unrecoverable=unrecoverable_observations(conn, superseded),
+                forked=find_forked_names(conn, args.league),
             )
         )
 
