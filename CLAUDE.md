@@ -2146,6 +2146,11 @@ Lincoln, whose Championship record really is two matches.
 `reconcile` now reports the class, and `forked_names` is pure - the question is
 about two dictionaries and testing it should not need a database.
 
+**Swept across all nine leagues afterwards: 4 fixtures still report no form
+history**, and each is genuine - Coventry (promoted to the epl), Elversberg
+(promoted to the bundesliga), Lincoln (two Championship matches ever), and one
+in efl_league_one. Nothing left in that note is an alias problem.
+
 **One cost that cannot be undone, and it is small.** Today's predictions on
 fixtures involving those 13 clubs were logged with the empty state, and Phase A
 grades the **earliest** observation per outcome, so re-predicting would not
