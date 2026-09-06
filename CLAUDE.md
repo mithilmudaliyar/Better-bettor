@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**657 tests passing, lint clean** (2026-08-27). Delivery item 10 (Telegram) is
+**662 tests passing, lint clean** (2026-08-27). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -2159,6 +2159,167 @@ damage: the non-price half of the feature set is worth about zero on top of a
 price, so these are predictions with a correct consensus and a defaulted Elo -
 worse, but not by much, and worth knowing rather than quietly repaired.
 
+### Five defects found by reading the dashboard and the watchdog (2026-08-27, later)
+
+All five came from running `service status`, `dashboard`, and one
+`predict --explain`, and reading them. No provider quota was spent: `predict`
+reads stored quotes and the loop was inside its cadence throughout.
+
+**1. The two clocks collapsed into one when the cadence reached 28 hours.**
+Phase 6 built the watchdog on two clocks — "is the process alive" and "is work
+getting done" — and named keeping them apart as the whole design. `serve` slept
+the entire remaining interval in a **single call**, so between ticks it wrote
+nothing at all. That left the liveness bound no choice but to be three TICKS:
+one `stale_after` graded both clocks, and at 28 hours it reads
+
+```
+  stale after      84.0 h
+```
+
+**A loop killed the moment after a tick reads RUNNING for the next three and a
+half days** — so the 23-hour silence of 2026-08-25 would still be invisible
+today, on the watchdog that exists because of it. The failure mode this file
+names more than any other, silence that looks like health, had an 84-hour
+window in the one component whose job is to report it.
+
+The loop now wakes at least hourly (`HEARTBEAT_SECONDS`) and writes its
+`skipped` heartbeat when it is not due, and each clock is graded against its
+own bound — silence against how often the loop SPEAKS, staleness against how
+often its work is due to LAND:
+
+```
+  silent after     3.0 h  (nothing said at all -> DEAD)
+  stale after      84.0 h  (speaking, nothing landing -> FAILING)
+```
+
+It costs no quota: nothing is fetched on a heartbeat wake, and
+`_seconds_until_due` counts only `success` rows, so a heartbeat cannot postpone
+the work it exists to prove is coming.
+
+**Two `serve` processes were also running**, which is what made the log reprint
+its startup banner (14 banners in three days). Not a quota defect — the cadence
+gate serialises them, because whichever wakes second reads a fresh `success`
+and skips — but redundant. Both were stopped and one restarted through
+`run-service.cmd`, which logged `skipped  no tick: within cadence, next due in
+23.9 h` and spent nothing.
+
+**2. The calibration curve was still counting rows.** `CALIBRATION /
+RELIABILITY` summed to **n=22** while `RAW HIT RATE`, on the same screen,
+reported **8 bets**. 22 is the settled ROWS and 8 the distinct observations.
+This is the 2026-08-26 row-versus-observation defect in its third location,
+and the one this file called "the worse half" when it named it: `predict`
+re-logs an outcome whenever its price moves, so a curve built from rows is
+weighted by how volatile each fixture was rather than by how often the model
+was right — and Phase A's exit is graded on calibration.
+
+It moved the curve materially, not cosmetically:
+
+| band | observed, from rows | observed, from observations |
+|---|---|---|
+| 20%-30% | 9.1% | **25.0%** |
+| 50%-60% | 88.9% | **66.7%** |
+
+The fix landed in `status` and in `_standing` on 2026-08-26 and stopped one
+panel short. Also: **the market is now part of an outcome's identity** in
+`first_observation_per_outcome`, and `settled_predictions` returns it. Every
+caller so far passes one market's rows, so the omission was invisible — but
+the calibration panel pools every market, and a fixture carrying the same
+outcome name in two markets would have had one of the two predictions dropped.
+That collapse looks exactly like correct deduplication, so it gets a test.
+
+**3. A calibration error from two observations was reported as a failed
+criterion.** The phase panel said, for `epl/totals`:
+
+```
+held in Phase A: 3.0/14 days elapsed; 2/200 resolved predictions;
+calibration error 0.429 > 0.05
+```
+
+An expected calibration error is a weighted average of per-bin observed
+FREQUENCIES; from two observations every occupied bin holds one point and the
+frequency is 0 or 1, so the statistic measures rounding. Presenting it as unmet
+is the None-as-False mistake this file names three times elsewhere
+(`Criterion.met`, `Breaker.tripped`, `BackfillOutcome`) — it sends a reader
+hunting for a problem in the model that is really in the sample size.
+
+**And `assess_phase_a`'s own docstring claimed the guard existed**:
+"`calibration_error is None` means the check could not be run — too few
+resolved predictions to bucket." `calibration_error` returns None only at
+*zero*. So this is 2026-08-26's rule — *a guard that is described but not
+invoked is indistinguishable from a guard that found nothing* — inside one
+function's docstring and its own callee.
+
+No new threshold was invented. Calibration is graded on the sample Phase A
+exits with, so below `min_resolved` it is not yet gradable and the volume line
+already says why; `0/200 resolved predictions; calibration not yet measurable`
+also loses its redundant second clause. No decision changes: volume held every
+one of these markets anyway, and calibration is still required the moment it
+can be measured, including the None-at-full-volume case.
+
+**4. Two different quantities were both called "edge", both with a `%`.** Same
+pick, two commands a human runs side by side:
+
+```
+dashboard   mainz:paderborn Under  2.32  +18.8%
+predict     Mainz v Paderborn      2.32  +43.1%
+```
+
+Neither is wrong. `confidence` compares the model to the de-vigged consensus,
+so its edge is a difference between two probabilities — **18.8 probability
+POINTS**. `predict.Pick.edge` is `p x price - 1`, the **expected return** per
+unit staked. The panel showing +18.8% is the one a human reads before sizing a
+bet, and 18.8% in that position reads as a return. The floor was worse: `edge
++1.4% is below the 2% floor` compares two percentage-POINT figures while
+formatting both as percentages.
+
+`STRONG_EDGE`/`MODERATE_EDGE`/`THIN_EDGE` have carried the comment "in
+probability points" since they were written, and every render site dropped it.
+The fact was written down and the output was wrong — by now the most common
+shape in this file. Arithmetic unchanged; the unit is now stated by one `_pp`
+helper so it cannot be kept at one site and lost at another. **No test pinned
+the format, which is why it could drift at all**, and one does now.
+
+**5. Section 16 named two views of one rating in opposite clauses of one
+sentence.** A Mainz v Paderborn totals prediction explained itself as:
+
+```
+mainly because of a clear Elo rating advantage to the home side, despite a
+well-rested away side and ratings that favour the home side outright.
+```
+
+`elo_expectation_home` is a fixed monotone transform of `elo_diff` — the same
+information twice. Measured rather than assumed:
+
+| measurement | value |
+|---|---|
+| corr(`elo_diff`, `elo_expectation_home`), bundesliga training | **0.9934** (n = 6,288) |
+| fitted coefficients | **-0.0981** and **+0.1135** |
+| share of gross push, this fixture | 8.6% + 10.0% = **18.6%** |
+| how much of that push cancels | **92.3%** (net -0.0216 of 0.2820 gross) |
+| the reason that actually drove it | `rest_days_away`, **47.4%** |
+
+So the pair ranked second and third, was named on both sides of one sentence,
+and between them moved the logit by almost nothing. Same family as the sign
+flip found on 2026-08-26: grammatical, confident, incoherent, and visible only
+by putting the sentence next to the arithmetic.
+
+The wording now distinguishes the rating GAP from the win chance those ratings
+IMPLY. **That does not fix the collinearity and is not meant to** — dropping a
+feature is a model change and Section 10's gate owns those, and this file
+already records what eyeballing a variant and keeping it costs. It stops a
+sentence denying itself, and leaves what the model is doing visible rather than
+disguised as two opposing football facts. The measurement sits next to the
+template so it is not re-derived.
+
+**The day's rule, and it is a sharper version of one already here.** Four of
+these five were a fact this codebase had already written down — "the two
+clocks", "in probability points", "too few resolved predictions to bucket",
+"the worse half" — and an output that did not honour it. The existing rule says
+a guard described but not invoked is indistinguishable from one that found
+nothing. The sharper version: **a comment is not a guard, and this codebase's
+comments are good enough to be mistaken for one.** Every one of these was found
+by reading output against the comment that claimed to govern it.
+
 ### Known issues — open
 
 **Team aliases: 42 clubs had no archive history and now 2 do** (Elversberg,
@@ -2367,8 +2528,36 @@ whole again.** Nine leagues, every **28 hours**, under a Startup-folder
 supervisor that starts Docker itself. The two remaining blockers are still the
 user's. See "Phase 10" for what starting it cost and what it found.
 
-**What 2026-08-27 changed. Two defects, both found by reading output, and the
-first is the largest regression this project has produced:**
+**What 2026-08-27 changed. Seven defects, every one found by reading output,
+and the first is the largest regression this project has produced.** Five of
+them came from one later pass over `service status`, `dashboard` and a single
+`predict --explain`, and are written up under "Five defects found by reading
+the dashboard and the watchdog" above. In one line each:
+
+- **The watchdog could not have reported a dead loop for 84 hours.** The two
+  clocks Phase 6 built collapsed into one when the cadence reached 28h, because
+  `serve` slept the whole interval in a single call and wrote nothing between
+  ticks. The 23-hour silence of 2026-08-25 would still be invisible. Hourly
+  heartbeat, and each clock now graded against its own bound.
+- **The calibration curve was still counting rows** - n=22 against a hit-rate
+  panel reporting 8 on the same screen. The row-versus-observation fix landed
+  in two places on 2026-08-26 and stopped one panel short, and this is the
+  panel that file called "the worse half".
+- **A calibration error from two observations was printed as a failed
+  criterion** (`0.429 > 0.05`), which is None reported as False.
+- **Two different quantities were both called "edge", both with a `%`** - the
+  dashboard's +18.8 probability POINTS beside `predict`'s +43.1% return, on one
+  pick, in the panel a human reads before sizing a bet.
+- **Section 16 named two views of one rating in opposite clauses of one
+  sentence** - `elo_expectation_home` is a monotone transform of `elo_diff`
+  (corr 0.993), so 92.3% of their combined push cancels and both got named.
+
+**And the day's sharper rule:** four of those five were a fact the codebase had
+already written down in a comment, and an output that did not honour it. *A
+comment is not a guard, and this codebase's comments are good enough to be
+mistaken for one.*
+
+The two found earlier in the day:
 
 - **Yesterday's alias fix cost 73% of the h2h board.** Merging the event keys
   rewrote the EVENT's team names and not the QUOTE's outcome names, so
