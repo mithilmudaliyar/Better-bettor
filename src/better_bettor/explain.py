@@ -54,9 +54,25 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     ),
     "elo_home": ("a strong home-side rating", "a weak home-side rating"),
     "elo_away": ("a strong away-side rating", "a weak away-side rating"),
+    # Named as the win chance the ratings IMPLY, not as "ratings that favour
+    # the home side" - which is what `elo_diff` above already says, in words a
+    # reader cannot tell apart from these. The two columns are the same
+    # quantity twice (`elo_expectation_home` is a fixed monotone transform of
+    # `elo_diff`, corr 0.993 over 6,288 bundesliga rows), so a linear model
+    # splits the weight between them with opposite signs - measured at -0.0981
+    # and +0.1135 - and they land in opposite clauses of one sentence:
+    #
+    #   "mainly because of a clear Elo rating advantage to the home side,
+    #    despite ... ratings that favour the home side outright"
+    #
+    # On that fixture the pair carried 18.6% of the gross push and 92.3% of it
+    # cancelled, while ranking second and third - so two of the three reasons
+    # named were two halves of one term worth nothing. Distinct wording does
+    # not fix the collinearity; it stops the sentence denying itself, and
+    # leaves what the model is doing visible instead of disguised.
     "elo_expectation_home": (
-        "ratings that favour the home side outright",
-        "ratings that favour the away side outright",
+        "a high ratings-implied win chance for the home side",
+        "a low ratings-implied win chance for the home side",
     ),
     "form_points_home": (
         "a good recent run for the home side",
