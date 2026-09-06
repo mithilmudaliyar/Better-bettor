@@ -2320,6 +2320,73 @@ nothing. The sharper version: **a comment is not a guard, and this codebase's
 comments are good enough to be mistaken for one.** Every one of these was found
 by reading output against the comment that claimed to govern it.
 
+### Six years out of the division was being read as six years of rest
+
+**The largest claimed edge on the entire live board came from a feature that
+was not measuring what it is named after.** Chasing the collinearity finding
+directly above — where `rest_days_away` turned out to be the reason that
+actually drove a sentence about Elo — meant reading the feature row itself:
+
+```
+rest_days_away  2254.0        every other club on the board: 105
+```
+
+Paderborn were last in the Bundesliga in 2020/21. **The previous fixture is
+looked up within ONE division**, so for a promoted or returning club the last
+recorded match can be years old, and the gap was reported as an observation of
+rest.
+
+**It costs twice, and the first cost is the one that reaches every fixture.**
+Measured over 151,456 pooled rows in nine leagues:
+
+| | |
+|---|---|
+| rows above a normal off-season | **501 (0.33%)**, median 818 days, max **6,315** (17.3 years) |
+| pooled sd, with them | **94.84** |
+| pooled sd, without them | **13.66** |
+
+`StandardScaler` divides by that sd, so **every ordinary fixture's rest signal
+was compressed to roughly a seventh of its true scale** by rows that are not
+rest at all. And in the few rows they appear in they dominate: 2,254 days is 22
+sd from the mean, 6,315 days is 66, and on that fixture the feature contributed
+**47.4% of the whole gross push** — more than the cross-book consensus.
+
+**INSUFFICIENT above the bound, not a cap.** Capping at a plausible off-season
+would assert the club had a normal summer off, which is the guess-dressed-as-an-
+observation that the no-prior-fixture case has always refused. None keeps
+`_fit`'s missingness indicator, so "returning club" survives as a signal in its
+own right and Section 16 labels it imputed — and `matches_played_*` already
+carries "new to this division", which is what these rows really held.
+
+**The bound is read off the data rather than rounded to look tidy.** The pooled
+distribution runs 1,449 rows in [90,105), 330 in [105,120), 11 in [120,150),
+then **0 in [240,300)** before absences resume at 160 rows in [400,500). 150
+days sits above every off-season observed (~119 is the longest) and below the
+band where absences begin.
+
+**What it does to the aggregate: almost nothing, which is the point.**
+
+| | before | after |
+|---|---|---|
+| epl h2h gap to market | +0.0135 | +0.0131 |
+| epl h2h ROI | −3.06% | −2.28% |
+| la_liga totals gap | +0.0190 | +0.0184 |
+
+Both improve by 0.0004–0.0006 log loss, comfortably inside the noise — exactly
+what the blend result predicts, since the non-price half of the feature set is
+worth about zero on top of a price and 0.33% of the rows cannot move an average.
+
+**The value is in the individual predictions, and there it is not small.** That
+fixture's Under went **61.7% → 49.6%** — 12.1 probability points — and its edge
+fell from the top of ~320 candidates to +6.7pp.
+
+**And it explains why the promoted/relegated screen of 2026-08-25 found
+nothing.** That screen segmented on `matches_played` and pooled log loss. This
+defect lives in a different column and in single rows, so a pooled average is
+precisely the instrument that cannot see it. **An aggregate that hides a
+22-sigma input is not evidence of absence** — the screen's conclusion about
+promoted teams stands, but it was never testing this.
+
 ### Known issues — open
 
 **Team aliases: 42 clubs had no archive history and now 2 do** (Elversberg,
@@ -2528,8 +2595,8 @@ whole again.** Nine leagues, every **28 hours**, under a Startup-folder
 supervisor that starts Docker itself. The two remaining blockers are still the
 user's. See "Phase 10" for what starting it cost and what it found.
 
-**What 2026-08-27 changed. Seven defects, every one found by reading output,
-and the first is the largest regression this project has produced.** Five of
+**What 2026-08-27 changed. Eight defects, every one found by reading output,
+and the first is the largest regression this project has produced.** Six of
 them came from one later pass over `service status`, `dashboard` and a single
 `predict --explain`, and are written up under "Five defects found by reading
 the dashboard and the watchdog" above. In one line each:
@@ -2551,6 +2618,13 @@ the dashboard and the watchdog" above. In one line each:
 - **Section 16 named two views of one rating in opposite clauses of one
   sentence** - `elo_expectation_home` is a monotone transform of `elo_diff`
   (corr 0.993), so 92.3% of their combined push cancels and both got named.
+- **Six years out of the division was being read as six years of rest.** Pulling
+  on the previous line's real driver found `rest_days_away = 2254` on a board
+  where every other club read 105. 501 rows in nine leagues are absences rather
+  than rest, and they raise the pooled sd from **13.66 to 94.84** - so
+  `StandardScaler` was shrinking every ordinary fixture's rest signal to a
+  seventh of its scale. INSUFFICIENT above 150 days, not a cap. The board's
+  top-ranked edge fell 12.1 probability points.
 
 **And the day's sharper rule:** four of those five were a fact the codebase had
 already written down in a comment, and an output that did not honour it. *A
