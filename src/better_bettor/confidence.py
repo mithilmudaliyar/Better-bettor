@@ -5,7 +5,11 @@ goes wrong, and both are guarded here:
 
   - **A high number is not an edge.** 70% against a market implying 68% is a
     thin edge wearing a confident-sounding number. The tier comes from the edge
-    over the market, not from the probability alone.
+    over the market, not from the probability alone. That edge is a difference
+    between two probabilities, so it is reported in probability POINTS - 70%
+    against 68% is +2.0pp, and it is not a 2% return. `predict` prints the
+    return (`p x price - 1`) under the same word "edge"; the units are what
+    keep the two apart.
   - **A tier has to have earned its name.** "High confidence" is only available
     where that odds bucket has actually hit its stated win rate over a real
     sample - the Section 14 calibration check. The system must not be able to
@@ -39,6 +43,23 @@ THIN_EDGE = 0.02
 # How far a bucket's actual win rate may sit from its claimed one and still
 # count as having hit it. Matches the Section 14 table's own threshold.
 CALIBRATED_TOLERANCE = 0.02
+
+
+def _pp(value: float) -> str:
+    """Probability POINTS, never a percentage.
+
+    This edge is `model - market`, a difference between two probabilities, and
+    `predict` prints a different quantity under the same word: `p x price - 1`,
+    the expected return per unit staked. On the same Mainz fixture the two read
+    **+18.8% and +43.1%** - one number in the panel a human reads before
+    sizing a bet, and one in the command that lists the picks.
+
+    Both are correct and neither is the other, so the unit says which. The
+    constants above already said "in probability points" and every render site
+    dropped it - the fact was written down and the output was wrong, which is
+    this project's most common shape by some distance.
+    """
+    return f"{value * 100:+.1f}pp"
 
 
 class Tier(StrEnum):
@@ -101,7 +122,7 @@ def assess(
         return Assessment(
             Tier.NO_BET,
             edge,
-            f"edge {edge:+.1%} is below the {thin_edge:.0%} floor - evaluated "
+            f"edge {_pp(edge)} is below the {_pp(thin_edge)} floor - evaluated "
             "and not worth backing",
         )
 
@@ -112,7 +133,7 @@ def assess(
         return Assessment(
             Tier.INSUFFICIENT_DATA,
             edge,
-            f"edge {edge:+.1%} at {price:.2f}, but this price band has only "
+            f"edge {_pp(edge)} at {price:.2f}, but this price band has only "
             f"{seen} settled bet(s) - no track record to earn a tier from",
         )
 
@@ -124,7 +145,7 @@ def assess(
         return Assessment(
             Tier.HIGH,
             edge,
-            f"edge {edge:+.1%} in a band that has hit its stated win rate "
+            f"edge {_pp(edge)} in a band that has hit its stated win rate "
             f"({bucket.name}, gap {bucket.calibration_gap:+.1%} over "
             f"{bucket.bets} bets)",
         )
@@ -134,13 +155,13 @@ def assess(
         return Assessment(
             Tier.MODERATE,
             edge,
-            f"edge {edge:+.1%} would be strong, but the {bucket.name} band is "
+            f"edge {_pp(edge)} would be strong, but the {bucket.name} band is "
             f"{bucket.label} - capped below high confidence",
         )
     if edge >= moderate_edge:
-        return Assessment(Tier.MODERATE, edge, f"edge {edge:+.1%} at {price:.2f}")
+        return Assessment(Tier.MODERATE, edge, f"edge {_pp(edge)} at {price:.2f}")
     return Assessment(
-        Tier.THIN, edge, f"edge {edge:+.1%} at {price:.2f} - near a coinflip"
+        Tier.THIN, edge, f"edge {_pp(edge)} at {price:.2f} - near a coinflip"
     )
 
 
@@ -201,7 +222,11 @@ def render(picks: list[RankedPick], *, top_n: int = DEFAULT_TOP_N) -> str:
 
     lines = ["All candidates", ""]
     for p in sorted(picks, key=lambda p: p.sort_key):
-        edge = "n/a".rjust(8) if p.assessment.edge is None else f"{p.assessment.edge:+.1%}".rjust(8)
+        edge = (
+            "n/a".rjust(8)
+            if p.assessment.edge is None
+            else _pp(p.assessment.edge).rjust(8)
+        )
         lines.append(f"  {p.label:<40}{p.price:>7.2f}{edge}  {p.assessment.tier}")
         lines.append(f"      {p.assessment.reason}")
 

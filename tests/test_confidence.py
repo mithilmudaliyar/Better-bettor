@@ -407,3 +407,36 @@ def test_two_real_fixtures_are_not_merged_by_the_resolver():
 
     picks = picks_from_open([a, b], [], resolve_event_key=lambda row: row["event_key"])
     assert len(picks) == 2
+
+
+def test_the_edge_is_reported_in_probability_points_not_as_a_return():
+    """`predict` and `confidence` both say "edge" and mean different things.
+
+    `confidence` compares the model to the de-vigged market, so its edge is a
+    difference between two probabilities. `predict.Pick.edge` is
+    `p x price - 1`, the expected return per unit staked. On one live Mainz
+    fixture the same pick read **+18.8%** in the dashboard panel and **+43.1%**
+    in `predict` - and the panel is the one a human reads before sizing a bet.
+
+    The constants have always said "in probability points" and every render
+    site formatted with `%`. The unit is the whole guard, so it gets a test.
+    """
+    assessment = assess(
+        probability=0.617,
+        price=2.32,
+        market_probability=0.429,
+        bucket=None,
+    )
+
+    assert "+18.8pp" in assessment.reason, assessment.reason
+    assert "18.8%" not in assessment.reason
+
+    # And the floor is quoted in the same unit it is compared in.
+    no_bet = assess(
+        probability=0.50,
+        price=2.00,
+        market_probability=0.495,
+        bucket=None,
+    )
+    assert no_bet.tier is Tier.NO_BET
+    assert "+2.0pp floor" in no_bet.reason, no_bet.reason
