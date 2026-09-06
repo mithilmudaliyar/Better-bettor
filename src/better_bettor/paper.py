@@ -242,11 +242,29 @@ def assess_phase_a(
 ) -> PhaseAssessment:
     """Both bars, whichever takes longer (Section 11).
 
-    `calibration_error is None` means the check could not be run — too few
-    resolved predictions to bucket. That holds the market in Phase A and says
-    so, rather than passing it because nothing failed. Section 4's rule applies
-    to gates as much as to data: a failure to measure is not a measurement of
-    success.
+    `calibration_error is None` means the check could not be run at all. That
+    holds the market in Phase A and says so, rather than passing it because
+    nothing failed. Section 4's rule applies to gates as much as to data: a
+    failure to measure is not a measurement of success.
+
+    **Calibration is only graded once the volume bar is met, and that is the
+    whole of the guard this docstring used to describe and not have.** It said
+    None meant "too few resolved predictions to bucket"; `calibration_error`
+    returns None only at *zero*, so a market with two settled observations got
+    a real number - and on the live board that number was 0.429, printed as
+    `calibration error 0.429 > 0.05` next to `2/200 resolved predictions`.
+
+    An expected calibration error is a weighted average of per-bin observed
+    FREQUENCIES. From two observations every occupied bin holds one point, so
+    the frequency is 0 or 1 and the statistic measures rounding rather than
+    calibration. Reporting it as a failed criterion is this project's own
+    None-as-False mistake: it sends a reader hunting for a problem in the model
+    that is really in the sample size.
+
+    No new threshold is invented for it. Calibration is graded on the sample
+    Phase A exits with - `min_resolved` - so below that sample the criterion is
+    not yet gradable, and the volume line already says exactly why. Naming both
+    would be one fact reported twice.
     """
     elapsed = (now - started_at).total_seconds() / 86400.0
     unmet: list[str] = []
@@ -254,7 +272,9 @@ def assess_phase_a(
         unmet.append(f"{elapsed:.1f}/{criteria.min_days} days elapsed")
     if resolved < criteria.min_resolved:
         unmet.append(f"{resolved}/{criteria.min_resolved} resolved predictions")
-    if calibration_error is None:
+        # And nothing about calibration - see the docstring. It is not the
+        # binding constraint here and cannot be measured on this sample.
+    elif calibration_error is None:
         unmet.append("calibration not yet measurable")
     elif calibration_error > criteria.max_calibration_error:
         unmet.append(

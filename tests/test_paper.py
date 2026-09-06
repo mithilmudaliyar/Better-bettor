@@ -231,6 +231,32 @@ def test_a_calibration_check_that_cannot_be_run_holds_the_market_back():
     assert "not yet measurable" in assessment.reason
 
 
+def test_calibration_is_not_graded_before_the_sample_it_is_graded_on_exists():
+    """Two settled observations do not have a calibration error.
+
+    An expected calibration error is a weighted average of per-bin observed
+    frequencies; from two observations every occupied bin holds one point and
+    the frequency is 0 or 1, so the statistic measures rounding. The live board
+    reported `calibration error 0.429 > 0.05` beside `2/200 resolved
+    predictions` - a noise number presented as a failed criterion, which is
+    this project's None-as-False mistake and sends a reader hunting for a
+    problem in the model that is really in the sample size.
+
+    Nothing about the decision changes: volume already holds the market, and
+    calibration is still required the moment it can be measured.
+    """
+    assessment = assess_phase_a(
+        started_at=NOW - timedelta(days=3),
+        now=NOW,
+        resolved=2,
+        calibration_error=0.429,
+    )
+
+    assert assessment.phase is Phase.OBSERVE
+    assert "2/200 resolved predictions" in assessment.reason
+    assert "calibration" not in assessment.reason, assessment.reason
+
+
 def test_a_badly_calibrated_model_stays_in_phase_a_however_long_it_runs():
     assessment = assess_phase_a(
         started_at=NOW - timedelta(days=3650), now=NOW, resolved=100_000,
