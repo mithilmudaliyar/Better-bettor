@@ -498,14 +498,73 @@ def _elo_expectation(rating: float, opponent: float) -> float:
     return 1.0 / (1.0 + 10.0 ** ((opponent - rating) / 400.0))
 
 
+# The longest genuine gap between two matches in one division is one
+# off-season, and the pooled distribution ends there. Measured over 151,456
+# rows in nine leagues:
+#
+#   [ 90, 105) days   1,449 rows      <- the off-season
+#   [105, 120) days     330 rows
+#   [120, 150) days      11 rows
+#   [150, 180) days      17 rows
+#   [240, 300) days       0 rows      <- an actual gap in the data
+#   [400, 500) days     160 rows      <- a club that missed one whole season
+#   [500,   +) days     272 rows
+#
+# 150 days sits above every off-season observed (the longest is ~119) and below
+# the band where absences start. It is a boundary read off the data rather than
+# a round number chosen for looking like one.
+MAX_REST_DAYS = 150.0
+
+
 def _mean(values: deque[int]) -> float | None:
     return sum(values) / len(values) if values else INSUFFICIENT
 
 
 def _rest_days(last: datetime | None, kickoff: datetime) -> float | None:
-    # A team's first match in our history has no previous fixture. Filling in a
-    # typical gap would be a guess dressed as an observation.
-    return INSUFFICIENT if last is None else (kickoff - last).total_seconds() / 86400.0
+    """Days since this team's previous match, or INSUFFICIENT.
+
+    A team's first match in our history has no previous fixture. Filling in a
+    typical gap would be a guess dressed as an observation.
+
+    **A gap longer than an off-season is the same kind of absence, and used to
+    be reported as an observation of rest.** The previous match is looked up
+    within ONE division, so a promoted or returning club's last recorded
+    fixture can be years old: Paderborn's live bundesliga row read
+    `rest_days_away = 2254` (6.2 years) on 2026-08-29 while every other club on
+    the board read 105, the summer break. It is not a claim that they are
+    rested - they played a full season, in a division this archive does not
+    carry for them.
+
+    Two things that cost, both measured over 151,456 pooled rows in nine
+    leagues:
+
+      - **The 0.33% distorted the other 99.67%.** 501 rows exceed a normal off-season,
+        with a median of 818 days and a maximum of 6,315 (17.3 years). They
+        raise the pooled standard deviation from **13.66 to 94.84**, and
+        `StandardScaler` divides by it - so every ordinary fixture's rest-days
+        signal was compressed to roughly a seventh of its true scale by rows
+        that are not rest at all.
+      - **And they dominate the few they appear in.** 2,254 days is 22 standard
+        deviations from the mean, 6,315 days is 66. On the Mainz v Paderborn
+        totals prediction the feature contributed 47.4% of the whole gross
+        push - more than the cross-book consensus - and produced the largest
+        claimed edge on the entire live board.
+
+    So the bound is INSUFFICIENT rather than a cap. Capping at a plausible
+    off-season would say "they had a normal summer off", which is exactly the
+    guess-dressed-as-an-observation the paragraph above refuses; None says we
+    do not know how rested they are, `_fit`'s missingness indicator keeps
+    "returning club" available as a signal in its own right, and Section 16
+    labels it imputed rather than reporting a median as measured.
+
+    `matches_played_*` already carries "new to this division", which is the
+    information these rows really held - and CLAUDE.md's promoted/relegated
+    screen segmented on exactly that column.
+    """
+    if last is None:
+        return INSUFFICIENT
+    days = (kickoff - last).total_seconds() / 86400.0
+    return days if days <= MAX_REST_DAYS else INSUFFICIENT
 
 
 

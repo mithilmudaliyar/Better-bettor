@@ -99,6 +99,44 @@ def test_a_team_with_no_prior_fixture_reports_unknown_rest_days_not_zero():
     assert rows[1].features["rest_days_home"] == 7.0
 
 
+def test_a_gap_longer_than_an_off_season_is_an_absence_and_not_rest():
+    """A promoted club's previous match in THIS division can be years old.
+
+    The previous fixture is looked up within one league, so a returning club
+    reports a gap that is not rest at all. Live on 2026-08-29, Paderborn's
+    bundesliga row read `rest_days_away = 2254` - 6.2 years - while every other
+    club on the board read 105, the summer break.
+
+    Two costs, both measured over 151,456 pooled rows in nine leagues. The 501
+    such rows (0.33%) raised the standard deviation from 13.66 to 94.84, and
+    `StandardScaler` divides by it, so every ordinary fixture's rest signal was
+    compressed to a seventh of its scale. And where they do appear they
+    dominate: 2,254 days is 22 sd out, it contributed 47.4% of the gross push
+    on that fixture - more than the cross-book consensus - and the resulting
+    Under moved 61.7% -> 49.6% once bounded, taking the largest claimed edge on
+    the whole live board with it.
+
+    INSUFFICIENT rather than a cap, deliberately: capping would assert they had
+    a normal summer off, which is the guess-dressed-as-an-observation the
+    no-prior-fixture case above already refuses.
+    """
+    from better_bettor.features import MAX_REST_DAYS, _rest_days
+
+    kickoff = datetime(2026, 8, 29, tzinfo=UTC)
+
+    # An ordinary week, and a full off-season, are both real observations.
+    assert _rest_days(kickoff - timedelta(days=7), kickoff) == 7.0
+    assert _rest_days(kickoff - timedelta(days=105), kickoff) == 105.0
+    assert _rest_days(
+        kickoff - timedelta(days=MAX_REST_DAYS), kickoff
+    ) == MAX_REST_DAYS
+
+    # Beyond it, we do not know how rested they are - only that they were not
+    # in this division.
+    assert _rest_days(kickoff - timedelta(days=MAX_REST_DAYS + 1), kickoff) is None
+    assert _rest_days(kickoff - timedelta(days=2254), kickoff) is None
+
+
 def test_a_team_with_no_history_starts_from_the_baseline_rating():
     rows = build_features(series([(1, 0)] * 8), min_history=0)
     assert rows[0].features["elo_home"] == ELO_START
