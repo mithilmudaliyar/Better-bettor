@@ -122,8 +122,14 @@ def assess(
         return Assessment(
             Tier.NO_BET,
             edge,
-            f"edge {_pp(edge)} is below the {_pp(thin_edge)} floor - evaluated "
-            "and not worth backing",
+            # "does not clear" rather than "is below", because both sides are
+            # rendered to one decimal and an edge of 0.0199 against a floor of
+            # 0.02 printed as "edge +2.0pp is below the +2.0pp floor" - a true
+            # comparison stating its own contradiction. Seen on the live board
+            # 2026-08-27. Widening the format instead would spend a digit on
+            # every line to fix the one case where two numbers collide.
+            f"edge {_pp(edge)} does not clear the {_pp(thin_edge)} floor - "
+            "evaluated and not worth backing",
         )
 
     if bucket is None or not bucket.trustworthy:
@@ -193,6 +199,9 @@ class RankedPick:
     label: str
     assessment: Assessment
     price: float
+    #: Hours between the observation this pick quotes and now. None means it
+    #: was not measured, which is not the same as fresh - see `_seen`.
+    seen_hours_ago: float | None = None
 
     @property
     def sort_key(self) -> tuple[int, float]:
@@ -215,6 +224,29 @@ def best_bets(
     return sorted(bettable, key=lambda p: p.sort_key)[:top_n]
 
 
+def _seen(hours: float | None) -> str:
+    """How old the quoted price is, stated rather than implied.
+
+    The panel's title is "right now" and its rows are ledger entries, which are
+    a record of what was seen at a tick. This module's own dedupe argues three
+    separate times that a candidate must not be shown "at prices no longer on
+    offer" - and then keeps the newest of several stale rows without ever
+    asking how old the survivor is. Measured on the live board 2026-08-27, the
+    candidates spanned **7.8 h to 20.3 h** old, from two different ticks, and
+    every one of them rendered identically.
+
+    Dropping them would be worse: at a 28-hour cadence the freshest row that
+    can exist is most of a day old, so an age bound tight enough to mean
+    anything empties the panel, and one loose enough to keep it says nothing.
+    The honest fix is to put the number next to the price.
+
+    An unmeasured age reads as unknown, never as fresh.
+    """
+    if hours is None:
+        return "seen ?"
+    return f"seen {hours:.1f}h ago"
+
+
 def render(picks: list[RankedPick], *, top_n: int = DEFAULT_TOP_N) -> str:
     """Both display modes: the full browsable list, then the filtered top N."""
     if not picks:
@@ -227,7 +259,10 @@ def render(picks: list[RankedPick], *, top_n: int = DEFAULT_TOP_N) -> str:
             if p.assessment.edge is None
             else _pp(p.assessment.edge).rjust(8)
         )
-        lines.append(f"  {p.label:<40}{p.price:>7.2f}{edge}  {p.assessment.tier}")
+        lines.append(
+            f"  {p.label:<40}{p.price:>7.2f}{edge}  "
+            f"{p.assessment.tier:<18}{_seen(p.seen_hours_ago)}"
+        )
         lines.append(f"      {p.assessment.reason}")
 
     top = best_bets(picks, top_n=top_n)
@@ -240,7 +275,8 @@ def render(picks: list[RankedPick], *, top_n: int = DEFAULT_TOP_N) -> str:
         ]
     else:
         lines += [
-            f"  {i}. {p.label}  {p.price:.2f}  {p.assessment.tier}"
+            f"  {i}. {p.label}  {p.price:.2f}  {p.assessment.tier}  "
+            f"{_seen(p.seen_hours_ago)}"
             for i, p in enumerate(top, 1)
         ]
     return "\n".join(lines)
@@ -292,6 +328,11 @@ def picks_from_open(
     exact failure the per-tick dedupe above was built to prevent - arriving
     through a second identity rather than a second tick.
 
+    **The age of the surviving row is carried out, not discarded.** Keeping the
+    newest of several stale rows does not make any of them fresh, and every
+    argument above is about a price nobody can take any more. `seen_hours_ago`
+    is what lets the panel say so - see `_seen`.
+
     **Unknown kickoff is not a future kickoff.** A row whose event carries no
     `commence_time` is dropped rather than assumed live. Recommending a bet is
     the one place guessing costs money, and an absent timestamp is not evidence
@@ -315,6 +356,7 @@ def picks_from_open(
         market_probability = row.get("market_probability")
         picks.append(
             RankedPick(
+                seen_hours_ago=(now - row["predicted_at"]).total_seconds() / 3600,
                 label=f"{event_key} {outcome_name} ({market_key})",
                 assessment=assess(
                     probability=float(row["predicted_probability"]),

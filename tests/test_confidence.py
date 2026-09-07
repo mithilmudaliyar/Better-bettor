@@ -6,7 +6,7 @@ other: a confident-sounding probability buying a tier it did not earn, and
 """
 
 import math
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -259,6 +259,7 @@ def test_nothing_at_all_says_so():
 # started. Default it to the future so every existing case still describes a
 # bettable pick, and pass `kickoff=` to build the ones that are not.
 KICKOFF = datetime(2099, 1, 1, tzinfo=UTC)
+PREDICTED_BASE = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def open_row(
@@ -275,7 +276,9 @@ def open_row(
         "event_key": "epl:2026-08-24:fulham:chelsea",
         "market_key": market_key,
         "outcome_name": outcome,
-        "predicted_at": at,
+        # A real ledger row carries a timestamp, and the panel now measures
+        # against it. `at` stays a tick index: higher is newer.
+        "predicted_at": PREDICTED_BASE + timedelta(hours=at),
         "predicted_probability": model,
         "odds_at_prediction": price,
         "market_probability": market,
@@ -328,6 +331,48 @@ def test_one_outcome_seen_on_many_ticks_is_one_candidate_at_the_newest_price():
 
     assert len(picks) == 1
     assert picks[0].price == 2.20
+
+
+def test_an_edge_a_hair_under_the_floor_does_not_state_its_own_contradiction():
+    """Both sides of the comparison render to one decimal.
+
+    An edge of 0.0199 against a floor of 0.02 printed as "edge +2.0pp is below
+    the +2.0pp floor" on the live board (2026-08-27) - a comparison that is
+    arithmetically true and reads as false. The relation has to hold for the
+    numbers as DISPLAYED, not only for the floats behind them.
+    """
+    a = assess(
+        probability=0.5199, price=2.0, market_probability=0.50, bucket=bucket()
+    )
+
+    assert a.tier is Tier.NO_BET
+    assert "+2.0pp does not clear the +2.0pp floor" in a.reason
+    assert "is below" not in a.reason
+
+
+def test_a_candidate_carries_how_old_the_price_it_quotes_is():
+    """Keeping the newest of several stale rows does not make any of them fresh.
+
+    `picks_from_open` argues three separate times that a candidate must not be
+    shown at a price nobody can take, and then never asks how old the survivor
+    is. On the live board (2026-08-27) the candidates spanned 7.8 h to 20.3 h,
+    from two different ticks, and every row rendered identically under a panel
+    titled "right now".
+    """
+    now = PREDICTED_BASE + timedelta(hours=21)
+
+    picks = picks_from_open([open_row("Home", at=1)], [], now=now)
+
+    assert picks[0].seen_hours_ago == pytest.approx(20.0)
+    assert "seen 20.0h ago" in render(picks)
+
+
+def test_an_unmeasured_age_reads_as_unknown_rather_than_as_fresh():
+    """A pick built without an age is not a pick that was just observed."""
+    line = render([picked("x", Tier.MODERATE, 0.05)])
+
+    assert "seen ?" in line
+    assert "seen 0.0h ago" not in line
 
 
 def test_a_pick_with_no_recorded_market_probability_is_insufficient_data():
