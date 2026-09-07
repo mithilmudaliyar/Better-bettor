@@ -146,6 +146,73 @@ def test_the_smaller_half_is_what_a_split_costs():
     assert split.lost_books == 1
 
 
+def split(*, keys, books, fresh=(), clubs=(("A", "B"),)):
+    return reconcile.SplitFixture(
+        league_key="bundesliga",
+        commence_time=datetime(2026, 8, 29, 13, 30, tzinfo=UTC),
+        keys=keys, books=books, fresh=fresh, clubs=clubs,
+    )
+
+
+def test_a_fixture_under_five_keys_is_one_split_and_not_ten():
+    """Pairs are how a split is DETECTED, never how it is counted.
+
+    A component of five keys yields C(5,2)=10 pairs, and one entry per pair
+    reported ten split fixtures and subtracted the same books ten times. On
+    2026-08-27: 209 reported across nine leagues against 103 real ones.
+    """
+    merged = []
+    reconcile._absorb(merged, {"a", "b"}, {("A", "B")})
+    reconcile._absorb(merged, {"b", "c"}, {("B", "C")})
+    reconcile._absorb(merged, {"a", "c"}, set())
+
+    assert len(merged) == 1
+    assert merged[0]["keys"] == {"a", "b", "c"}
+
+
+def test_the_cost_is_every_key_except_the_best_served_one():
+    """`predict` reads one key and de-vigs what it finds there. With 15/14/1
+    the fifteen it sees are not the cost; the other fifteen are. `min` was
+    right for a pair and wrong the moment a fixture had three keys."""
+    assert split(keys=("a", "b", "c"), books=(15, 14, 1)).lost_books == 15
+
+
+def test_a_split_costs_nothing_further_once_only_one_key_is_still_quoted():
+    """`lost_books` is the right number for the total and the wrong one for
+    the rate. Two Elversberg fixtures losing 2 book prices a tick reported 23,
+    because their components still hold the keys an alias merged away."""
+    merged = split(keys=("a", "b", "c"), books=(20, 20, 1), fresh=(True, False, False))
+
+    assert not merged.is_live
+    assert merged.lost_books == 21, "the total is unchanged"
+    assert merged.lost_books_now == 0, "and nothing is being lost now"
+
+
+def test_a_split_is_live_only_when_two_of_its_keys_were_quoted_this_pass():
+    live = split(keys=("a", "b", "c"), books=(20, 1, 20), fresh=(True, True, False))
+
+    assert live.is_live
+    assert live.lost_books_now == 1, "over the current keys only"
+
+
+def test_the_report_leads_with_the_splits_that_are_still_happening():
+    """101 of 103 real splits were residue on 2026-08-27 and 2 were live. A
+    panel that pools them buries the only two anybody can act on."""
+    out = render(
+        league_key="bundesliga",
+        superseded=[], synthetic=[], suggestions=[], unresolved=[],
+        splits=[
+            split(keys=("dead1", "dead2"), books=(9, 3), fresh=(True, False)),
+            split(keys=("live1", "live2"), books=(20, 1), fresh=(True, True)),
+        ],
+    )
+
+    assert "1 are STILL SPLITTING on the most recent tick" in out
+    assert "1 book price(s) every tick" in out
+    assert "1 are no longer splitting" in out
+    assert out.index("STILL SPLITTING") < out.index("no longer splitting")
+
+
 def test_an_alias_suggestion_is_a_paste_ready_registry_line():
     suggestion = reconcile.AliasSuggestion("Celtic", "Celtic Glasgow", fixtures=2)
 

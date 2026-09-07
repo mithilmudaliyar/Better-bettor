@@ -151,19 +151,50 @@ class SplitFixture:
 
     league_key: str
     commence_time: datetime
-    keys: tuple[str, str]
-    books: tuple[int, int]
-    clubs: tuple[tuple[str, str], ...]
+    #: EVERY key the fixture is stored under, best-served first - not a pair.
+    #: Emitting one entry per PAIR of keys counted a fixture with five keys as
+    #: ten fixtures: 209 reported across nine leagues on 2026-08-27 against 103
+    #: real ones, and the same books subtracted once per pair.
+    keys: tuple[str, ...]
+    books: tuple[int, ...]
+    #: Aligned with `keys`. Empty means nobody measured, which is why `is_live`
+    #: is carried separately rather than derived here from an absence.
+    last_quotes: tuple[datetime | None, ...] = ()
+    clubs: tuple[tuple[str, str], ...] = ()
+    #: Aligned with `keys`: was this key quoted in the most recent ingestion
+    #: pass? Two or more means the fixture is splitting NOW; fewer means an
+    #: alias has already merged it onto whichever key survived.
+    fresh: tuple[bool, ...] = ()
+
+    @property
+    def is_live(self) -> bool:
+        return sum(self.fresh) >= 2
+
+    @property
+    def lost_books_now(self) -> int:
+        """What the split costs on the CURRENT board, not across all history.
+
+        A merged component still holds its dead keys, and their books were lost
+        once, years of ticks ago. Counting them in a per-tick figure turned two
+        Elversberg fixtures genuinely losing 2 book prices a tick into a
+        reported 23 - `lost_books` is the right number for the total and the
+        wrong one for the rate.
+        """
+        current = [b for b, fresh in zip(self.books, self.fresh) if fresh]
+        return sum(current) - max(current) if len(current) >= 2 else 0
 
     @property
     def lost_books(self) -> int:
-        """Books the smaller half contributes that the larger one never sees.
+        """Books the other keys contribute that the best-served one never sees.
 
         This is the cost, and it is not cosmetic: `predict` needs three books
-        for a consensus and de-vigs whatever it has. A split does not merely
-        duplicate a row - it takes a price out of the market.
+        for a consensus and de-vigs whichever key it reads. A split does not
+        merely duplicate a row - it takes a price out of the market.
+
+        `sum - max`, not `min`: with three keys at 15/14/1 the largest is what
+        `predict` sees and the other fifteen books are what it does not.
         """
-        return min(self.books)
+        return sum(self.books) - max(self.books)
 
 
 @dataclass(frozen=True)
@@ -245,12 +276,30 @@ def find_split_fixtures(conn, league_key: str) -> list[SplitFixture]:
     one club. Kickoff equality is what makes containment safe to lean on: two
     different fixtures in a league rarely start at the same second, and
     practically never with both team names substrings of each other's.
+
+    **Pairs are how a split is DETECTED and not how it is counted.** A fixture
+    stored under five keys yields ten pairs, and emitting one entry per pair
+    reported it as ten split fixtures whose costs were then summed - 209
+    "fixtures" across nine leagues on 2026-08-27 against 103 real ones, with
+    the same book prices subtracted up to ten times. The pairs are unioned
+    into one entry per fixture before anything counts them.
+
+    **And whether the split is still HAPPENING is asked, not assumed.** This
+    module already knows how to tell a live key from residue -
+    `_in_latest_tick` - and `find_superseded` has used it since it was written.
+    The split check, which reports the larger number, never called it. Of the
+    103 real splits above, **101 were residue from before the aliases landed
+    and 2 were still splitting on every tick** (both Elversberg). A report
+    that shouts 209 when 2 are actionable buries the two.
     """
     with conn.cursor() as cur:
+        cur.execute("SELECT max(observed_at) FROM odds_quotes")
+        latest_tick = cur.fetchone()[0]
         cur.execute(
             """
             SELECT e.event_key, e.home_team, e.away_team, e.commence_time,
-                   count(DISTINCT q.bookmaker_key) AS books
+                   count(DISTINCT q.bookmaker_key) AS books,
+                   max(q.observed_at) AS last_quote
             FROM events e
             LEFT JOIN odds_quotes q ON q.event_key = e.event_key
             WHERE e.league_key = %s
@@ -267,30 +316,59 @@ def find_split_fixtures(conn, league_key: str) -> list[SplitFixture]:
 
     found: list[SplitFixture] = []
     for commence, group in by_kickoff.items():
+        merged: list[dict] = []
         for i, first in enumerate(group):
             for second in group[i + 1 :]:
                 a_home, a_away = first[0].split(":")[2:4]
                 b_home, b_away = second[0].split(":")[2:4]
                 if not (_same_club(a_home, b_home) and _same_club(a_away, b_away)):
                     continue
-                clubs = tuple(
+                clubs = {
                     pair
                     for pair, differs in (
                         ((first[1], second[1]), a_home != b_home),
                         ((first[2], second[2]), a_away != b_away),
                     )
                     if differs
+                }
+                _absorb(merged, {first[0], second[0]}, clubs)
+        by_key = {row[0]: row for row in group}
+        for component in merged:
+            keys = sorted(component["keys"], key=lambda k: -by_key[k][4])
+            found.append(
+                SplitFixture(
+                    league_key=league_key,
+                    commence_time=commence,
+                    keys=tuple(keys),
+                    books=tuple(by_key[k][4] for k in keys),
+                    last_quotes=tuple(by_key[k][5] for k in keys),
+                    clubs=tuple(sorted(component["clubs"])),
+                    fresh=tuple(
+                        _in_latest_tick(by_key[k][5], latest_tick) for k in keys
+                    ),
                 )
-                found.append(
-                    SplitFixture(
-                        league_key=league_key,
-                        commence_time=commence,
-                        keys=(first[0], second[0]),
-                        books=(first[4], second[4]),
-                        clubs=clubs,
-                    )
-                )
-    return sorted(found, key=lambda f: f.commence_time, reverse=True)
+            )
+    return sorted(
+        found, key=lambda f: (f.is_live, f.commence_time), reverse=True
+    )
+
+
+def _absorb(components: list[dict], keys: set[str], clubs: set) -> None:
+    """Merge a detected pair into the component holding either of its keys.
+
+    Two keys of one fixture are one fixture however many pairs connect them.
+    """
+    touching = [c for c in components if c["keys"] & keys]
+    if not touching:
+        components.append({"keys": set(keys), "clubs": set(clubs)})
+        return
+    head = touching[0]
+    head["keys"] |= keys
+    head["clubs"] |= clubs
+    for other in touching[1:]:
+        head["keys"] |= other["keys"]
+        head["clubs"] |= other["clubs"]
+        components.remove(other)
 
 
 def alias_suggestions(conn, league_key: str, splits: list[SplitFixture]) -> list[AliasSuggestion]:
@@ -457,6 +535,22 @@ def unresolved_team_names(conn, league_key: str) -> list[UnresolvedTeam]:
         archive_slug = matches[0] if len(matches) == 1 else None
         out.append(UnresolvedTeam(league_key, name, slug, archive_slug, fixtures))
     return sorted(out, key=lambda t: (-t.fixtures, t.live_slug))
+
+
+def _split_block(splits: list[SplitFixture], *, limit: int | None = None) -> list[str]:
+    """One indented paragraph per fixture, every key it is stored under."""
+    shown = splits if limit is None else splits[:limit]
+    lines: list[str] = []
+    for split in shown:
+        for key, books, last in zip(
+            split.keys, split.books, split.last_quotes or (None,) * len(split.keys)
+        ):
+            seen = "last quote never" if last is None else f"last quote {last:%Y-%m-%d}"
+            lines.append(f"    {key}  ({books} book(s), {seen})")
+        lines.append("")
+    if limit is not None and len(splits) > limit:
+        lines += [f"    ... and {len(splits) - limit} more", ""]
+    return lines
 
 
 def _in_latest_tick(last_quote, latest_tick, *, window_minutes: int = 60) -> bool:
@@ -726,27 +820,41 @@ def render(
         lines.append("")
 
     if splits:
-        lost = sum(split.lost_books for split in splits)
+        live = [split for split in splits if split.is_live]
+        residue = [split for split in splits if not split.is_live]
         lines += [
-            f"  {len(splits)} fixture(s) are stored under TWO event keys, costing",
-            f"  {lost} book price(s) that never reach the consensus.",
+            f"  {len(splits)} fixture(s) are stored under more than one event key.",
             (
-                "  Each half is internally consistent, which is why the check above "
-                "passes on both — one club, two provider spellings, no alias."
+                "  Each key is internally consistent, which is why the check above "
+                "passes on all of them — one club, two provider spellings, no alias."
             ),
             "",
         ]
-        for split in splits[:8]:
-            lines.append(
-                f"    {split.keys[0]}  ({split.books[0]} book(s))"
-            )
-            lines.append(
-                f"    {split.keys[1]}  ({split.books[1]} book(s))"
-            )
-            lines.append("")
-        if len(splits) > 8:
-            lines.append(f"    ... and {len(splits) - 8} more")
-            lines.append("")
+        # Live first, and counted apart. Pooled, this panel read "43 fixture(s)"
+        # on a league where 2 were still splitting and 14 were residue an alias
+        # had already merged - and the two that cost a price on every tick were
+        # somewhere in the list. A number nobody can act on crowds out one they
+        # can.
+        if live:
+            lost_now = sum(s.lost_books_now for s in live)
+            lines += [
+                f"  {len(live)} are STILL SPLITTING on the most recent tick, costing",
+                f"  {lost_now} book price(s) every tick that never reach the consensus.",
+                "  These are the ones to act on:",
+                "",
+            ]
+            lines += _split_block(live)
+        if residue:
+            lost_then = sum(s.lost_books for s in residue)
+            lines += [
+                f"  {len(residue)} are no longer splitting: at most one of their keys",
+                "  was quoted in the most recent pass, so an alias has already merged",
+                f"  the fixture onto it. The {lost_then} book price(s) they lost were",
+                "  lost before that merge and cost nothing further. The superseded",
+                "  keys are what --quarantine removes.",
+                "",
+            ]
+            lines += _split_block(residue, limit=8)
 
     if suggestions:
         lines += [
@@ -849,7 +957,21 @@ def render(
 
     if unresolved:
         confident = [team for team in unresolved if team.confident]
-        review = [team for team in unresolved if not team.confident]
+        # Three groups, not two. `confident` is False both for a suffix match
+        # and for no match at all, and those are different facts: one is a
+        # judgment call a person has to make, the other is a club the archive
+        # has never carried, where there is nothing to judge because nothing
+        # was proposed. Pooling them printed "2 match only at the END of the
+        # name, and A PERSON MUST READ THEM" above two rows reading `archive
+        # slug None` (bundesliga, 2026-08-27) - a merge nobody suggested, and
+        # a count of real decisions inflated by rows that are not decisions.
+        # CLAUDE.md's own open-issues list has always separated them.
+        review = [
+            team
+            for team in unresolved
+            if not team.confident and team.archive_slug is not None
+        ]
+        unmatched = [team for team in unresolved if team.archive_slug is None]
         lines += [
             f"  {len(unresolved)} live club spelling(s) the archive never produces.",
             "  These do not split anything - they stop SETTLEMENT: the prediction",
@@ -876,6 +998,20 @@ def render(
                 f"    {team.live_name}  ->  archive slug {team.archive_slug!r}"
                 for team in review
             ]
+            lines.append("")
+        if unmatched:
+            lines += [
+                f"  {len(unmatched)} have no archive counterpart at all - a club",
+                "  the archive has never carried, usually one just promoted.",
+                "  Nothing to decide here: no candidate was proposed and one",
+                "  cannot be invented. The current season's backfill is what",
+                "  produces a counterpart; until it does, a prediction on these",
+                "  clubs has no history to learn from and cannot settle:",
+                "",
+            ]
+            # `.line` already says exactly this. The review block above wrote
+            # its own f-string and bypassed it.
+            lines += [team.line for team in unmatched]
             lines.append("")
 
     if not superseded and not synthetic:
