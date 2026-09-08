@@ -851,8 +851,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "status":
         with db.connect() as conn:
-            print(render(health_from_db(conn, interval_seconds=args.interval)))
-        return 0
+            status = health_from_db(conn, interval_seconds=args.interval)
+        print(render(status))
+        # Non-zero when the watchdog says unhealthy, so a supervisor, a task
+        # scheduler or a shell `||` can read it. `is_healthy` was written with
+        # exactly this tri-state - PAUSED counts as healthy, because reporting
+        # deliberate idleness as a fault trains a reader to ignore the
+        # indicator - and had no caller: the readout always exited 0, so the
+        # one component whose job is to be checkable could not be checked by
+        # anything but a human reading it.
+        return 0 if status.is_healthy else 1
 
     registry = load_registry()
     leagues = args.leagues or list(registry.leagues)

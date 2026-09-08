@@ -661,7 +661,7 @@ def test_status_staleness_follows_the_interval_it_is_told(capsys, monkeypatch):
     # five hours without any is FAILING - not DEAD, because the loop is still
     # speaking, and sending someone to restart a live process is the false
     # alarm this whole readout exists to avoid.
-    assert service.main(["status", "--interval", "3600"]) == 0
+    assert service.main(["status", "--interval", "3600"]) == 1
     assert "FAILING" in capsys.readouterr().out
 
     assert service.main(["status", "--interval", "14400"]) == 0
@@ -671,8 +671,51 @@ def test_status_staleness_follows_the_interval_it_is_told(capsys, monkeypatch):
     # a heartbeat every hour whatever its cadence, so five hours of nothing at
     # all is DEAD however slowly it was meant to work.
     monkeypatch.setattr(service_db, "last_tick", lambda conn, p: (worked, "success"))
-    assert service.main(["status"]) == 0
+    assert service.main(["status"]) == 1
     assert "DEAD" in capsys.readouterr().out
+
+
+def test_the_watchdog_readout_exits_non_zero_when_it_says_unhealthy(
+    capsys, monkeypatch
+):
+    """A readout nothing but a human can check is not a watchdog.
+
+    `Status.is_healthy` was written with exactly the tri-state this needs -
+    PAUSED counts as healthy, because reporting deliberate idleness as a fault
+    trains a reader to ignore the indicator - and had no caller. `status`
+    returned 0 whatever it printed, so no supervisor, scheduler or shell `||`
+    could read it.
+    """
+    from better_bettor.storage import db as service_db
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(service_db, "connect", lambda: _Conn())
+    monkeypatch.setattr(service_db, "last_successful_tick", lambda conn, p: None)
+    monkeypatch.setattr(service_db, "last_tick", lambda conn, p: (None, None))
+
+    # Deliberately paused is healthy and must stay exit 0, or the first false
+    # alarm teaches whoever wired it up to stop checking.
+    paused_at = datetime.now(UTC) - timedelta(minutes=5)
+    monkeypatch.setattr(
+        service_db, "autopilot_state", lambda conn: (False, paused_at, "maintenance")
+    )
+    monkeypatch.setattr(
+        service_db, "last_tick", lambda conn, p: (paused_at, "skipped")
+    )
+    assert service.main(["status"]) == 0
+    assert "PAUSED" in capsys.readouterr().out
+
+    # Never started is not healthy: nothing is running.
+    monkeypatch.setattr(service_db, "autopilot_state", lambda conn: (True, None, None))
+    monkeypatch.setattr(service_db, "last_tick", lambda conn, p: (None, None))
+    assert service.main(["status"]) == 1
+    assert "NEVER STARTED" in capsys.readouterr().out
 
 
 def test_a_slower_interval_does_not_buy_a_bigger_burst():
