@@ -388,13 +388,3 @@ def corrected_z(family_size: int, *, family_alpha: float = FAMILY_ALPHA) -> floa
 
     return float(norm.ppf(1.0 - (family_alpha / family_size) / 2.0))
 
-
-def searched_family_size(leagues: int, markets: int) -> int:
-    """How many tests a full sweep represents.
-
-    Counted from what was SEARCHED, not from what was reported. Running nine
-    leagues and keeping the best one is nine tests, not one — the discarded
-    eight are what make the survivor unsurprising, and leaving them out of the
-    count is the whole mechanism by which a search launders noise into an edge.
-    """
-    return max(leagues, 1) * max(markets, 1)

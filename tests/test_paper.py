@@ -314,13 +314,6 @@ def test_a_family_size_below_one_is_an_error_not_a_silent_one():
         paper.corrected_z(0)
 
 
-def test_the_family_is_counted_from_what_was_searched_not_what_was_reported():
-    """Running nine leagues and keeping the best is nine tests. The discarded
-    eight are exactly what makes the survivor unsurprising."""
-    assert paper.searched_family_size(9, 2) == 18
-    assert paper.searched_family_size(1, 1) == 1
-
-
 def test_the_ligue_1_interval_that_looked_significant_stops_looking_significant():
     """The real case this exists for. Uncorrected, a 4,687-bet sample came back
     [-9.29%, -0.02%] — excluding zero. Corrected for the 18 combinations that
