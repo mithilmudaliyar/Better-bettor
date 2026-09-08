@@ -2387,23 +2387,117 @@ precisely the instrument that cannot see it. **An aggregate that hides a
 22-sigma input is not evidence of absence** — the screen's conclusion about
 promoted teams stands, but it was never testing this.
 
+### Three more from reading two reports, and 209 of them were 103 (2026-08-27, later still)
+
+No provider quota was spent on any of this: `dashboard` and `reconcile` read
+stored rows, and the loop stayed inside its cadence throughout.
+
+**1. A panel titled "right now" was quoting day-old prices.**
+`confidence.picks_from_open` argues in **three separate paragraphs** of its own
+docstring that a candidate must not be shown "at prices no longer on offer" —
+that is the entire reason it collapses per tick, and the entire reason it
+collapses per superseded event key. It then quotes whatever survived, under a
+heading that says *right now*, with nothing about when it was seen.
+
+```
+open rows 713, newest-per-outcome 561, kickoff ahead 555
+age h: min 7.8  median 18.9  max 20.3
+  [  6, 12) h   205
+  [ 18, 24) h   319
+```
+
+**Two ticks, rendered identically.** 319 of 555 candidates were quoting a price
+18 to 20 hours old. `seen_hours_ago` is carried out and rendered in both
+display modes — the browsable list *and* the top-N, because the top-N is the
+one whose claim is "right now".
+
+**Deliberately not an age bound.** At a 28-hour cadence the freshest row that
+can exist is most of a day old, so a bound tight enough to mean anything empties
+the panel and one loose enough to keep it says nothing. An unmeasured age reads
+`seen ?`, never as fresh.
+
+**2. `edge +2.0pp is below the +2.0pp floor`.** Both sides render to one
+decimal, so an edge of 0.0199 against a floor of 0.02 printed a comparison
+stating its own contradiction. **The relation has to hold for the numbers as
+DISPLAYED**, not only for the floats behind them — the probability-points fix
+from earlier the same day, one level down. "does not clear" is true for every
+edge that reaches the branch and costs no digit on any other line.
+
+**3. `reconcile` reported 209 split fixtures across nine leagues. There are
+103, and 2 of them are live.** Three errors, all in the direction that hides the
+actionable case.
+
+| | reported | true |
+|---|---|---|
+| split fixtures, nine leagues | **209** | **103** |
+| bundesliga | 43 | 16 |
+| book prices lost per tick, bundesliga | 384 | **2** |
+| of the 103, still splitting on the last tick | — | **2** (both Elversberg) |
+| residue an alias already merged | — | **101** |
+
+- **Pairs were counted as fixtures.** Detection pairs every key in a kickoff
+  group with every other, so a fixture under five keys emits ten rows — and the
+  report counted rows and summed their costs. Pairs are how a split is
+  *detected*, never how it is counted.
+- **The cost was `min(books)`**, right for a pair and wrong from the third key
+  on: with 15/14/1, `predict` reads the best-served key and the other **fifteen**
+  books are what it never sees.
+- **Whether the split was still HAPPENING was never asked.** The module has had
+  `_in_latest_tick` since it was written and `find_superseded` has used it
+  throughout. The split check — the one reporting the larger number — did not
+  call it.
+
+**A report that shouts 209 when 2 are actionable buries the two.** The panel
+leads with the live ones now and names residue as residue.
+
+**And a fourth, found by reading the fix's own output:** the per-tick cost mixed
+eras *inside* one component. A merged fixture still holds the keys the alias
+retired, whose books were lost once and long ago; counting them in a rate turned
+two Elversberg fixtures genuinely losing **2** book prices a tick into a reported
+**23**. `lost_books` is the total, `lost_books_now` is the rate, and they are
+different questions.
+
+**Same report, one heading covering two different facts.** `UnresolvedTeam.
+confident` is False both for a suffix match and for *no match at all*, so
+bundesliga printed *"2 match only at the END of the name, and A PERSON MUST READ
+THEM. 'AC Milan' over 'milan' is right"* above two rows reading `archive slug
+None` — a human asked to adjudicate a merge nobody proposed, and the count of
+real judgment calls inflated by rows that are not judgment calls. Three groups
+now, and the third uses `UnresolvedTeam.line`, which already said exactly the
+right thing and was bypassed by a local f-string.
+
+**The residue shape is now three for three.** The fixture-to-prediction
+conversion divided by dead keys; the recommendation panel ranked dead keys; the
+split report counted dead keys. Every time, a denominator that includes rows no
+provider has written to since the aliases landed, in a different reader.
+`reconcile` names them, and the quarantine decision is still the user's.
+
 ### Known issues — open
 
-**Team aliases: 42 clubs had no archive history and now 2 do** (Elversberg,
-genuinely promoted). What remains needing a human is smaller than it was: (2026-08-26). `reconcile <league>` lists them,
-and it now lists ONLY those: a name already aliased is resolved through the
-registry before being reported, so the fix does not keep asking to be applied.
+**Team aliases: one club left, and it is Elversberg.** Re-measured across all
+nine leagues on 2026-08-27 after `reconcile` learned to count fixtures rather
+than pairs — the figures this block used to carry (26 suffix mismatches, 12
+split fixtures needing a canonical) are **stale and were an order of magnitude
+too large**. What is actually outstanding:
 
-- **26 archive mismatches that match only at the END of the name.** `AC Milan`
-  over `milan` is right; `Espanyol Barcelona` over `barcelona` merges two clubs
-  forever. Nothing but knowing football separates them, so nothing is suggested.
-- **12 split fixtures where NEITHER spelling is in the archive** — promoted
-  clubs like Elversberg and Paderborn. A canonical name has to be chosen before
-  they can merge, and choosing one decides event identity for every row after.
+| | |
+|---|---|
+| leagues with any unresolved club spelling | **1** (bundesliga) |
+| archive mismatches that match only at the END | **0** |
+| clubs with no archive counterpart at all | **2** — `Elversberg` and `SV 07 Elversberg` |
+| fixtures still splitting on the most recent tick | **2**, both theirs |
+| book prices lost per tick | **2** |
 
-Until they are resolved those fixtures keep losing one book from the consensus,
-and any prediction on them cannot settle. Nothing is guessed in the meantime,
-which is the intended behaviour rather than a workaround.
+**It is one club under two live spellings, and neither is in the archive**, so
+no canonical can be derived — choosing one decides event identity for every row
+after it. The bundesliga 2026/27 file is not published yet (HTTP 300, recorded
+above), and the current-season backfill is what will produce a counterpart; the
+right move is to wait for it rather than to guess ahead of it.
+
+The cost of waiting is now measured rather than feared: **2 book prices a tick**
+out of 20 on the affected fixtures, and predictions logged under the losing
+spelling cannot settle. Nothing is guessed in the meantime, which is the
+intended behaviour rather than a workaround.
 
 **Stored events under superseded keys are not deleted.** Applying the aliases
 made ~100 existing rows rebuild to a different key; `reconcile --quarantine`
