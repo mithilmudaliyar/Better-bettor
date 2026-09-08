@@ -233,7 +233,7 @@ def test_the_model_is_never_given_the_closing_price_it_is_scored_against():
 
 def test_one_observation_per_priced_outcome_per_tested_match():
     sample = rows(500)
-    edges, drifts, vigs = collect(sample, folds=2)
+    edges, drifts, vigs, _blind = collect(sample, folds=2)
     assert len(edges) == len(drifts) == len(vigs)
     assert edges, "the walk-forward must reach a test fold"
     # Three outcomes per match, and only matches after the training minimum.
@@ -241,8 +241,72 @@ def test_one_observation_per_priced_outcome_per_tested_match():
     assert len(edges) < 3 * len(sample)
 
 
+def _with_consensus(rows_, *, priced_from):
+    """Give the last rows a cross-book consensus and leave the early ones blank.
+
+    The archive's shape: results from 2005, h2h prices from 2012, totals from
+    2019 - so an early walk-forward fold trains on rows where the price column
+    has no observed value anywhere.
+    """
+    out = []
+    for i, row in enumerate(rows_):
+        features = dict(row.features)
+        for name in ("home", "draw", "away"):
+            # Present and None before the price era, never absent: that is what
+            # `build_features` writes, and `_feature_names` takes the model's
+            # columns from the first row - an omitted key would not be a blind
+            # column, it would be no column at all.
+            features[f"consensus_prob_{name}"] = (
+                features[f"market_prob_{name}"] if i >= priced_from else None
+            )
+        out.append(
+            FeatureRow(
+                event_key=row.event_key, league_key=row.league_key,
+                kickoff=row.kickoff, home_team=row.home_team,
+                away_team=row.away_team, features=features, label=row.label,
+            )
+        )
+    return out
+
+
+def test_edges_from_a_fold_that_never_saw_a_price_are_counted_and_stated():
+    """Section 19's PRIMARY criterion, measured partly by a price-blind model.
+
+    sklearn's imputer DROPS a column with no observed value in the training
+    window, so the fold predicts off whatever is left while appearing to use a
+    price - and `clv` pooled those edges into the interval the gate promotes
+    on, saying nothing. `backtest` was taught to report exactly this and `clv`
+    was not. Measured on the live archive 2026-08-27: h2h 0 of 4 folds, totals
+    **3 of 4 on every one of nine leagues**, carrying 25-35% of the scored
+    outcomes.
+    """
+    # MIN_TRAIN_ROWS is 380, so the first fold trains entirely on
+    # rows written before the price era.
+    blind_rows = _with_consensus(rows(800), priced_from=500)
+
+    report = report_for(blind_rows, league_key="epl", folds=4)
+
+    assert report.blind.any
+    assert 0 < report.blind.outcomes < report.observations
+    assert "consensus_prob_home" in report.blind.columns
+    out = render(report)
+    assert "were scored by a fold whose" in out
+    assert "never saw a price" in out
+
+
+def test_a_measurement_with_nothing_blind_says_nothing_about_it():
+    """A clean run must not print "0 outcomes came from a blind model", which
+    reads as a caveat rather than as its absence."""
+    priced = _with_consensus(rows(600), priced_from=0)
+
+    report = report_for(priced, league_key="epl", folds=4)
+
+    assert not report.blind.any
+    assert "never saw a price" not in render(report)
+
+
 def test_the_vig_is_carried_per_outcome_not_per_match():
-    _edges, _drifts, vigs = collect(rows(500), folds=2)
+    _edges, _drifts, vigs, _blind = collect(rows(500), folds=2)
     measured = [v for v in vigs if not math.isnan(v)]
     assert measured
     # 5% overround shared across the three outcomes of a match odds market.

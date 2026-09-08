@@ -48,6 +48,27 @@ STD_TOLERANCE = 1e-12
 
 
 @dataclass(frozen=True)
+class BlindTraining:
+    """Outcomes scored by a fold whose training window carried no price column.
+
+    An absent column is not a weak one: sklearn's imputer drops it, so the
+    fold's model predicts off whatever is left while appearing to use a price.
+    `backtest` prints this; `clv` did not, and `clv` is what Section 19 grades
+    a promotion on.
+
+    Zero outcomes is a measurement, not a default - every field defaults to the
+    "nothing was blind" case so an old report reads as clean only when it is.
+    """
+
+    outcomes: int = 0
+    columns: tuple[str, ...] = ()
+
+    @property
+    def any(self) -> bool:
+        return self.outcomes > 0
+
+
+@dataclass(frozen=True)
 class ClvReport:
     league_key: str
     market_key: str
@@ -68,6 +89,8 @@ class ClvReport:
     # us by less than the margin we paid to enter is a real signal that still
     # loses money, and "the interval excludes zero" says nothing about which.
     vig_per_outcome: float | None = None
+    #: How much of this measurement came from a model that never saw a price.
+    blind: BlindTraining = BlindTraining()
 
     @property
     def drift_covers_the_vig(self) -> bool | None:
@@ -141,10 +164,29 @@ def collect(
     edges: list[float] = []
     drifts: list[float] = []
     vigs: list[float] = []
+    # Outcomes scored by a fold whose training window carried no price at all,
+    # and which columns were missing. See `blind` below.
+    blind_outcomes = 0
+    blind_columns: set[str] = set()
     cuts = np.linspace(MIN_TRAIN_ROWS, len(ordered), folds + 1).astype(int)
     for start, end in itertools.pairwise(cuts):
         if end <= start or start < MIN_TRAIN_ROWS:
             continue
+        # The archive's RESULTS start in 2005 and its PRICES do not - h2h in
+        # 2012, totals in 2019 - so an early fold can train on rows where
+        # `consensus_prob_*` has no observed value anywhere. sklearn's imputer
+        # then DROPS the column and says so in a warning nobody reads, and the
+        # fold's model predicts with no price while its edges are pooled into
+        # the interval the gate promotes on. `backtest` was taught to report
+        # exactly this and `clv` was not - and `clv` is Section 19's PRIMARY
+        # criterion. Measured 2026-08-27: h2h 0 of 4 folds, totals **3 of 4 on
+        # every league**, carrying 25-35% of each league's scored outcomes.
+        blind = [
+            n
+            for j, n in enumerate(names)
+            if n.startswith("consensus_prob_") and bool(np.isnan(x[:start, j]).all())
+        ]
+        before = len(edges)
         model = _fit(x[:start], y[:start], seed=seed)
         predicted = model.predict_proba(x[start:end])
         for row, probs in zip(ordered[start:end], predicted, strict=True):
@@ -163,7 +205,10 @@ def collect(
                     float("nan") if overround is None
                     else float(overround) / len(definition.outcomes)
                 )
-    return edges, drifts, vigs
+        if blind:
+            blind_outcomes += len(edges) - before
+            blind_columns.update(blind)
+    return edges, drifts, vigs, BlindTraining(blind_outcomes, tuple(sorted(blind_columns)))
 
 
 def report_for(
@@ -174,7 +219,7 @@ def report_for(
     folds: int = 4,
     edge_threshold: float = DEFAULT_EDGE_THRESHOLD,
 ) -> ClvReport:
-    edges, drifts, vigs = collect(rows, market=market, folds=folds)
+    edges, drifts, vigs, blind = collect(rows, market=market, folds=folds)
     correlation, mean_drift, beat_rate, drift_sd, picks = measure(
         edges, drifts, edge_threshold=edge_threshold
     )
@@ -194,7 +239,31 @@ def report_for(
         beat_rate=beat_rate,
         drift_sd=drift_sd,
         vig_per_outcome=vig,
+        blind=blind,
     )
+
+
+def blind_note(report: ClvReport) -> list[str]:
+    """The paragraph `backtest` prints and `clv` did not.
+
+    Empty when nothing was blind, so a clean run says nothing rather than
+    saying "0 outcomes came from a blind model", which reads as a caveat.
+    """
+    if not report.blind.any:
+        return []
+    share = report.blind.outcomes / report.observations if report.observations else 0.0
+    columns = ", ".join(report.blind.columns)
+    return [
+        "",
+        (
+            f"  {report.blind.outcomes} of {report.observations} outcome(s) "
+            f"({share:.0%}) were scored by a fold whose"
+        ),
+        f"  training window had no observed value for {columns}.",
+        "  An absent column is not a weak one - sklearn drops it, so those",
+        "  edges come from a model that never saw a price. This is Section 19's",
+        "  PRIMARY criterion, so it is stated rather than left in a warning.",
+    ]
 
 
 def render(report: ClvReport, *, family_size: int = 1) -> str:
@@ -212,7 +281,7 @@ def render(report: ClvReport, *, family_size: int = 1) -> str:
             "  opening and a closing price for enough outcomes. Section 19 then",
             "  requires a STRICTER substitute bar, never a waived criterion.",
         ]
-        return "\n".join(lines)
+        return "\n".join(lines + blind_note(report))
 
     lines += [
         f"  model edge vs line  correlation {report.correlation:+.4f}",
@@ -220,7 +289,7 @@ def render(report: ClvReport, *, family_size: int = 1) -> str:
     ]
     if report.mean_drift_on_picks is None:
         lines.append("  no outcome cleared the edge threshold — nothing to grade")
-        return "\n".join(lines)
+        return "\n".join(lines + blind_note(report))
 
     lines += [
         f"  mean drift on picks {report.mean_drift_on_picks:+.5f} probability points",
@@ -257,7 +326,7 @@ def render(report: ClvReport, *, family_size: int = 1) -> str:
         "  A coin flip beats the line 50% of the time. What matters is whether",
         "  the drift is large enough to pay for the spread it was taken across.",
     ]
-    return "\n".join(lines)
+    return "\n".join(lines + blind_note(report))
 
 
 

@@ -418,6 +418,17 @@ def clv_inputs_for(
         f"archive, {report.observations} outcomes over {len(matches)} matches, "
         f"walk-forward"
     )
+    if report.blind.any:
+        # The provenance string is the gate's one chance to qualify a number it
+        # is about to promote on. `clv` pools edges from folds whose training
+        # window carried no price column - 3 of 4 folds on totals in every
+        # league, 25-35% of the scored outcomes - and until this line the gate
+        # printed the total with no hint that a third of it came from a model
+        # that never saw a price.
+        window += (
+            f"; {report.blind.outcomes} of them from folds trained without "
+            f"{', '.join(report.blind.columns)}"
+        )
     return (
         report.beat_rate,
         report.interval(family_size),
