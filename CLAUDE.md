@@ -2472,6 +2472,108 @@ split report counted dead keys. Every time, a denominator that includes rows no
 provider has written to since the aliases landed, in a different reader.
 `reconcile` names them, and the quarantine decision is still the user's.
 
+### Four more from a sweep for uninvoked callables, and one from the gate's own stderr
+
+The recurring rule — *a guard described but not invoked is indistinguishable
+from a guard that found nothing* — was run as a **sweep** rather than as a
+maxim: every public callable in `src/` that nothing outside its own module
+names. It had already found `explain` and `unresolved_team_names` by accident;
+run deliberately it found four more, and one of them is the most consequential
+version of the shape so far.
+
+**1. Section 10 decided which model drives picks, and nothing read the
+decision.** `db.current_champion` says, in its own first line, *"the version
+currently driving picks"*. It has **no caller anywhere in the package** — not
+one, tests included.
+
+So the loop is complete except at the end. `champion retrain --apply` grades a
+challenger with a paired bootstrap, promotes it, and writes `model_versions`
+with its spec. `predict` then calls `_fit(x, y, seed=0)` on the whole archive —
+which equals `CHAMPION_SPEC` by coincidence rather than by reference — and
+would go on doing so after every promotion, forever.
+
+**Nothing has been mispredicted**, because nothing has ever been promoted. The
+failure was one `--apply` away, and it would have looked like a model change
+that had happened: a new champion in the audit trail, a version string in the
+review, and identical predictions. *A promotion nothing acts on cannot be told
+from one that was never made.*
+
+`champion.spec_for` is the missing caller. Three states, and the middle one is
+the point: no promotion is `CHAMPION_SPEC` with version None ("never graded",
+not "the default was chosen"); a promotion is its stored spec; and a champion
+whose spec was never stored **raises**, because falling back to the default
+would claim the promoted model *was* the default.
+
+**2. The watchdog readout always exited 0, whatever it printed.**
+`Status.is_healthy` exists, carries exactly the right tri-state (PAUSED counts
+as healthy), and had no caller. `service status` printed DEAD and returned 0 —
+so the one component whose entire job is to be checkable could be checked by
+nothing but a human reading it. No supervisor, no scheduled task, no `||`.
+
+**Two existing assertions had to change, and they are the evidence**: they
+pinned `main(["status"]) == 0` on the FAILING case *and* on the DEAD case, and
+passed throughout, certifying the exit code that hid the fault.
+
+**3. A dead duplicate of the multiple-comparisons family size, whose test
+pinned 18.** `paper.searched_family_size(leagues, markets)` and
+`gate.family_size_for(registry)` are the same arithmetic and only one is
+called. The dead one's test asserts `== 18`, which was the family size until
+Asian handicap joined `MARKETS` and made it **27**. The live count moved, the
+dead one's test stayed green, and a reader grepping for the family size finds a
+passing test certifying a number the system no longer uses. Deleted.
+
+**4. And one found by reading the gate's stderr rather than its stdout: a third
+of every totals CLV number comes from a model that never saw a price.**
+`gate epl` emitted the raw sklearn warning that CLAUDE.md records `backtest`
+being taught to report itself:
+
+```
+UserWarning: Skipping features without any observed values: [0 1]
+```
+
+Indices 0 and 1 are `consensus_prob_over/under`. The archive's **results** start
+in 2005 and its **prices** do not — h2h in 2012, totals in 2019 — so an early
+walk-forward fold trains on rows where the price column has no observed value
+anywhere. sklearn's imputer DROPS it, and the fold predicts off what is left
+while appearing to use a price.
+
+| market | blind folds | scored outcomes from a blind model |
+|---|---|---|
+| h2h | **0 of 4**, every league | 0% |
+| totals | **3 of 4**, every league | **25–35%** |
+
+**Every totals CLV interval in this file is between a quarter and a third
+produced by a price-blind model**, and the gate printed "CLV measured on
+archive, 4906 outcomes over 7990 matches, walk-forward" with no qualification.
+`backtest` says it; `clv` — Section 19's *primary* criterion — did not.
+
+Reported rather than dropped, the same choice `backtest` made: an absent column
+is not a weak one. The note appears at every return path in `clv render`,
+including the not-measurable one, and the gate's provenance string — which its
+own docstring calls "not decoration" — now names the columns and the count.
+
+**The test fixture is the instructive part.** `_feature_names` takes the
+model's columns from `rows[0].features`, so a price key *omitted* before the
+price era is not a blind column — it is no column at all. `build_features`
+writes the key with None, and the fixture had to as well; otherwise the test
+would have passed by never creating the condition it was written to catch.
+
+**And two things confirmed rather than broken, both worth recording because
+they were suspected:**
+
+- **The current-season backfill is faithful.** `la_liga` shows 0 settled while
+  `epl` shows 6, which looks like the settlement defect returning. It is not:
+  probed against football-data directly, SP1/E0/I1 for 2627 return 16/10/10
+  rows with the latest at **24/08/2026**, and the archive holds exactly those.
+  D1 still returns HTTP 300. The publisher is where the data stops.
+- **So the settlement lag is the publisher's, and it is days.** Fixtures played
+  on 2026-08-25 and 2026-08-26 were unpublished on 2026-08-27. CLAUDE.md's
+  Phase A projection lists settlement lag as an unmeasured caveat pushing
+  right; it is now bounded below at **2–3 days**, and the pattern (published
+  through Sunday, midweek fixtures missing) suggests batch updates rather than
+  a fixed delay. Phase A exits on *resolved* predictions, so this is a constant
+  offset on every row of that table.
+
 ### Known issues — open
 
 **Team aliases: one club left, and it is Elversberg.** Re-measured across all
