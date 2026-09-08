@@ -93,6 +93,50 @@ class ModelSpec:
 CHAMPION_SPEC = ModelSpec()  # expanding window: what the backtest has always used
 
 
+def spec_for(conn, league_key: str, market_key: str) -> tuple[ModelSpec, str | None]:
+    """The spec currently driving picks for this market, and its version.
+
+    **This function is why `model_versions` exists.** Promotion wrote the table
+    and `db.current_champion` read it, and `current_champion` had no caller at
+    all - so a promoted challenger was recorded as champion and the live loop
+    went on fitting the default forever. Section 10's stated job is deciding
+    which MODEL drives picks, and the decision was inert: not wrong, just
+    disconnected. Nothing has ever been promoted, so nothing has been
+    mispredicted - the failure was one `--apply` away, and it would have looked
+    like a model change that had happened.
+
+    No promotion means CHAMPION_SPEC and a version of None, and the two are
+    reported apart: "the default, never graded" is not "the default, promoted".
+    """
+    current = db.current_champion(conn, league_key, market_key)
+    if current is None:
+        return CHAMPION_SPEC, None
+    version, _recorded_at, _reason = current
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT spec FROM model_versions WHERE version = %s "
+            "ORDER BY recorded_at DESC LIMIT 1",
+            (version,),
+        )
+        row = cur.fetchone()
+    if row is None or row[0] is None:
+        # A champion whose spec was not stored cannot be reproduced, and
+        # guessing the default would silently claim it was the default.
+        raise ValueError(
+            f"champion {version!r} for {league_key}/{market_key} has no stored "
+            "spec, so the model driving picks cannot be reconstructed"
+        )
+    stored = row[0] if isinstance(row[0], dict) else json.loads(row[0])
+    return (
+        ModelSpec(
+            window=stored.get("window"),
+            seed=stored.get("seed", 0),
+            calibrate=stored.get("calibrate", False),
+        ),
+        version,
+    )
+
+
 @dataclass(frozen=True)
 class Verdict:
     """The outcome of one champion-versus-challenger comparison."""

@@ -32,6 +32,7 @@ from pathlib import Path
 import numpy as np
 from dotenv import load_dotenv
 
+from better_bettor import champion
 from better_bettor.backtest import _feature_names, _fit, _value
 from better_bettor.canonical import board_from_rows
 from better_bettor.features import (
@@ -271,8 +272,25 @@ def run(
         ]
 
     y = np.array([definition.labels.index(r.label) for r in training])
-    model = _fit(x, y, seed=0)
-    version = model_version(market, len(training), max(r.kickoff for r in training))
+    # Section 10 decides which model drives picks, and until this line nothing
+    # read that decision: `model_versions` was written by promotion and
+    # `db.current_champion` had no caller anywhere. The default was fitted
+    # forever regardless of what had been promoted.
+    spec, champion_version = champion.spec_for(conn, league_key, market)
+    lo = 0 if spec.window is None else max(0, len(x) - spec.window)
+    if lo:
+        # `build_features` walks in kickoff order, so the tail is the recent
+        # window - the same slice `champion._fit_spec` grades.
+        notes.append(
+            f"champion {champion_version} fits a {spec.window}-row rolling "
+            f"window: {len(x) - lo} of {len(x)} training rows"
+        )
+    elif champion_version is not None:
+        notes.append(f"champion {champion_version}: {spec.describe()}")
+    model = _fit(x[lo:], y[lo:], seed=spec.seed, calibrate=spec.calibrate)
+    version = champion_version or model_version(
+        market, len(training) - lo, max(r.kickoff for r in training)
+    )
 
     fixtures = db.load_upcoming_fixtures(conn, league_key, within_hours=horizon_hours)
     if not fixtures:

@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 import numpy as np
 import pytest
 
+from better_bettor import champion
 from better_bettor.champion import (
     CHAMPION_SPEC,
     MAX_CONSECUTIVE_FAILURES,
@@ -28,6 +29,8 @@ from better_bettor.champion import (
     version_of,
 )
 from better_bettor.features import FeatureRow
+
+NOW = datetime(2026, 8, 27, tzinfo=UTC)
 
 START = datetime(2020, 1, 1, 15, 0, tzinfo=UTC)
 
@@ -266,6 +269,79 @@ class FakeConn:
 
     def commit(self):
         self.commits += 1
+
+
+class SpecConn:
+    """A connection that answers exactly the one query `spec_for` runs."""
+
+    def __init__(self, spec):
+        self._spec = spec
+
+    def cursor(self):
+        conn = self
+
+        class Cur:
+            def __enter__(self_inner):
+                return self_inner
+
+            def __exit__(self_inner, *_):
+                return False
+
+            def execute(self_inner, *_a, **_kw):
+                return None
+
+            def fetchone(self_inner):
+                return None if conn._spec is None else (conn._spec,)
+
+        return Cur()
+
+
+def test_with_nothing_promoted_the_default_spec_drives_picks_and_says_so(monkeypatch):
+    """None is "never graded", not "the default was chosen"."""
+    monkeypatch.setattr(
+        "better_bettor.champion.db.current_champion", lambda *_a: None
+    )
+
+    spec, version = champion.spec_for(SpecConn(None), "epl", "h2h")
+
+    assert spec == champion.CHAMPION_SPEC
+    assert version is None
+
+
+def test_a_promoted_champion_is_what_predict_fits(monkeypatch):
+    """`model_versions` was written by promotion and read by nothing.
+
+    `db.current_champion` - whose own docstring says "the version currently
+    driving picks" - had no caller anywhere in the package, so a promoted
+    challenger was recorded as champion and the loop kept fitting the default.
+    Nothing has ever been promoted, so nothing was mispredicted; the failure
+    was one `--apply` away and would have looked like a change that happened.
+    """
+    monkeypatch.setattr(
+        "better_bettor.champion.db.current_champion",
+        lambda *_a: ("logreg-totals-roll2800", NOW, "beat champion"),
+    )
+
+    spec, version = champion.spec_for(
+        SpecConn('{"window": 2800, "seed": 3, "calibrate": true}'), "la_liga", "totals"
+    )
+
+    assert spec == ModelSpec(window=2800, seed=3, calibrate=True)
+    assert version == "logreg-totals-roll2800"
+
+
+def test_a_champion_with_no_stored_spec_refuses_rather_than_assuming_the_default(
+    monkeypatch,
+):
+    """Falling back to CHAMPION_SPEC would claim the promoted model WAS the
+    default. An unreproducible champion is insufficient data (Section 2)."""
+    monkeypatch.setattr(
+        "better_bettor.champion.db.current_champion",
+        lambda *_a: ("logreg-mystery", NOW, "beat champion"),
+    )
+
+    with pytest.raises(ValueError, match="no stored spec"):
+        champion.spec_for(SpecConn(None), "epl", "h2h")
 
 
 @pytest.fixture
