@@ -350,6 +350,40 @@ def test_an_edge_a_hair_under_the_floor_does_not_state_its_own_contradiction():
     assert "is below" not in a.reason
 
 
+def test_a_number_that_is_not_the_number_shown_last_time_says_so():
+    """Section 16 requires a changed figure to be explained, not just displayed.
+
+    `explain.describe_shift` was written and tested for exactly this and had no
+    caller, and the per-tick dedupe here threw away the only evidence a move
+    had happened - it keeps the newest row per outcome and discarded the rest.
+    On the live board this surfaces 173 moves across nine leagues, including
+    an outcome that went 48.3% -> 61.6% between two ticks with nothing saying
+    it had moved.
+    """
+    rows = [
+        open_row("Under", at=1, model=0.483, market_key="totals"),
+        open_row("Under", at=2, model=0.616, market_key="totals"),
+    ]
+
+    picks = picks_from_open(rows, [])
+
+    assert len(picks) == 1
+    assert "moved up from 48.3% to 61.6%" in picks[0].shift
+    assert "moved up from 48.3% to 61.6%" in render(picks)
+
+
+def test_a_pick_seen_once_or_barely_moved_carries_no_shift_line():
+    """One observation is not a move, and a rounding-sized wobble is not news.
+    Both would put a sentence under every pick that says nothing."""
+    once = picks_from_open([open_row("Home", at=1, model=0.50)], [])
+    assert once[0].shift is None
+
+    steady = picks_from_open(
+        [open_row("Home", at=1, model=0.500), open_row("Home", at=2, model=0.502)], []
+    )
+    assert steady[0].shift is None
+
+
 def test_a_candidate_carries_how_old_the_price_it_quotes_is():
     """Keeping the newest of several stale rows does not make any of them fresh.
 

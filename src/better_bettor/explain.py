@@ -323,6 +323,16 @@ def _join(clauses: list[str]) -> str:
 # --------------------------------------------------------------------------
 
 
+# Below this, a move is rounding rather than news. Exported so a caller can ask
+# "did this move at all" without re-deciding the threshold and drifting from it.
+SHIFT_FLOOR = 0.005
+
+
+def moved(before: float | None, after: float) -> bool:
+    """Whether `describe_shift` would report a move rather than "unchanged"."""
+    return before is not None and abs(after - before) >= SHIFT_FLOOR
+
+
 def describe_shift(
     outcome: str, before: float, after: float, *, news: str | None = None
 ) -> str:
@@ -334,7 +344,7 @@ def describe_shift(
     one that stops a reader inferring an injury that was never reported.
     """
     delta = after - before
-    if abs(delta) < 0.005:
+    if abs(delta) < SHIFT_FLOOR:
         return f"{outcome} unchanged at {after:.1%}."
     moved = "up" if delta > 0 else "down"
     if news:

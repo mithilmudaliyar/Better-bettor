@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 
+from better_bettor import explain
 from better_bettor.buckets import DEFAULT_BUCKETS, BucketStats, bucket_for
 
 # Edge over the de-vigged market, in probability points. Configurable, and a
@@ -202,6 +203,9 @@ class RankedPick:
     #: Hours between the observation this pick quotes and now. None means it
     #: was not measured, which is not the same as fresh - see `_seen`.
     seen_hours_ago: float | None = None
+    #: Section 16's account of why this number is not the number shown last
+    #: time, or None when there was no previous observation or it did not move.
+    shift: str | None = None
 
     @property
     def sort_key(self) -> tuple[int, float]:
@@ -264,6 +268,8 @@ def render(picks: list[RankedPick], *, top_n: int = DEFAULT_TOP_N) -> str:
             f"{p.assessment.tier:<18}{_seen(p.seen_hours_ago)}"
         )
         lines.append(f"      {p.assessment.reason}")
+        if p.shift:
+            lines.append(f"      {p.shift}")
 
     top = best_bets(picks, top_n=top_n)
     lines += ["", f"Best bets right now (top {top_n})", ""]
@@ -341,6 +347,11 @@ def picks_from_open(
     now = now or datetime.now(UTC)
     resolve = resolve_event_key or (lambda row: row["event_key"])
     newest: dict[tuple[str, str, str], dict] = {}
+    # The observation before the newest, kept rather than discarded: Section 16
+    # requires a number that is not the number shown last time to SAY so, and
+    # `explain.describe_shift` - written and tested for exactly this - had no
+    # caller. The dedupe above threw away the only evidence a move had happened.
+    previous: dict[tuple[str, str, str], dict] = {}
     for row in rows:
         kickoff = row.get("commence_time")
         if kickoff is None or kickoff <= now:
@@ -348,18 +359,33 @@ def picks_from_open(
         key = (resolve(row), row["market_key"], row["outcome_name"])
         seen = newest.get(key)
         if seen is None or row["predicted_at"] > seen["predicted_at"]:
+            if seen is not None:
+                previous[key] = seen
             newest[key] = row
+        elif (
+            key not in previous
+            or row["predicted_at"] > previous[key]["predicted_at"]
+        ):
+            previous[key] = row
 
     picks: list[RankedPick] = []
     for (event_key, market_key, outcome_name), row in newest.items():
         price = float(row["odds_at_prediction"])
         market_probability = row.get("market_probability")
+        probability = float(row["predicted_probability"])
+        before = previous.get((event_key, market_key, outcome_name))
+        was = None if before is None else float(before["predicted_probability"])
         picks.append(
             RankedPick(
                 seen_hours_ago=(now - row["predicted_at"]).total_seconds() / 3600,
                 label=f"{event_key} {outcome_name} ({market_key})",
+                shift=(
+                    explain.describe_shift(outcome_name, was, probability)
+                    if explain.moved(was, probability)
+                    else None
+                ),
                 assessment=assess(
-                    probability=float(row["predicted_probability"]),
+                    probability=probability,
                     price=price,
                     market_probability=(
                         None if market_probability is None else float(market_probability)
