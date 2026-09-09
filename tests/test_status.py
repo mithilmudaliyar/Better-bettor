@@ -196,3 +196,28 @@ def test_roi_still_counts_every_staked_row():
     assert status.settled == 1  # one outcome observed
     assert status.staked_bets == 2  # two real bets
     assert status.roi == pytest.approx((45.0 - 20.0) / 20.0)
+
+
+def test_the_last_observation_of_each_outcome_is_reported_beside_the_first():
+    """Phase A grades the first; the gap says how much the model moved.
+
+    Coventry City's Draw went 0.639 -> 0.267 on one fixture the moment the
+    current-season backfill gave a promoted club its history, against a market
+    that moved 0.003 - and Phase A grades the 0.639. Across the live ledger,
+    7.2% of consecutive observation pairs moved the model by 5+ probability
+    points while the market's median move on those pairs was 0.23 of a point.
+    Without both numbers, a market held back by calibration cannot be told
+    apart from one that has already been repaired.
+    """
+    fixture = "epl:2026-01-01:coventrycity:hullcity"
+    early = settled(0.90, Result.LOST.value, event=fixture)
+    late = settled(0.10, Result.LOST.value, event=fixture)
+
+    status = status_of([early, late])
+
+    assert status.settled == 1, "still one observation, not two"
+    assert status.calibration_error is not None
+    assert status.calibration_error_latest is not None
+    assert status.calibration_error > status.calibration_error_latest, (
+        "0.90 on a loss is worse calibrated than 0.10 on a loss"
+    )

@@ -49,6 +49,9 @@ class MarketStatus:
     hit_rate: float | None
     roi: float | None
     calibration_error: float | None
+    #: The same statistic on the LAST observation of each outcome. Phase A is
+    #: not graded on it; the gap says how much the model moved mid-sample.
+    calibration_error_latest: float | None
     bankroll: float | None
     assessment: PhaseAssessment
     progress: float
@@ -94,6 +97,39 @@ def first_observation_per_outcome(rows: list[dict]) -> list[dict]:
     return list(seen.values())
 
 
+def last_observation_per_outcome(rows: list[dict]) -> list[dict]:
+    """One row per outcome - the LAST time it was predicted.
+
+    Reported ALONGSIDE the first, never instead of it. Phase A is graded on the
+    first, for the reason above; the gap between the two calibration numbers is
+    a measurement in its own right, and it is the one this project needs most:
+    **it says how much the model changed while the sample was being collected.**
+
+    That is not hypothetical here. Coventry City's Draw went 0.639 -> 0.267 on
+    one fixture the moment the current-season backfill gave a promoted club its
+    history, against a market that moved 0.003 - and Phase A will grade the
+    0.639. Across the live ledger, 7.2% of consecutive observation pairs moved
+    the model by 5+ probability points while the market's median move on those
+    same pairs was 0.23 of a point.
+
+    **The gap measures movement, not improvement, and the live board says so.**
+    On epl/h2h's first six settled outcomes it reads 0.0351 against 0.1037 -
+    the re-observed number is WORSE. At six outcomes both are noise, which is
+    the point of printing them side by side rather than printing whichever is
+    kinder: a difference that large on a sample that small is a statement about
+    the sample.
+
+    Grading on the first stays right - it is the prediction the system would
+    have acted on. What a reader gains is the ability to tell "this model
+    cannot calibrate" from "this model moved a lot while the ledger was being
+    filled", and only the second of those is fixed by waiting.
+    """
+    seen: dict[tuple[str, str | None, str], dict] = {}
+    for row in rows:
+        seen[(row["event_key"], row.get("market_key"), row["outcome_name"])] = row
+    return list(seen.values())
+
+
 def summarize(
     rows: list[dict],
     *,
@@ -133,6 +169,12 @@ def summarize(
             for row in observed
         ]
     )
+    latest_error = calibration_error(
+        [
+            (float(row["predicted_probability"]), Result(row["result"]))
+            for row in last_observation_per_outcome(rows)
+        ]
+    )
 
     return MarketStatus(
         league_key=league_key,
@@ -144,6 +186,7 @@ def summarize(
         hit_rate=hit_rate,
         roi=roi,
         calibration_error=error,
+        calibration_error_latest=latest_error,
         bankroll=bankroll,
         assessment=assess_phase_a(
             started_at=entered_at,
@@ -226,6 +269,25 @@ def render(status: MarketStatus | None, *, league_key: str, market_key: str) -> 
                   "  hit rate         not measurable — nothing has settled"),
         _measured(status.calibration_error, "  calibration      {:.4f}",
                   "  calibration      not measurable — too few resolved predictions"),
+        # Phase A grades the first observation of each outcome. Printing the
+        # last one beside it is not a second opinion on the same number - it is
+        # how much the model moved while the sample was being collected, which
+        # is the difference between "this model cannot calibrate" and "this
+        # model has since been repaired and the ledger still holds the old
+        # prediction". Omitted when the two agree, which needs no line.
+        *(
+            []
+            if status.calibration_error is None
+            or status.calibration_error_latest is None
+            or abs(status.calibration_error_latest - status.calibration_error) < 5e-5
+            else [
+                (
+                    f"  ...re-observed   {status.calibration_error_latest:.4f}"
+                    "  (the last observation of each outcome, NOT what Phase A"
+                    " grades — the gap is how much the model moved mid-sample)"
+                )
+            ]
+        ),
         _measured(status.roi, "  unit ROI         {:+.2%}",
                   "  unit ROI         none — no prediction carried a stake"),
         _measured(status.bankroll, "  bankroll         {:.2f}",
