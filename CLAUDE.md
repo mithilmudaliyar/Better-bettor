@@ -2574,6 +2574,84 @@ they were suspected:**
   a fixed delay. Phase A exits on *resolved* predictions, so this is a constant
   offset on every row of that table.
 
+### 173 numbers had changed since the last tick, and the model moved 20x more than the market
+
+**Section 16's last uninvoked piece.** `explain.describe_shift` — "why this
+number is not the number shown last time" — was written, tested, and called by
+nothing. The reason it had no natural caller is the interesting half: the only
+place holding both numbers is `picks_from_open`, whose entire job is to throw
+the older one away. The per-tick dedupe is correct for ranking and destroys the
+evidence that anything moved.
+
+Keeping the runner-up costs one dict, and the live board immediately produced
+**173 moves across nine leagues**:
+
+```
+Under moved up from 48.3% to 61.6%; no validated news update is attached to
+this change, so the cause is the price and feature refresh rather than team news.
+```
+
+**Then the obvious question — is a 13-point move between two ticks normal? —
+turned out to be worth asking.** Measured over every consecutive pair of
+observations of one outcome in the live ledger:
+
+| | median | p90 | max |
+|---|---|---|---|
+| model \|Δp\| | 0.0017 | **0.0220** | **0.3714** |
+| market \|Δp\| | 0.0007 | 0.0043 | 0.0642 |
+
+**7.2% of pairs move the model by 5+ probability points, and on those the
+market's median move is 0.23 of a point.** Five times the market's spread at
+p90 and a maximum of 37 points against 6.
+
+**And every one of the largest is this week's own repairs, visible from the
+outside for the first time:**
+
+```
+epl:2026-08-29:coventrycity:hullcity Draw
+  model 0.639 -> 0.267   market 0.267 -> 0.270
+  version logreg-h2h-n7809-through20260524 -> ...-n7818-through20260824
+```
+
+Coventry are promoted. The model called the draw at 63.9% while its features
+were imputed, and landed on the market's own number to three decimals the
+moment the current-season backfill gave the club a history. So the measurement
+is dominated by the fixes rather than by intrinsic instability — **which is
+itself the finding**, because of what Phase A does with it.
+
+**Phase A grades the EARLIEST observation, so the repairs do not reach the
+sample that decides promotion.** That decision is right — the earliest is the
+prediction the system would have acted on — and it means the ledger Phase A
+exits on is systematically pre-repair, on a week in which eight model-affecting
+defects were fixed. Nothing could see the size of that.
+
+`status` now prints the same calibration statistic on the LAST observation of
+each outcome whenever the two differ. Not a second opinion on one number: **the
+gap is the measurement**, and it separates "this model cannot calibrate" from
+"this model moved a lot while the ledger was being filled" — only the second of
+which is fixed by waiting.
+
+**The first live run made the honest point immediately:** epl/h2h reads
+**0.0351 first and 0.1037 re-observed** — the later number is *worse*. At six
+settled outcomes both are noise, which is precisely why they are printed side
+by side rather than one being chosen. The gap measures movement, never
+improvement; the docstring says so because the first run said so.
+
+**One more schema hazard, found while writing a test rather than by reading
+output.** `_feature_names` built the model's input columns from
+`sorted(rows[0].features)` — correct only because `build_features` happens to
+emit the same key set for every row (38 for h2h, 31 for totals, union equal to
+row zero on all nine leagues), and asserted nowhere. A feature added for some
+rows and not others would have vanished from the model if the first row lacked
+it: not imputed, not reported by the blind-column reporting `predict` and `clv`
+now carry, simply never a column. **Silently absent is the one outcome with no
+reader.** It is the union now — identical output today, different the first
+time the invariant breaks.
+
+The CLV test found it the hard way: a fixture that OMITTED the price key before
+the price era produced no blind column at all, so the test would have passed by
+never creating the condition it was written to catch.
+
 ### Known issues — open
 
 **Team aliases: one club left, and it is Elversberg.** Re-measured across all
