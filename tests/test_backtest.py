@@ -14,6 +14,7 @@ import pytest
 from better_bettor.backtest import (
     KICKOFF_ONLY_PREFIXES,
     _feature_names,
+    _weighted,
     render,
     walk_forward,
 )
@@ -139,6 +140,17 @@ def test_the_verdict_names_the_market_not_the_uniform_baseline():
     assert "de-vigged opening market" in text
     assert "uniform" in text
     assert report.beats_the_market is (report.model_log_loss < report.market_log_loss)
+
+
+def test_the_model_brier_is_never_shown_without_the_market_brier_beside_it():
+    # A Brier alone is uninterpretable in the same way raw accuracy is: it is a
+    # proper score only against a baseline. The market's was computed per fold
+    # from the start and never aggregated, so the summary showed one of the two.
+    report = walk_forward(rows(), n_folds=3, min_train_rows=200)
+    assert report.market_brier == pytest.approx(
+        _weighted(report.folds, "market_brier")
+    )
+    assert render(report).count("(Brier ") == 2
 
 
 def test_a_model_handed_the_market_price_lands_near_it():

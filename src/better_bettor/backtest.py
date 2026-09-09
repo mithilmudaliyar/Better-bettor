@@ -163,6 +163,22 @@ class BacktestReport:
         return _weighted(self.folds, "model_brier")
 
     @property
+    def market_brier(self) -> float | None:
+        """The baseline the model's Brier has to be read against.
+
+        It was computed per fold from the beginning and never aggregated or
+        printed, so the report showed a model Brier with nothing beside it -
+        which is uninterpretable in exactly the way this module's rule 2 warns
+        about for accuracy. A number is not a proper score on its own; it is a
+        proper score compared to something.
+
+        None with no folds, matching `market_log_loss` exactly - two baselines
+        that disagreed about when they are measurable would be worse than one
+        missing number.
+        """
+        return _weighted(self.folds, "market_brier") if self.folds else None
+
+    @property
     def model_log_loss_all_rows(self) -> float:
         return _weighted(self.folds, "model_log_loss_all_rows")
 
@@ -540,7 +556,12 @@ def render(report: BacktestReport, family_size: int = 1) -> str:
             f"weighted log loss   model  {report.model_log_loss:.4f}"
             f"   (Brier {report.model_brier:.4f})"
         ),
-        f"                    market {report.market_log_loss:.4f}",
+        (
+            # market_brier is None under exactly the condition market_log_loss
+            # is, and that one returned above.
+            f"                    market {report.market_log_loss:.4f}"
+            f"   (Brier {report.market_brier:.4f})"
+        ),
         f"                    gap    {gap:+.4f}",
         "",
         f"The model {verdict} the de-vigged opening market on log loss.",
