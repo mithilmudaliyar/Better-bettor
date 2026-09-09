@@ -11,7 +11,12 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from better_bettor.backtest import KICKOFF_ONLY_PREFIXES, render, walk_forward
+from better_bettor.backtest import (
+    KICKOFF_ONLY_PREFIXES,
+    _feature_names,
+    render,
+    walk_forward,
+)
 from better_bettor.features import FeatureRow
 
 START = datetime(2020, 1, 1, 15, 0, tzinfo=UTC)
@@ -262,3 +267,30 @@ def test_folds_dropped_for_having_no_market_are_counted_not_swallowed():
     assert report.dropped_folds > 0
     assert len(report.folds) == 4 - report.dropped_folds
     assert f"{report.dropped_folds} fold(s) dropped" in render(report)
+
+
+def test_a_column_missing_from_the_first_row_is_still_a_column():
+    """The model's inputs are the union of every row's keys, not row zero's.
+
+    Taking them from `rows[0]` was correct only because `build_features`
+    happens to emit the same key set for every row - true across nine leagues
+    and both markets, and asserted nowhere. A feature added for some rows and
+    not others would have vanished from the model entirely: not imputed, not
+    reported as absent, simply never a column. Silently absent is the one
+    outcome with no reader.
+    """
+    sample = rows(10)
+    early = FeatureRow(
+        event_key="epl:early",
+        league_key="epl",
+        kickoff=START,
+        home_team="A",
+        away_team="B",
+        features={"elo_diff": 1.0},
+        label="H",
+    )
+
+    names = _feature_names([early, *sample], use_kickoff_only=False)
+
+    assert "elo_diff" in names
+    assert "form_points_home" in names, "present only in the later rows"

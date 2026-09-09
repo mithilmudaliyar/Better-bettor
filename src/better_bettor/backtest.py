@@ -346,8 +346,21 @@ def _feature_names(
     market baseline. That asymmetry is the point: it answers "how much does the
     model depend on this feature" without also removing the yardstick it is
     being measured against.
+
+    **The union of every row's keys, not the first row's.** Taking them from
+    `rows[0]` was correct only because `build_features` happens to emit the same
+    38 keys for every row - verified across nine leagues and both markets - and
+    nothing asserted that. A feature added for some rows and not others would
+    have vanished from the model entirely if the first row lacked it: not
+    imputed, not reported as absent, simply never a column. The union makes such
+    a key a column with missing values, which the imputer handles and which
+    `clv` and `predict` already report when a whole training window lacks it.
+    Silently absent is the one outcome with no reader.
     """
-    names = [n for n in sorted(rows[0].features) if not n.startswith(PAYOUT_PREFIX)]
+    keys: set[str] = set()
+    for row in rows:
+        keys |= row.features.keys()
+    names = [n for n in sorted(keys) if not n.startswith(PAYOUT_PREFIX)]
     if not use_kickoff_only:
         names = [n for n in names if not n.startswith(KICKOFF_ONLY_PREFIXES)]
     if without:
