@@ -268,13 +268,21 @@ def render(
     market_key: str,
     source: str,
     uncovered: int = 0,
+    scope: str | None = None,
 ) -> str:
+    """`scope` names a roll-up that is not one league and one market.
+
+    The dashboard pools every reported market and had to pass the pair
+    something, so it passed "all reported" twice and the heading stuttered -
+    a label a reader can just as easily take for a league called "all
+    reported". Pooled is a fact about the table, not a value of either key.
+    """
     header = (
         f"  {'bucket':<20}{'price':>14}{'bets':>7}{'win%':>8}"
         f"{'implied':>9}{'gap':>9}{'ROI':>9}   note"
     )
     lines = [
-        f"Odds-bucket performance - {league_key}, {market_key}",
+        f"Odds-bucket performance - {scope or f'{league_key}, {market_key}'}",
         f"  measured on: {source}",
         "",
         header,

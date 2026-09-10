@@ -428,3 +428,24 @@ def test_money_still_counts_every_staked_row():
     assert standing.staked_bets == 2
     assert standing.units_staked == 2.0
     assert standing.units_net == pytest.approx(3.0)
+
+
+
+def test_the_pooled_bucket_panel_counts_what_it_pooled_rather_than_claiming_it():
+    """`dashboard epl` pooled one league and said it had pooled every one.
+
+    The heading took both keys as literals - "all reported, all reported",
+    which stutters and which a reader can take for a league of that name - and
+    the honest replacement is not a better literal but a count, because the
+    same render serves the bare invocation and the one-league one.
+    """
+    rows = {("epl", "h2h"): [], ("epl", "totals"): []}
+    text = dashboard.render(
+        market_statuses=[],
+        rows_by_market=rows,
+        registry=_registry(),
+        safeguards=[],
+        bucket_stats=[],
+    )
+    assert "pooled across 1 league(s) and 2 market(s)" in text
+    assert "all reported, all reported" not in text

@@ -360,6 +360,14 @@ def render(
         f"{league}/{market}": rows for (league, market), rows in rows_by_market.items()
     }
     all_rows = [row for rows in rows_by_market.values() for row in rows]
+    # What the pooled bucket table actually pools, counted rather than stated.
+    # A literal "every reported league" is true of the bare invocation and a
+    # lie of `dashboard epl`, and this file has already been the place where a
+    # restated fact drifted from the one the code was using.
+    bucket_scope = (
+        f"pooled across {len({lg for lg, _ in rows_by_market})} league(s) "
+        f"and {len({mk for _, mk in rows_by_market})} market(s)"
+    )
 
     return "\n".join(
         [
@@ -397,6 +405,7 @@ def render(
                     bucket_stats,
                     league_key="all reported",
                     market_key="all reported",
+                    scope=bucket_scope,
                     source="paper ledger",
                     uncovered=bucket_uncovered,
                 )
