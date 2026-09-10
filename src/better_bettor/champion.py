@@ -322,21 +322,41 @@ def review_suspects(rows: list[dict]) -> list[SuspectReview]:
 
     One per challenger rather than one per attempt: the log is append-only, and
     a challenger that failed three times is one thing to look at, not three.
+
+    Grouped by what CHANGED, for the reason `db.count_quarantines` records:
+    the version string carries the training archive's size and end date, both
+    of which move every time `cycle` backfills, so the same proposal retried
+    tomorrow is a different string. Keyed on the version this function's own
+    docstring could not do what it says - three failures of one idea appeared
+    as three separate ideas that had each failed once.
+
+    `attempts` is the larger of the rows in the group and the largest stored
+    `attempt`. Both can only under-count and they do so for different reasons:
+    the column holds what the code believed at the time, and every historical
+    entry was written as 1 by the counting defect above; the row count is what
+    the append-only log actually holds. Taking the max is right in both
+    directions and wrong in neither.
     """
-    by_challenger: dict[tuple[str, str, str], list[dict]] = {}
+    by_change: dict[tuple[str, str, str], list[dict]] = {}
     for row in rows:
-        key = (row["league_key"], row["market_key"], row["challenger"])
-        by_challenger.setdefault(key, []).append(row)
+        key = (row["league_key"], row["market_key"], row["changed"])
+        by_change.setdefault(key, []).append(row)
 
     reviews = []
-    for (league, market, challenger), attempts in by_challenger.items():
+    for (league, market, _changed), attempts in by_change.items():
         latest = max(attempts, key=lambda r: r["logged_at"])
+        quarantined = [r for r in attempts if r.get("outcome") == "quarantined"]
         reviews.append(
             SuspectReview(
                 league_key=league,
                 market_key=market,
-                challenger=challenger,
-                attempts=max(int(r["attempt"]) for r in attempts),
+                # The most recent version to carry this change. The older ones
+                # differ only in how much archive they were fitted on.
+                challenger=latest["challenger"],
+                attempts=max(
+                    len(quarantined) or len(attempts),
+                    max(int(r["attempt"]) for r in attempts),
+                ),
                 latest_delta=float(latest["delta"]),
                 latest_ci=(float(latest["ci_low"]), float(latest["ci_high"])),
                 validation_rows=int(latest["validation_rows"]),
@@ -457,7 +477,7 @@ def retrain(
             notes=["not enough data to train and validate - no comparison made"],
         )
 
-    attempt = 1 + db.count_quarantines(conn, league_key, market, challenger_version)
+    attempt = 1 + db.count_quarantines(conn, league_key, market, changed)
     outcome = RetrainOutcome(
         league_key=league_key,
         market_key=market,

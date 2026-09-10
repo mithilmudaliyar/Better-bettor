@@ -885,22 +885,37 @@ def record_overfit_suspect(
 
 
 def count_quarantines(
-    conn: psycopg.Connection, league_key: str, market_key: str, challenger: str
+    conn: psycopg.Connection, league_key: str, market_key: str, changed: str
 ) -> int:
-    """How many times this exact challenger has already been quarantined.
+    """How many times this CHANGE has already been quarantined.
 
-    Counts quarantines only, not retirements: a retired challenger is a closed
-    decision, and counting it would push the next distinct challenger straight
-    past the retirement threshold on its first attempt.
+    Keyed on `changed` - "window: None -> 2800" - and not on the challenger's
+    version string, because the version carries the size and end date of the
+    training archive: `logreg-totals-roll2800-n7827-through20260524`. `cycle`
+    backfills the current season on every tick, so both move, and the same
+    proposal retrained tomorrow is a different string.
+
+    That made retirement structurally unreachable. Section 10 retires a
+    challenger after three consecutive failures and writes the decision down,
+    "because a silent drop and a considered rejection are indistinguishable
+    afterwards" - and the count reset to zero between any two archive
+    refreshes, so `attempt` was permanently 1 and `retired` permanently False.
+    Three failures would have had to happen between two backfills. A nightly
+    retrain would have retried a dead idea forever, each run looking like its
+    first.
+
+    Counts quarantines only, not retirements: a retired change is a closed
+    decision, and counting it would push the next distinct proposal straight
+    past the threshold on its first attempt.
     """
     with conn.cursor() as cur:
         cur.execute(
             """
             SELECT count(*) FROM overfit_suspects
-            WHERE league_key = %s AND market_key = %s AND challenger = %s
+            WHERE league_key = %s AND market_key = %s AND changed = %s
               AND outcome = 'quarantined'
             """,
-            (league_key, market_key, challenger),
+            (league_key, market_key, changed),
         )
         return int(cur.fetchone()[0])
 

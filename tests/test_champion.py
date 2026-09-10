@@ -491,8 +491,13 @@ def test_an_empty_log_is_not_reported_as_a_clean_bill_of_health():
 
 
 def test_the_review_orders_the_closest_to_retirement_first():
+    # Two PROPOSALS, so they differ in `changed` - that is what identifies one
+    # now, because the version string moves with the archive on every backfill.
     reviews = review_suspects(
-        [suspect(attempt=1), suspect(challenger="other", attempt=3)]
+        [
+            suspect(attempt=1),
+            suspect(changed="window: None -> 600", challenger="other", attempt=3),
+        ]
     )
     assert reviews[0].challenger == "other"
 
@@ -541,3 +546,69 @@ def test_a_missing_comparison_is_not_reported_as_a_pass():
     )
     assert "An absent result" in text
     assert "PROMOTED" not in text
+
+
+def test_retirement_is_counted_by_what_changed_and_not_by_the_version_string(
+    recording, monkeypatch
+):
+    """Section 10's retirement was structurally unreachable.
+
+    `version_of` embeds the training archive's row count and end date -
+    `logreg-totals-roll2800-n7827-through20260524` - and `cycle` backfills the
+    current season on every tick, so both move daily. Counting quarantines by
+    that string reset the tally to zero between any two archive refreshes:
+    `attempt` was permanently 1, `retired` permanently False, and a nightly
+    retrain would have retried a dead proposal forever, each run looking like
+    its first. Three failures would have had to land between two backfills.
+
+    What is stable across archive growth is what the challenger CHANGED, and
+    it was already computed and already stored.
+    """
+    asked: list[str] = []
+
+    def spy(_conn, _league, _market, key):
+        asked.append(key)
+        return 0
+
+    monkeypatch.setattr("better_bettor.champion.db.count_quarantines", spy)
+    retrain(recording, "epl", challenger_spec=ModelSpec(window=600), apply=True)
+
+    assert asked == ["window: None -> 600"]
+    assert not any("logreg-" in key for key in asked), (
+        "the version string carries n and through, which move every backfill"
+    )
+
+
+def test_one_proposal_retried_across_archive_growth_is_one_review_not_several():
+    """`review_suspects` says it collapses per challenger; its key prevented it.
+
+    Its own docstring: "a challenger that failed three times is one thing to
+    look at, not three." Keyed on the version string, three failures of one
+    idea appeared as three ideas that had each failed once - and the review is
+    where a human decides whether to keep pursuing it.
+    """
+    rows = [
+        {
+            "league_key": "la_liga",
+            "market_key": "totals",
+            "challenger": f"logreg-totals-roll2800-n{n}-through2026082{d}",
+            "changed": "window: None -> 2800",
+            "attempt": 1,
+            "outcome": "quarantined",
+            "logged_at": datetime(2026, 8, 20 + d, tzinfo=UTC),
+            "delta": -0.002,
+            "ci_low": -0.005,
+            "ci_high": 0.001,
+            "validation_rows": 1566,
+            "train_validation_divergence": -0.004,
+        }
+        for d, n in ((1, 7800), (2, 7815), (3, 7827))
+    ]
+
+    reviews = review_suspects(rows)
+
+    assert len(reviews) == 1, "three retries of one proposal are one proposal"
+    assert reviews[0].attempts == 3
+    # The newest version is the one named: the older two differ only in how
+    # much archive they were fitted on.
+    assert reviews[0].challenger.endswith("n7827-through20260823")
