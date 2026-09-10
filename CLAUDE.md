@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**681 tests passing, lint clean** (2026-08-27). Delivery item 10 (Telegram) is
+**686 tests passing, lint clean** (2026-08-28). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -2652,6 +2652,114 @@ The CLV test found it the hard way: a fixture that OMITTED the price key before
 the price era produced no blind column at all, so the test would have passed by
 never creating the condition it was written to catch.
 
+### Four reports that were each right about a question nobody asked (2026-08-28)
+
+All four found by running a reader and comparing its output to a fact the
+codebase already held. No provider quota was spent: every command reads stored
+rows, and the loop stayed inside its cadence throughout.
+
+**1. The model's Brier was printed with nothing beside it.** `market_brier` was
+computed per fold from the module's first version and never aggregated or
+rendered, so the summary showed one half of a comparison. A Brier score alone
+is uninterpretable in exactly the way this module's own rule 2 warns about for
+raw accuracy — it is a proper score only against a baseline. epl h2h reads
+market **0.5655** against the model's 0.6477, a +0.0822 gap in the same
+direction as the +0.1576 on log loss. The test pins the **pairing**, not the
+float: a number drifting back to being shown alone is the defect.
+
+**2. The startup banner reported 1% of a cap that binds nothing.** It read
+`27 requests per tick and 1/hour against a budget of 100`. That hourly bar
+constrains nothing here. The number that sets the 28-hour cadence is
+the-odds-api's calendar month, where nine leagues at two credits sit at **463 of
+500 — 93%**, and it was invisible.
+
+Phase 10 taught the GUARD about the monthly window after a four-hourly plan
+would have burned the month in three days. It left the OUTPUT speaking only
+about the hour, so a human reading the banner sees 1% and concludes there is
+room for a tenth league — and the guard then refuses the loop at startup, which
+is the right outcome reached by surprise. `provider_usage` is now one arithmetic
+with two readers, the refusal filtering what the banner prints, so a utilisation
+the banner computed its own way cannot drift from the one the guard refuses on.
+
+```
+  quota: the_odds_api 463 of 500 per month (93%)
+  quota: cloudbet no cap measured - not a measurement of none
+```
+
+**3. A pooled table labelled itself with a league name, twice.** The bucket
+panel is a roll-up and the render it borrows takes a league and a market, so
+the dashboard passed the pair `"all reported"` twice — a heading that stutters
+and that a reader can take for a league of that name. The first replacement was
+a better literal, and it was **already wrong**, because `dashboard epl` runs the
+same render over one league. It is a count now, taken from the rows the report
+was built from: `pooled across 1 league(s) and 2 market(s)` against
+`9 league(s) and 2 market(s)`. Same shape as every restated fact here —
+correct the day it was typed, wrong the first time the caller differed.
+
+**4. `reconcile` listed 128 aliases to add, and all 128 were already added.**
+The largest of the four. Every league's report ended with *"Add these under this
+league's `team_aliases`"* and a block of registry lines — 16 for la_liga, 19 for
+serie_a, 128 across the nine. Every single one was in `config/registry.yaml`
+already.
+
+Stored events keep the spelling they were written with, so a split an alias
+merged two days ago is still two rows in `events` and still produces the pair.
+**`unresolved_team_names`, three hundred lines down in the same file, already
+knew this and says so in a comment** — *"a name that has SINCE been aliased is
+still in the table and would be reported as needing the alias it already has"* —
+and resolves through the registry before reporting. Its sibling never did.
+
+Two details the first attempt got wrong, both caught by reading the output
+rather than by reasoning:
+
+- **The comparison has to be on SLUGS.** Event identity is the slug, so the
+  registry's `La Coruna` and the stored `Lacoruna` are one key and two strings.
+  Comparing names left **8 of the 128** looking outstanding when none were —
+  and `unresolved_team_names` compares slugs here too.
+- **Applied pairs are marked, not dropped.** Two questions are asked of this
+  list, and they want different answers: *what should I add* wants the new
+  ones, *which splits could no canonical be derived for* wants all of them.
+  Filtering would have pushed every already-merged split into the panel that
+  asks a human to adjudicate a merge.
+
+**And that panel was over-reporting on its own account.** It fires when neither
+spelling is in the archive — true of `Atletico Madrid` against its accented
+twin, where the registry already maps **both** onto `Ath Madrid`, which the
+archive does carry. la_liga was presenting two settled merges as outstanding
+human decisions:
+
+| league | splits "needing a human" | after |
+|---|---|---|
+| la_liga | 2 | **0** |
+| bundesliga | 2 | 2 — Elversberg, the one real decision |
+
+Same shape as the 209-splits-that-were-103 fix: *a report whose every line is
+familiar is a report nobody reads, and the actionable line is what gets lost in
+it.* Three occurrences now, all in `reconcile`, all a denominator or a list
+padded with rows the registry had already dealt with.
+
+**The day's rule is the previous day's, one notch further:** a guard described
+but not invoked is indistinguishable from one that found nothing; a comment is
+not a guard; and now — **a lesson learned in one function does not travel to
+its sibling in the same file.** All four of these were facts this codebase had
+written down, in a docstring or a comment, within a few hundred lines of the
+code that did not honour them.
+
+**Two things checked and found correct**, recorded because they looked like
+defects and were not:
+
+- **Every shift note in the recommendations panel said "moved up".** Across
+  fifteen consecutive entries on different fixtures and markets, which is
+  arithmetically impossible for h2h — Home and Draw cannot both rise alone.
+  Counted across the whole report it is **91 up, 82 down**: the panel is
+  edge-sorted, a rising model probability raises the edge, so the head of the
+  list is selected for it. Not a sign bug.
+- **The Bundesliga 2026/27 archive is still unpublished** (HTTP 300, 18 lines
+  of HTML), probed directly against football-data while E0 and SP1 return 200
+  with real CSV. So the Elversberg alias stays blocked for the recorded reason,
+  and the "only HTTP 200 with a real header" guard is doing its job on exactly
+  the payload that used to parse as an empty season.
+
 ### Known issues — open
 
 **Team aliases: one club left, and it is Elversberg.** Re-measured across all
@@ -2663,6 +2771,7 @@ too large**. What is actually outstanding:
 | | |
 |---|---|
 | leagues with any unresolved club spelling | **1** (bundesliga) |
+| splits the report *presented* as needing a human, 2026-08-27 | 4 — two were already merged, see 2026-08-28 |
 | archive mismatches that match only at the END | **0** |
 | clubs with no archive counterpart at all | **2** — `Elversberg` and `SV 07 Elversberg` |
 | fixtures still splitting on the most recent tick | **2**, both theirs |
