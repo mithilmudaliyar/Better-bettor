@@ -204,6 +204,19 @@ class AliasSuggestion:
     canonical: str
     alias: str
     fixtures: int
+    # Whether config/registry.yaml ALREADY maps this alias to this canonical.
+    # Stored events keep the spelling they were written with, so a split that
+    # an alias has since merged is still two rows in the table and still
+    # produces this pair. 120 of the 128 pairs on the nine leagues were of
+    # that kind, and the report told a human to add every one of them.
+    #
+    # Carried rather than filtered out, because two questions are asked of
+    # this list and they want different answers: "what should I add" wants
+    # only the new ones, and "which splits could no canonical be derived for"
+    # wants all of them - drop the applied pairs and every already-fixed split
+    # falls into the NEITHER-spelling-in-the-archive panel and reads as a
+    # human decision nobody has made.
+    applied: bool = False
 
     @property
     def line(self) -> str:
@@ -371,7 +384,9 @@ def _absorb(components: list[dict], keys: set[str], clubs: set) -> None:
         components.remove(other)
 
 
-def alias_suggestions(conn, league_key: str, splits: list[SplitFixture]) -> list[AliasSuggestion]:
+def alias_suggestions(
+    conn, league_key: str, splits: list[SplitFixture], registry=None
+) -> list[AliasSuggestion]:
     """One registry line per club, deduplicated across every split it caused.
 
     **Canonical is whichever spelling the ARCHIVE already uses**, so a
@@ -380,7 +395,17 @@ def alias_suggestions(conn, league_key: str, splits: list[SplitFixture]) -> list
     choosing a canonical name decides event identity for every row after it,
     and this module's whole purpose is that such a choice not be made by
     accident.
+
+    Pairs the registry has ALREADY got are marked `applied`, not dropped -
+    `unresolved_team_names` learned this three hundred lines below and wrote
+    down why: "a name that has SINCE been aliased is still in the table and
+    would be reported as needing the alias it already has." The same sentence
+    was true here and nothing acted on it, so the nine leagues suggested 128
+    lines of which 120 were already in the file and 8 were not. A report whose
+    every line is familiar is a report a human stops reading, which is how the
+    8 stay unadded.
     """
+    league = (registry or load_registry()).leagues.get(league_key)
     with conn.cursor() as cur:
         known = _archive_slugs(cur, league_key)
 
@@ -397,7 +422,20 @@ def alias_suggestions(conn, league_key: str, splits: list[SplitFixture]) -> list
         if left_known == right_known:
             continue
         canonical, alias = (left, right) if left_known else (right, left)
-        out.append(AliasSuggestion(canonical, alias, fixtures))
+        out.append(
+            AliasSuggestion(
+                canonical,
+                alias,
+                fixtures,
+                # Slugs, not names. Event identity is the slug - `La Coruna`
+                # and `Lacoruna` are one key and two strings - so comparing
+                # names reports an applied alias as outstanding whenever the
+                # registry's canonical differs only in spacing or accent.
+                # `unresolved_team_names` already compares slugs here.
+                applied=league is not None
+                and _slug_of(league.canonical_team(alias)) == _slug_of(canonical),
+            )
+        )
     return sorted(out, key=lambda a: (-a.fixtures, a.canonical))
 
 
@@ -405,6 +443,29 @@ def _slug_of(name: str) -> str:
     from better_bettor.models import _slug
 
     return _slug(name)
+
+
+def split_already_merged(league, split: SplitFixture) -> bool:
+    """Do the registry's aliases already resolve this split's spellings to one?
+
+    A split whose two spellings are BOTH absent from the archive gets no
+    suggestion - `alias_suggestions` needs exactly one side to be the archive's
+    own name in order to know which is canonical - and it was therefore
+    reported as a split "with NEITHER spelling in the archive", the panel that
+    tells a human they must choose. That is the right answer for Elversberg,
+    which the archive genuinely does not carry, and the wrong one for
+    `Atletico Madrid` against `Atletico Madrid` with an accent, where the
+    registry already maps both onto `Ath Madrid` and the archive has that.
+
+    Asking the config is the difference between residue and a decision, and
+    inflating the count of decisions is how the one real decision gets lost.
+    """
+    if league is None or not split.clubs:
+        return False
+    return all(
+        _slug_of(league.canonical_team(left)) == _slug_of(league.canonical_team(right))
+        for left, right in split.clubs
+    )
 
 
 @dataclass(frozen=True)
@@ -798,6 +859,7 @@ def render(
     unresolved: list[UnresolvedTeam] | None = None,
     unrecoverable: int | None = None,
     forked: list[ForkedName] | None = None,
+    registry=None,
 ) -> str:
     lines = [f"Registry reconciliation — {league_key}", ""]
     splits = splits or []
@@ -857,20 +919,42 @@ def render(
             lines += _split_block(residue, limit=8)
 
     if suggestions:
-        lines += [
-            "  Add these under this league's `team_aliases` in config/registry.yaml.",
-            (
-                "  Canonical is the spelling the ARCHIVE already uses, so a prediction"
-                "  written today matches the result published later:"
-            ),
-            "",
-        ]
-        lines += [suggestion.line for suggestion in suggestions]
-        lines.append("")
+        # Only what is NOT already in the file. `unaliasable` below still reads
+        # the full list, because "no canonical could be derived" is a question
+        # about every split and not only about the ones still outstanding.
+        missing = [s for s in suggestions if not s.applied]
+        if missing:
+            lines += [
+                (
+                    "  Add these under this league's `team_aliases` in "
+                    "config/registry.yaml."
+                ),
+                (
+                    "  Canonical is the spelling the ARCHIVE already uses, so a "
+                    "prediction  written today matches the result published later:"
+                ),
+                "",
+            ]
+            lines += [suggestion.line for suggestion in missing]
+            lines.append("")
+        if len(missing) < len(suggestions):
+            lines += [
+                (
+                    f"  {len(suggestions) - len(missing)} further pair(s) are "
+                    "ALREADY in config/registry.yaml and are not listed: stored "
+                    "events keep the"
+                ),
+                (
+                    "  spelling they were written with, so a split an alias has "
+                    "since merged still shows as two rows here."
+                ),
+                "",
+            ]
         # NOT the `unresolved` parameter, which is a different finding: these
         # are SPLITS whose two spellings are both absent from the archive, so
         # no canonical can be derived. Shadowing the parameter here silently
         # disabled the panel below until the output was read.
+        league = (registry or load_registry()).leagues.get(league_key)
         unaliasable = [
             split
             for split in splits
@@ -880,6 +964,7 @@ def render(
                 for club in pair
                 for s in suggestions
             )
+            and not split_already_merged(league, split)
         ]
         if unaliasable:
             lines += [

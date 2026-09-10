@@ -328,3 +328,79 @@ def test_the_registry_pointing_at_the_archive_s_own_spelling_is_not_a_finding():
     assert reconcile.forked_names("efl_champ", counts, {"westbrom": "West Brom"}) == []
     # And a club spelled one way is never a fork, however it is aliased.
     assert reconcile.forked_names("efl_champ", {"Blackburn": 9}, {"blackburn": "Blackburn"}) == []
+
+
+def _split(clubs, keys=("a", "b")):
+    return reconcile.SplitFixture(
+        league_key="la_liga",
+        commence_time=datetime(2026, 8, 29, 13, 30, tzinfo=UTC),
+        keys=keys,
+        books=(20, 1),
+        clubs=clubs,
+    )
+
+
+def test_a_split_both_of_whose_spellings_the_registry_already_maps_is_not_a_decision():
+    """The panel that says a human must choose must only hold real choices.
+
+    `alias_suggestions` needs exactly one side to be the archive's own spelling
+    in order to know which is canonical, so a pair where NEITHER is produces no
+    suggestion - and the split then fell into "NEITHER spelling in the
+    archive", the panel that asks a person to adjudicate a merge.
+
+    That is right for Elversberg, which the archive does not carry. It was
+    wrong for `Atletico Madrid` against its accented twin, where the registry
+    already maps both onto `Ath Madrid` and the archive has that name: two
+    of la_liga's twelve splits were being presented as outstanding decisions
+    that had been settled days earlier. Inflating the count of decisions is
+    how the one real decision gets lost.
+    """
+    league = load_registry().leagues["la_liga"]
+
+    settled = _split((("Atletico Madrid", "Atlético Madrid"),))
+    assert reconcile.split_already_merged(league, settled)
+
+    genuine = _split((("Elversberg", "SV 07 Elversberg"),))
+    assert not reconcile.split_already_merged(league, genuine)
+
+    # No clubs recorded is not evidence of a merge - it is no evidence at all.
+    assert not reconcile.split_already_merged(league, _split(()))
+    assert not reconcile.split_already_merged(None, settled)
+
+
+def test_an_alias_already_in_the_registry_is_marked_applied_by_slug_not_by_name():
+    """Two questions of one list, and a comparison at the level identity uses.
+
+    Stored events keep the spelling they were written with, so a split an alias
+    has since merged is still two rows and still produces a pair. All 128 pairs
+    across the nine leagues were of that kind and the report told a human to
+    add every one - and `unresolved_team_names`, three hundred lines down, had
+    already written the reason down and acted on it.
+
+    The comparison has to be on SLUGS, because that is what event identity is:
+    the registry's canonical `La Coruna` and the stored `Lacoruna` are one key
+    and two strings, and comparing names reported 8 of the 128 as outstanding
+    when none were.
+    """
+    league = load_registry().leagues["la_liga"]
+    assert league.canonical_team("RC Deportivo La Coruna") == "La Coruna"
+
+    applied = reconcile.AliasSuggestion(
+        canonical="Lacoruna", alias="RC Deportivo La Coruna", fixtures=1, applied=True
+    )
+    # The names differ; the slugs do not, which is the level that decides keys.
+    assert applied.canonical != league.canonical_team(applied.alias)
+    assert reconcile._slug_of(applied.canonical) == reconcile._slug_of(
+        league.canonical_team(applied.alias)
+    )
+
+    # An unapplied pair is what the "Add these" block is for, and only that.
+    text = render(
+        "la_liga",
+        [],
+        [],
+        splits=[_split((("Lacoruna", "RC Deportivo La Coruna"),))],
+        suggestions=[applied],
+    )
+    assert "Add these under" not in text
+    assert "1 further pair(s) are ALREADY in config/registry.yaml" in text
