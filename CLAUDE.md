@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**686 tests passing, lint clean** (2026-08-28). Delivery item 10 (Telegram) is
+**688 tests passing, lint clean** (2026-08-28). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -2759,6 +2759,76 @@ defects and were not:
   with real CSV. So the Elversberg alias stays blocked for the recorded reason,
   and the "only HTTP 200 with a real header" guard is doing its job on exactly
   the payload that used to parse as an empty season.
+
+### Section 10's retirement could never fire (2026-08-28)
+
+**The fifth finding of the day, and the one with teeth.** `champion review`
+showed two quarantined challengers, both reading `attempts 1 of 3`. They are
+two different proposals, so that is correct — but chasing why the counter
+never seemed to move found that it *cannot*.
+
+`db.count_quarantines` matched on the challenger's exact version string, and
+`version_of` embeds the training archive's row count and end date:
+
+```
+logreg-totals-roll2800-n7827-through20260524
+```
+
+**`cycle` backfills the current season on every tick, so both move.** The same
+proposal retrained tomorrow is a different string, the count resets to zero,
+`attempt` is permanently 1 and `retired` permanently False. Section 10 retires
+a challenger after three consecutive failures and writes the decision down
+"because a silent drop and a considered rejection are indistinguishable
+afterwards" — and three failures would have had to land *between two archive
+refreshes*. A nightly retrain would have retried a dead idea forever, each run
+looking like its first.
+
+**Proved rather than reasoned about:** both stored entries say
+`through20260524`; `match_results` for la_liga now reaches **2026-08-24**.
+
+**`review_suspects` had the same key, and its own docstring already said what
+that key prevented** — *"a challenger that failed three times is one thing to
+look at, not three."* So three failures of one idea rendered as three ideas
+that had each failed once, in the report where a human decides whether to keep
+pursuing it. Third time in one day that a lesson written in a docstring was not
+applied by the code beneath it.
+
+Both now key on what **changed** (`window: None -> 2800`), which is stable
+across archive growth and was already computed and already stored. `attempts`
+takes the larger of the rows in the group and the largest stored `attempt`:
+both can only under-count, for different reasons — the column holds what the
+code believed at the time and every historical row was written as 1 by this
+defect, the row count is what the append-only log actually holds.
+
+**Two guards audited and found correctly deferred**, recorded so the next
+sweep does not re-open them:
+
+- **`risk.may_bet` has no caller in the betting path.** `risk` is imported by
+  `dashboard` alone, and `may_bet` is read in exactly one place in `src/` —
+  `risk.render`, to print a label. That looks like the `current_champion`
+  defect exactly. It is not: `armed` is a hardcoded `False` with no schema
+  column, no CLI and no registry field, because Section 20's arm step is
+  delivery item 12 and is not built. The guard has nothing to gate yet, the
+  same judgement CLAUDE.md already reached for `validation.scrape_failure`.
+  **It becomes a defect the moment arming exists**, and that is the one thing
+  item 12 must not forget.
+- **Phase B's staking path is unit-covered** even though it has never run:
+  sizing only on positive edge, flat-before-Kelly while `settled_bets` is low,
+  and the per-event correlated cap. Worth knowing before October, since Phase A
+  is projected to exit into it with no production rehearsal.
+
+**Residue re-measured 2026-08-28, and it is unchanged and entirely inert:**
+
+| | |
+|---|---|
+| superseded keys, nine leagues | **161** |
+| of those, written to in the most recent tick | **0** |
+| stranded prediction rows | **284** of 735 (39%) |
+| observations the ledger holds nowhere else | **6** (all la_liga) |
+
+Identical to the 2026-08-27 figures, which is the point: nothing has been
+written to a superseded key since the aliases landed, so the quarantine
+decision is not getting more expensive by being deferred.
 
 ### Known issues — open
 
