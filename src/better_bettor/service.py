@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 from dotenv import load_dotenv
 
@@ -333,17 +334,57 @@ def requests_per_hour(
     return per_tick * (3600 / interval_seconds)
 
 
-def provider_budget_errors(
+class ProviderUsage(NamedTuple):
+    """What one provider's own plan costs, over that provider's own window."""
+
+    provider: str
+    per_tick: int
+    needed: float
+    allowed: int
+    window: int
+
+    @property
+    def over(self) -> bool:
+        return self.needed > self.allowed
+
+    @property
+    def share(self) -> float:
+        return self.needed / self.allowed
+
+    def line(self) -> str:
+        return (
+            f"{self.provider} {self.needed:.0f} of {self.allowed} per "
+            f"{_window_name(self.window)} ({self.share:.0%})"
+        )
+
+
+def provider_usage(
     *,
     leagues: int,
-    providers: Iterable[str],
+    providers,
     interval_seconds: int,
     events_per_league: int = DEFAULT_EVENTS_PER_LEAGUE,
-) -> list[str]:
-    """One refusal per provider whose own plan the plan would overrun."""
+) -> list[ProviderUsage]:
+    """Every provider's plan utilisation, for the refusal AND for the banner.
+
+    One arithmetic with two readers, because they disagreed. `budget_error`
+    grades a sliding hour and the startup banner printed only that: on the
+    shipped config it reads `1/hour against a budget of 100`, which is 1% of a
+    cap that binds nothing, while the-odds-api sits at 469 of the 500 a month
+    that actually sets the cadence. The binding constraint was the invisible
+    one, and a reader shown 1% concludes there is room for a tenth league.
+
+    Phase 10 taught the GUARD about the monthly window and left the OUTPUT
+    speaking only about the hour - the same shape as every other defect in
+    CLAUDE.md where a fact was known in one place and not honoured in another.
+
+    A provider absent from PROVIDER_LIMITS is absent here: no cap we have
+    measured is not a measurement of no cap. `unmeasured_providers` names
+    those, so the banner reports them as unknown rather than omitting them.
+    """
     if interval_seconds <= 0:
         raise ValueError("interval must be positive")
-    errors = []
+    usage = []
     for provider in providers:
         limit = PROVIDER_LIMITS.get(provider)
         if limit is None:
@@ -352,16 +393,49 @@ def provider_budget_errors(
         per_tick = leagues * requests_per_league_tick(
             [provider], events_per_league=events_per_league
         )
-        over_window = per_tick * (window / interval_seconds)
-        if over_window <= allowed:
+        usage.append(
+            ProviderUsage(
+                provider=provider,
+                per_tick=per_tick,
+                needed=per_tick * (window / interval_seconds),
+                allowed=allowed,
+                window=window,
+            )
+        )
+    return usage
+
+
+def unmeasured_providers(providers) -> list[str]:
+    """Those with no cap in PROVIDER_LIMITS. Named, never assumed unlimited."""
+    return [p for p in providers if p not in PROVIDER_LIMITS]
+
+
+def provider_budget_errors(
+    *,
+    leagues: int,
+    providers,
+    interval_seconds: int,
+    events_per_league: int = DEFAULT_EVENTS_PER_LEAGUE,
+) -> list[str]:
+    """One refusal per provider whose own plan the plan would overrun."""
+    errors = []
+    for use in provider_usage(
+        leagues=leagues,
+        providers=providers,
+        interval_seconds=interval_seconds,
+        events_per_league=events_per_league,
+    ):
+        if not use.over:
             continue
-        per_league = per_tick / leagues
-        fits = int(allowed * interval_seconds / (window * per_league))
+        per_league = use.per_tick / leagues
+        fits = int(use.allowed * interval_seconds / (use.window * per_league))
         errors.append(
-            f"refusing to start: {provider} allows {allowed} requests per "
-            f"{_window_name(window)} and this plan needs {over_window:.0f}.\n"
-            f"  {leagues} league(s) costs {per_tick} request(s) per tick. Slow to "
-            f"--interval {int(interval_seconds * over_window / allowed) + 1}, "
+            f"refusing to start: {use.provider} allows {use.allowed} "
+            f"requests per {_window_name(use.window)} and this plan needs "
+            f"{use.needed:.0f}.\n"
+            f"  {leagues} league(s) costs {use.per_tick} request(s) per "
+            f"tick. Slow to --interval "
+            f"{int(interval_seconds * use.needed / use.allowed) + 1}, "
             f"or cut to {max(fits, 0)} league(s)."
         )
     return errors
@@ -895,6 +969,19 @@ def main(argv: list[str] | None = None) -> int:
         f">= {len(leagues) * per_league} requests per tick and {rate:.0f}/hour "
         f"against a budget of {args.requests_per_hour}"
     )
+    # ...and, beside it, each provider's OWN plan. The line above grades a
+    # sliding hour, which on this config reads 1 of 100 - 1% of a cap that
+    # binds nothing - while the-odds-api's calendar month is what actually
+    # sets the 28-hour cadence. Printing only the slack one invites the tenth
+    # league that the guard would then refuse.
+    for use in provider_usage(
+        leagues=len(leagues),
+        providers=registry.odds_providers,
+        interval_seconds=args.interval,
+    ):
+        print(f"  quota: {use.line()}")
+    for provider in unmeasured_providers(registry.odds_providers):
+        print(f"  quota: {provider} no cap measured - not a measurement of none")
     return serve(
         leagues, interval_seconds=args.interval, once=args.once, registry=registry
     )

@@ -779,6 +779,65 @@ def test_a_monthly_cap_is_not_an_hourly_one():
     ) == []
 
 
+def test_the_banner_reports_the_binding_cap_and_not_only_the_slack_one():
+    """The guard knew about the month; the output only ever said the hour.
+
+    On the shipped config the startup line reads `1/hour against a budget of
+    100` - one per cent of a cap that binds nothing - while the-odds-api sits
+    above ninety per cent of the calendar month that actually sets the 28-hour
+    cadence. A reader shown the first number concludes there is room for a
+    tenth league; the guard would then refuse the loop at startup.
+
+    Phase 10 taught the guard about the monthly window and left the banner
+    speaking about the hour, which is this codebase's most repeated shape: a
+    fact known in one place and not honoured in the place a human reads.
+    """
+    registry = load_registry()
+    leagues = len(registry.leagues)
+    interval = service.CONFIGURED_INTERVAL_SECONDS
+
+    usage = service.provider_usage(
+        leagues=leagues, providers=registry.odds_providers, interval_seconds=interval
+    )
+    binding = max(usage, key=lambda u: u.share)
+
+    assert binding.provider == "the_odds_api"
+    assert binding.share > 0.9, "the cap that sets the cadence must read as tight"
+    assert f"of {binding.allowed} per month" in binding.line()
+
+    # ...while the sliding-hour bar it used to be reported against says 1%.
+    rate = requests_per_hour(
+        leagues=leagues,
+        providers=registry.odds_providers,
+        interval_seconds=interval,
+    )
+    assert rate / service.DEFAULT_REQUESTS_PER_HOUR < 0.1
+
+
+def test_the_usage_the_banner_shows_is_the_arithmetic_the_guard_refuses_on():
+    """Two readers of one number, so they cannot drift apart.
+
+    A banner computing its own utilisation would eventually disagree with the
+    guard that refuses on it, and then the interesting question is which one is
+    lying - the objection `dashboard` already answers by composing rather than
+    recomputing.
+    """
+    providers = ["cloudbet", "the_odds_api"]
+    for interval in (3600, 14400, 100800, 400000):
+        over = [
+            u.provider
+            for u in service.provider_usage(
+                leagues=9, providers=providers, interval_seconds=interval
+            )
+            if u.over
+        ]
+        refused = provider_budget_errors(
+            leagues=9, providers=providers, interval_seconds=interval
+        )
+        assert len(over) == len(refused), (interval, over, refused)
+        assert all(name in text for name, text in zip(over, refused, strict=True))
+
+
 def test_the_loop_survives_a_database_that_is_not_up_yet(capsys, monkeypatch):
     """A reboot starts this loop before the container runtime is ready.
 
