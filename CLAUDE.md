@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**728 tests passing, 78% coverage, lint clean** (2026-08-28). Delivery item 10 (Telegram) is
+**733 tests passing, 78% coverage, lint clean** (2026-08-28). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -3040,6 +3040,74 @@ hammered, and no figure is recorded here in place of one.
 
 **Not started, deliberately.** A connector whose output cannot be walk-forward
 validated is exactly what Section 23 item 0 exists to catch before it is written.
+
+### Section 14 said "model too optimistic" on every band of every league, and had to
+
+**Found by running `buckets epl` and noticing the note column said the same
+thing five times.** All five bands, on every league, every run — which is the
+same tell as the "moved up" one earlier the same day, and this time it was a
+defect.
+
+**The calibration gap was measured on the outcomes the STRATEGY BACKED.** Both
+sources are edge-selected: `bets_from_paper` keeps `stake > 0`, and
+`bets_from_archive` kept `probability * price > 1.02`. Backing an outcome means
+the model is above the market on it, so that sample is selected on the model's
+positive noise and its gap is **negative by construction, for any model,
+including a perfectly calibrated one.** The panel then routed every such band
+to the Section 10 overfit review — sending a reader hunting for a model defect
+that is really the selection rule.
+
+**CLAUDE.md already records the mechanism, about this exact rule**, in the
+blend section: *"the bets are a sample of the model's largest positive errors —
+and the market being right in that sample is the finding."* Written down, not
+honoured, in a different file. Third occurrence in one day.
+
+Graded on **every priced outcome** instead — in the same walk-forward pass,
+since the fits are the expensive part and they are shared. The sign flips on
+three of five bands:
+
+| bucket | backed only | every outcome | n |
+|---|---|---|---|
+| heavy favourite | −4.42% | **+2.89%** | 1,537 |
+| moderate favourite | −3.66% | **+2.34%** | 2,066 |
+| pick'em | −2.99% | +0.66% | 1,925 |
+| moderate underdog | −7.46% | **−0.70%** | 9,550 |
+| longshot | −6.64% | **−0.53%** | 7,236 |
+
+The paper source keeps only staked rows and **a stake IS the selection**, so it
+passes no calibration sample and the panel says the half cannot be graded
+rather than grading it on the backed subset.
+
+**And the flag itself had no error bar, in the one project that corrects
+everything else.** It compared the gap to a flat 2% behind a 100-bet floor —
+and at n=100 with p=0.5 the binomial standard error *is* 5%, so a 2% gap there
+is 0.4 sigma and was being called a miscalibration. `backtest` Bonferroni-
+corrects, `champion` runs a paired bootstrap, Section 19 demands an interval
+excluding zero; Section 14 used a literal. The gap must now clear **2.576
+standard errors**, a 95% bar corrected for the five bands a reader sees at once.
+
+**What that does to the actual result, and it is the useful part:**
+
+| league | heavy fav | mod fav | pick'em | mod dog | longshot |
+|---|---|---|---|---|---|
+| epl | **+2.89%** | +2.34% | +0.66% | −0.70% | −0.53% |
+| la_liga | +0.70% | **−2.98%** | −2.08% | +0.32% | +0.90% |
+| serie_a | +1.53% | **+3.01%** | +1.63% | −0.88% | −0.40% |
+
+**15 bands flagged became 3, and those three disagree in sign** — epl's heavy
+favourites read pessimistic, la_liga's moderate favourites optimistic, serie_a's
+pessimistic. That is what a 5-band-corrected bar looks like over fifteen tests,
+and it is the same trap this file already names: *"on EPL alone the 20-38 band
+showed the model beating the market by 0.0113 — on n=59."*
+
+**The real finding underneath, once the artefact is gone: the model is well
+calibrated where the data is.** The two largest buckets — moderate underdog
+(n≈10,000) and longshot (n≈6,500) — sit within **one percentage point** on all
+three leagues. The disagreements are all in the favourite bands, which are five
+times smaller and where the leagues do not agree with each other. That is
+consistent with everything else here: the model carries the cross-book
+consensus and adds ~nothing to it, so it inherits the market's calibration and
+its own contribution is too small to bend it.
 
 ### The residue in a third denominator, and two rules finally made into tests
 
