@@ -3041,6 +3041,34 @@ hammered, and no figure is recorded here in place of one.
 **Not started, deliberately.** A connector whose output cannot be walk-forward
 validated is exactly what Section 23 item 0 exists to catch before it is written.
 
+### Three standing decisions, taken by the user 2026-08-28
+
+All three were put to the user with the numbers above. **All three are
+deferrals, and none of them is an omission** — recorded here because a decision
+not to act is invisible afterwards unless it is written down, which is the same
+reason `champion retrain` logs a refusal.
+
+| decision | choice | why |
+|---|---|---|
+| **Item 10, Telegram** | **skip for now** | Needs api_id/api_hash, an interactive Telethon login and a list of legitimately-joined groups. Nothing is built against it, deliberately — a credibility scorer with no messages to score would compute the fabricated number Section 2 forbids. |
+| **Item 11, basketball** | **wait until October** | The NBA season has not started, so there is nothing to fetch and nothing to accumulate before then. Costs nothing and decides nothing prematurely. By October a full month of soccer data will also say whether the Phase A projection is holding. |
+| **The 161 superseded keys** | **leave them** | Zero were written to in the most recent tick, and the figures re-measured identically on 08-27 and 08-28. Inert residue does not get more expensive by being deferred, and the reporting noise it caused has now been fixed at the reporting layer instead. |
+
+**What that leaves as the whole of the remaining work:** keep the loop running,
+and keep reading its output. Items 10, 11 and 12 are deferred or gated; every
+public-data signal candidate is screened and negative; the Section 19 gate
+refuses all eighteen markets and is right to. **The project is complete up to
+the two things it cannot do without either money or a Telegram login, and the
+next real event is Phase A's first exit, projected early October 2026.**
+
+**When basketball is revisited in October, three things are already known and
+should not be re-derived:** the choice is basketball over ice hockey because NBA
+*results* are free back to 1990 and NHL results are paid; no free historical
+*odds* exist for either, so the only route is accumulating forward from live
+ingestion; and the quota to pay for it has to come from somewhere — the named
+candidate is `scottish_prem`, which has the worst CLV of the nine, is slowest to
+Phase A, and could not be backtested on Asian handicap at all.
+
 ### Next, in order
 
 **State of play as of 2026-08-27: the loop is RUNNING and its h2h board is
