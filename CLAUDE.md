@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 model factory now takes a variable-line market, and Asian handicap was built,
 backtested on nine leagues and deliberately **not registered** — see Phase 8.
 
-**688 tests passing, lint clean** (2026-08-28). Delivery item 10 (Telegram) is
+**728 tests passing, 78% coverage, lint clean** (2026-08-28). Delivery item 10 (Telegram) is
 **blocked at its access audit and needs the user** — no Telegram credentials
 exist and only a human can supply them or say which groups were legitimately
 joined. See "Next, in order".
@@ -3040,6 +3040,66 @@ hammered, and no figure is recorded here in place of one.
 
 **Not started, deliberately.** A connector whose output cannot be walk-forward
 validated is exactly what Section 23 item 0 exists to catch before it is written.
+
+### The residue in a third denominator, and two rules finally made into tests
+
+**56% of "upcoming fixtures" were keys nothing can write to.**
+`load_upcoming_fixtures` returns every stored event, and 102 of the 179 inside
+the 72h window are superseded keys no provider has touched since the aliases
+landed. They can never be predicted on, can never settle, and sit in that list
+indistinguishable from a fixture that failed to convert.
+
+| league | fixture rows | real fixtures | dead keys |
+|---|---|---|---|
+| efl_champ | 31 | 12 | 19 |
+| efl_league_two | 30 | 12 | 18 |
+| la_liga | 23 | 7 | 16 |
+| bundesliga | 21 | 9 | 12 |
+| **all nine** | **179** | **77** | **102 (56%)** |
+
+**That is the third reader this residue has cost**, after the conversion rate
+that divided by it and the recommendation panel that ranked it. Here it is one
+`no live price within the age bound, skipped` note per dead key per tick —
+bundesliga printed 20 notes for 9 fixtures, and efl_champ's 19 were what buried
+the single line saying `only 1 book(s) price the full market`, the line that
+would have caught the alias regression a day earlier.
+
+**Deduplication, never a filter.** A superseded key is dropped only when its
+canonical twin is present in the same list; alone, it is the only copy of that
+fixture there is, and dropping it would lose a fixture rather than a duplicate.
+An unregistered league is kept too — that is a finding for `find_superseded` to
+report, not a reason for `predict` to stop seeing the fixture. **Nothing is
+deleted**: this changes what is iterated over, not what is stored, so the
+user's decision to leave the residue costs nothing but disk. Verified live, and
+the Elversberg pair correctly survives as two, because neither spelling has a
+canonical and so neither key rebuilds to the other.
+
+**And two of this file's own rules became tests, having been prose until now.**
+
+- **`a market is live only when the registry, the translator, AND the fetcher
+  all name it`** — stated after `totals` was registered on nine leagues,
+  modelled, backtested on all of them and never once predicted. For every
+  market that is both registered and modelled, `MARKET_ALIASES` must map to it
+  and **the-odds-api must actually be asked for it** — that provider
+  specifically, because `predict` needs three books and Cloudbet is one, so a
+  market only Cloudbet is asked for can never clear the consensus minimum.
+  **Verified by reintroducing the defect rather than by reasoning about it:**
+  `DEFAULT_MARKETS = "h2h"` fails with *"totals is registered and modelled, but
+  the-odds-api is asked only for ['h2h']"*.
+- **The CLI entry points**, where coverage is 23–42% and where CLAUDE.md
+  already recorded why `dashboard`'s missing `load_dotenv` survived: *"No test
+  covers `main`."* Three static checks over every module defining one,
+  discovered by parsing rather than from a list a new CLI can be left off — it
+  loads `.env` by an explicit path, and its exit code reaches the shell.
+
+Both tests assert **that the sweep found anything at all**, because a
+comprehension matching nothing passes every parametrised test beneath it — the
+`[settled(...)] * 100` failure mode, in its collection-time form.
+
+**Coverage measured for the first time: 78%**, and the gaps are exactly the
+`main()` bodies — `ingest` 23%, `predict` 39%, `backfill` 41%, `settle` 42%.
+That is where this project's defects have historically survived, and it is now
+partly guarded statically rather than left as a number to feel bad about.
 
 ### Three standing decisions, taken by the user 2026-08-28
 
