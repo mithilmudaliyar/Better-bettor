@@ -64,6 +64,21 @@ DEFAULT_BUCKETS: tuple[tuple[str, float, float], ...] = (
 # wrong.
 MIN_BUCKET_SAMPLE = 100
 
+# How large a calibration gap has to be before it is worth testing at all.
+CALIBRATION_TOLERANCE = 0.02
+
+# ...and how many standard errors it must then clear before it is called a
+# miscalibration and sent to the Section 10 overfit review.
+#
+# 2.576 is a two-sided 95% bar Bonferroni-corrected for the five default bands,
+# because a reader sees all five at once and the largest of five is where a
+# maximum tends to land. Every other gate in this project reasons this way -
+# `backtest --family-size`, `champion`'s paired bootstrap, Section 19's
+# interval excluding zero - and this one compared a gap to a flat 2% with a
+# 100-row floor. At n=100 and p=0.5 the standard error IS 5%, so a 2% gap there
+# is 0.4 sigma and was being labelled "model too optimistic".
+CALIBRATION_Z = 2.576
+
 
 @dataclass(frozen=True)
 class Bet:
@@ -72,6 +87,14 @@ class Bet:
     price: float
     predicted_probability: float
     won: bool
+    # Did the selection rule actually back this outcome? Every sample this
+    # module has ever been handed was already filtered to the backed ones -
+    # `bets_from_paper` keeps `stake > 0`, `bets_from_archive` kept
+    # `probability * price > 1 + threshold` - and the calibration gap measured
+    # on that subset is negative by construction, for any model, including a
+    # perfectly calibrated one. Selecting on "the model is above the market"
+    # selects on the model's positive noise.
+    selected: bool = True
 
 
 @dataclass(frozen=True)
@@ -124,9 +147,37 @@ class BucketStats:
         gap = self.calibration_gap
         if gap is None:
             return "calibration not measurable"
-        if abs(gap) <= 0.02:
+        if abs(gap) <= CALIBRATION_TOLERANCE:
             return "calibrated"
+        z = self.calibration_z
+        if z is None or abs(z) < CALIBRATION_Z:
+            # Large enough to notice, not large enough to tell from noise at
+            # this sample size. Its own state rather than rounded into either
+            # neighbour: "within noise" is not "calibrated", and it is
+            # certainly not a finding for the overfit review.
+            return f"gap {gap:+.2%} is within noise ({self.bets} outcome(s))"
         return "model too optimistic" if gap < 0 else "model too pessimistic"
+
+    @property
+    def calibration_z(self) -> float | None:
+        """The gap in standard errors of the observed rate.
+
+        None when it cannot be formed - no bets, or an observed rate pinned at
+        0 or 1, where the binomial standard error is 0 and the ratio is not a
+        number. None blocks the miscalibration label exactly as a small z does,
+        for the reason `Criterion.met` and `Breaker.tripped` already carry: an
+        absent measurement is not a measurement of absence.
+        """
+        gap = self.calibration_gap
+        if gap is None or not self.bets:
+            return None
+        observed = self.win_rate
+        if observed is None or observed <= 0.0 or observed >= 1.0:
+            return None
+        standard_error = math.sqrt(observed * (1.0 - observed) / self.bets)
+        if standard_error == 0.0:
+            return None
+        return gap / standard_error
 
 
 def bucket_for(
@@ -216,12 +267,20 @@ def bets_from_archive(
     folds: int = 5,
     edge_threshold: float = 0.02,
     seed: int = 0,
+    include_unbacked: bool = False,
 ) -> list[Bet]:
     """Walk forward and collect every bet the simulator would have placed.
 
     The same selection rule the backtest uses - back an outcome when the model
     thinks its price is generous by more than the threshold - so this table
     describes the strategy that was actually measured, not a different one.
+
+    `include_unbacked` also returns the outcomes the rule passed over, marked
+    `selected=False`. They are not bets and never enter the ROI or win-rate
+    columns; they exist so the CALIBRATION half of Section 14 has an unselected
+    sample to be measured on. Without them every bucket reads "model too
+    optimistic" whatever the model does, because backing an outcome means
+    the model is above the market on it.
     """
     definition = MARKETS[market]
     ordered = sorted(rows, key=lambda r: (r.kickoff, r.event_key))
@@ -240,13 +299,17 @@ def bets_from_archive(
         for offset, row_probs in enumerate(probs):
             actual = y[start + offset]
             for i, price in enumerate(payouts[start + offset]):
-                if math.isnan(price) or row_probs[i] * price <= 1.0 + edge_threshold:
+                if math.isnan(price):
+                    continue
+                backed = row_probs[i] * price > 1.0 + edge_threshold
+                if not backed and not include_unbacked:
                     continue
                 out.append(
                     Bet(
                         price=float(price),
                         predicted_probability=float(row_probs[i]),
                         won=(i == actual),
+                        selected=backed,
                     )
                 )
     return out
@@ -269,6 +332,7 @@ def render(
     source: str,
     uncovered: int = 0,
     scope: str | None = None,
+    calibration: list[BucketStats] | None = None,
 ) -> str:
     """`scope` names a roll-up that is not one league and one market.
 
@@ -325,14 +389,62 @@ def render(
             f"  {len(thin)} bucket(s) below the {MIN_BUCKET_SAMPLE}-bet minimum: "
             + ", ".join(s.name for s in thin)
         )
-    bad = [s for s in stats if s.trustworthy and "too" in s.label]
+    # Section 14's calibration half, and the sample it has to be measured on.
+    #
+    # The table above describes the STRATEGY, so it is bucketed over outcomes
+    # the strategy backed. A calibration gap on that subset is negative by
+    # construction - backing an outcome means the model is above the market on
+    # it, so the sample is selected on the model's positive noise and a
+    # perfectly calibrated model shows the same thing. CLAUDE.md already says
+    # exactly this about the same selection rule: "the bets are a sample of the
+    # model's largest positive errors - and the market being right in that
+    # sample is the finding."
+    #
+    # This panel used to route every such bucket to the Section 10 overfit
+    # review, on all five bands of every league, which sends a reader hunting
+    # for a model defect that is really the selection rule.
+    if calibration is None:
+        lines += [
+            "",
+            "  Calibration is NOT graded here. Every row above is an outcome the",
+            "  strategy backed, so the model was above the market on it - the gap",
+            "  column is selected on the model's positive noise and reads negative",
+            "  whatever the model does. Grading it needs an unselected sample.",
+        ]
+        return "\n".join(lines)
+
+    lines += [
+        "",
+        (
+            "  Calibration, on EVERY priced outcome and not only the backed "
+            f"ones ({sum(c.bets for c in calibration)} outcome(s))."
+        ),
+        "  A different denominator from the table above, and the only one that",
+        "  can show a miscalibration rather than the selection rule:",
+        "",
+        f"  {'bucket':<20}{'outcomes':>10}{'implied':>9}{'actual':>9}{'gap':>9}",
+    ]
+    for c in calibration:
+        actual = "n/a".rjust(9) if c.win_rate is None else f"{c.win_rate:.1%}".rjust(9)
+        implied = (
+            "n/a".rjust(9)
+            if c.predicted_mean is None
+            else f"{c.predicted_mean:.1%}".rjust(9)
+        )
+        lines.append(
+            f"  {c.name:<20}{c.bets:>10}{implied}{actual}{_pct(c.calibration_gap, 9)}"
+        )
+
+    bad = [c for c in calibration if c.trustworthy and "too" in c.label]
     if bad:
         lines += [
             "",
             "  Miscalibrated buckets - Section 14 says these belong in the",
             "  Section 10 overfit review as well:",
         ]
-        lines += [f"    {s.name}: {s.label}, gap {s.calibration_gap:+.2%}" for s in bad]
+        lines += [f"    {c.name}: {c.label}, gap {c.calibration_gap:+.2%}" for c in bad]
+    else:
+        lines += ["", "  No bucket is miscalibrated on the unselected sample."]
     return "\n".join(lines)
 
 
@@ -352,6 +464,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     with db.connect() as conn:
+        # None means the calibration half cannot be graded, and the panel says
+        # so rather than grading it on the backed subset. The paper ledger has
+        # only staked rows, and a stake IS the selection.
+        calibration = None
         if args.source == "paper":
             bets = bets_from_paper(
                 db.settled_predictions(conn, args.league, args.market)
@@ -364,11 +480,17 @@ def main(argv: list[str] | None = None) -> int:
             if not matches:
                 print(f"No archive for {args.league!r}. Run backfill first.")
                 return 1
-            bets = bets_from_archive(
+            # One walk-forward, two samples. The fits are the expensive part
+            # and they are shared: the backed outcomes grade the strategy, all
+            # of them grade the calibration.
+            every = bets_from_archive(
                 build_features(matches, odds, market=args.market),
                 market=args.market,
                 folds=args.folds,
+                include_unbacked=True,
             )
+            bets = [b for b in every if b.selected]
+            calibration, _ = summarize(every)
             source = f"the archive walk-forward ({len(matches)} matches)"
 
     stats, uncovered = summarize(bets)
@@ -377,6 +499,7 @@ def main(argv: list[str] | None = None) -> int:
             stats,
             league_key=args.league,
             market_key=args.market,
+            calibration=calibration,
             source=source,
             uncovered=uncovered,
         )

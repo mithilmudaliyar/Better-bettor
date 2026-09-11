@@ -12,6 +12,7 @@ import math
 import pytest
 
 from better_bettor.buckets import (
+    CALIBRATION_Z,
     DEFAULT_BUCKETS,
     MIN_BUCKET_SAMPLE,
     Bet,
@@ -220,9 +221,58 @@ def test_uncovered_bets_are_reported_in_the_output():
 
 def test_miscalibrated_buckets_are_pointed_at_the_overfit_review():
     stats, _ = summarize(bets(200, 2.00, 0.60, 0.40))
-    text = render(stats, league_key="epl", market_key="h2h", source="archive")
+    text = render(
+        stats,
+        league_key="epl",
+        market_key="h2h",
+        source="archive",
+        calibration=stats,
+    )
     assert "Section 10 overfit review" in text
     assert "too optimistic" in text
+
+
+def test_the_overfit_review_is_never_reached_from_the_backed_sample_alone():
+    """The routing was firing on a statistic that cannot be anything else.
+
+    The main table buckets outcomes the STRATEGY BACKED, and backing an
+    outcome means the model was above the market on it - so the sample is
+    selected on the model's positive noise and its calibration gap is negative
+    by construction, for any model, including a perfectly calibrated one.
+
+    epl h2h reported "model too optimistic" on all five bands and sent all five
+    to the Section 10 overfit review. Measured on every priced outcome instead,
+    the sign FLIPS on three of them:
+
+        heavy favourite    -4.42%  ->  +2.89%   (n = 1,537)
+        moderate favourite -3.66%  ->  +2.34%   (n = 2,066)
+        moderate underdog  -7.46%  ->  -0.70%   (n = 9,550)
+        longshot           -6.64%  ->  -0.53%   (n = 7,236)
+
+    The model is slightly PESSIMISTIC on favourites and within a point on the
+    two largest buckets. CLAUDE.md already recorded the mechanism, about this
+    same selection rule: "the bets are a sample of the model's largest positive
+    errors - and the market being right in that sample is the finding."
+    """
+    stats, _ = summarize(bets(200, 2.00, 0.60, 0.40))
+    text = render(stats, league_key="epl", market_key="h2h", source="archive")
+
+    assert "Section 10 overfit review" not in text
+    assert "Calibration is NOT graded here" in text
+    assert "selected on the model's positive noise" in text
+
+
+def test_the_unbacked_outcomes_are_kept_only_when_asked_for():
+    """They are not bets and must never reach a win rate or an ROI."""
+    from better_bettor.buckets import Bet
+
+    backed = Bet(price=2.0, predicted_probability=0.6, won=True)
+    assert backed.selected, "a Bet handed in from anywhere else is a real bet"
+
+    passed_over = Bet(
+        price=2.0, predicted_probability=0.1, won=False, selected=False
+    )
+    assert not passed_over.selected
 
 
 def test_a_thin_bucket_is_never_listed_as_miscalibrated():
@@ -246,3 +296,57 @@ def test_a_bucket_with_no_bets_renders_without_inventing_numbers():
     text = render([empty], league_key="epl", market_key="h2h", source="archive")
     assert "n/a" in text
     assert "0.00%" not in text
+
+
+def test_a_gap_is_only_a_miscalibration_once_it_clears_its_own_noise():
+    """A flat threshold, in the one project that Bonferroni-corrects everything.
+
+    The label compared the gap to a flat 2% behind a 100-bet floor. At n=100
+    and p=0.5 the binomial standard error IS 5%, so a 2% gap there is 0.4 sigma
+    and was being reported as "model too optimistic" - and then routed to the
+    Section 10 overfit review, the place this project keeps for real findings.
+
+    Every other gate here reasons in error bars: `backtest --family-size`,
+    `champion`'s paired bootstrap, Section 19's interval excluding zero.
+
+    Measured effect on the archive: epl, la_liga and serie_a went from 15 of 15
+    bands flagged to 3, and those three disagree in SIGN across the leagues -
+    which is what a 5-band-corrected 95% bar looks like over fifteen tests.
+    """
+    # 4 points of gap, at a sample that cannot resolve 4 points.
+    small = stats_for(bets(100, 2.00, 0.50, 0.54))["pick'em"]
+    assert small.calibration_gap == pytest.approx(0.04)
+    assert "within noise" in small.label
+    assert abs(small.calibration_z) < CALIBRATION_Z
+
+    # The same gap, at a sample that can.
+    large = stats_for(bets(10_000, 2.00, 0.50, 0.54))["pick'em"]
+    assert large.calibration_gap == pytest.approx(0.04)
+    assert large.label == "model too pessimistic"
+    assert abs(large.calibration_z) > CALIBRATION_Z
+
+
+def test_a_gap_that_cannot_be_tested_blocks_the_label_as_a_failed_test_does():
+    """None is not False, for the reason `Criterion.met` already carries.
+
+    An observed rate pinned at 0 or 1 has a binomial standard error of zero, so
+    there is no z to compare - and an unmeasurable gap must not be promoted to
+    a finding just because it is large.
+    """
+    never = stats_for(bets(500, 2.00, 0.50, 0.0))["pick'em"]
+    assert never.calibration_gap == pytest.approx(-0.50)
+    assert never.calibration_z is None
+    assert "within noise" in never.label
+    assert "too optimistic" not in never.label
+
+    always = stats_for(bets(500, 2.00, 0.50, 1.0))["pick'em"]
+    assert always.calibration_z is None
+    assert "too pessimistic" not in always.label
+
+
+def test_a_small_gap_is_still_called_calibrated_without_a_significance_test():
+    """The tolerance comes first and short-circuits: a gap inside it is not
+    worth testing, and a 0.1% gap on a million rows is significant and
+    uninteresting."""
+    tiny = stats_for(bets(10_000, 2.00, 0.50, 0.505))["pick'em"]
+    assert tiny.label == "calibrated"
