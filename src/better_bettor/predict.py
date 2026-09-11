@@ -32,7 +32,7 @@ from pathlib import Path
 import numpy as np
 from dotenv import load_dotenv
 
-from better_bettor import champion
+from better_bettor import champion, reconcile
 from better_bettor.backtest import _feature_names, _fit, _value
 from better_bettor.canonical import board_from_rows
 from better_bettor.features import (
@@ -296,7 +296,14 @@ def run(
     if not fixtures:
         return [], [f"no fixtures for {league_key!r} within {horizon_hours}h"]
 
-    league = load_registry().leagues.get(league_key)
+    registry = load_registry()
+    # One fixture, one key. Events written before an alias landed are still
+    # stored under the old key and still come back here, where they can only
+    # ever produce a skipped-for-no-live-price note - one per dead key, per
+    # tick, in the same list as the notes that report a real problem.
+    fixtures = reconcile.drop_superseded_duplicates(fixtures, league_key, registry)
+
+    league = registry.leagues.get(league_key)
     team_alias = league.canonical_team if league is not None else None
 
     boards, board_notes = _live_boards(

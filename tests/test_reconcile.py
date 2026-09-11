@@ -404,3 +404,55 @@ def test_an_alias_already_in_the_registry_is_marked_applied_by_slug_not_by_name(
     )
     assert "Add these under" not in text
     assert "1 further pair(s) are ALREADY in config/registry.yaml" in text
+
+
+def _fixture(event_key, home, away="Valencia"):
+    return {
+        "event_key": event_key,
+        "league_key": "la_liga",
+        "home_team": home,
+        "away_team": away,
+        "commence_time": datetime(2026, 8, 30, 19, 0, tzinfo=UTC),
+    }
+
+
+def test_a_dead_key_is_dropped_only_when_its_replacement_is_also_there():
+    """Deduplication, never a filter - the distinction is the whole guard.
+
+    `load_upcoming_fixtures` returns every stored event, and 102 of the 179 in
+    the 72h window (56%) are keys no provider has written to since the aliases
+    landed. They can never be predicted on and are indistinguishable there from
+    a fixture that failed to convert, which has now cost three separate
+    readers - the conversion rate divided by them, the recommendation panel
+    ranked them, and `predict` emitted one skipped-for-no-live-price note per
+    dead key on every tick.
+
+    But a superseded key whose canonical twin is NOT in the list is the only
+    copy of that fixture there is. Dropping it would lose a fixture rather
+    than a duplicate, so the replacement has to be present for the drop.
+    """
+    registry = load_registry()
+    stale = _fixture("la_liga:2026-08-30:celtavigo:valencia", "Celta Vigo")
+    current = _fixture("la_liga:2026-08-30:celta:valencia", "Celta")
+
+    both = reconcile.drop_superseded_duplicates([stale, current], "la_liga", registry)
+    assert both == [current], "the key the loop actually writes to is the survivor"
+
+    # The load-bearing half: alone, the stale row is the fixture.
+    alone = reconcile.drop_superseded_duplicates([stale], "la_liga", registry)
+    assert alone == [stale]
+
+    # A key that rebuilds to itself is never touched.
+    assert reconcile.drop_superseded_duplicates([current], "la_liga", registry) == [
+        current
+    ]
+
+
+def test_a_fixture_whose_league_cannot_be_rebuilt_is_kept_not_swallowed():
+    """An unregistered league is a finding for `find_superseded` to report, not
+    a reason for `predict` to stop seeing the fixture."""
+    registry = load_registry()
+    orphan = dict(_fixture("nowhere:2026-08-30:a:b", "A"), league_key="nowhere")
+    assert reconcile.drop_superseded_duplicates([orphan], "nowhere", registry) == [
+        orphan
+    ]

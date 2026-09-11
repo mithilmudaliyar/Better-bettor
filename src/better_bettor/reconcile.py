@@ -81,6 +81,48 @@ def rebuild_key(league_key: str, home_team: str, away_team: str, commence, regis
     )
 
 
+def drop_superseded_duplicates(fixtures, league_key: str, registry=None) -> list[dict]:
+    """Fixture rows whose key the registry has since replaced - but only where
+    the replacement is present too.
+
+    `load_upcoming_fixtures` returns every stored event, and 161 of them across
+    the nine leagues are keys no provider has written to since the aliases
+    landed. They cannot be predicted on, they cannot settle, and they are
+    indistinguishable in that list from a fixture that failed to convert. That
+    has now cost three different readers: the fixture-to-prediction conversion
+    divided by them, the recommendation panel ranked them, and `predict` emits
+    one "no live price within the age bound, skipped" note per dead key on
+    every tick - 19 of them on efl_champ, burying the one line that said
+    `only 1 book(s) price the full market`.
+
+    **Only where the replacement is present**, which is what makes this a
+    deduplication rather than a filter. A superseded key whose canonical twin
+    is not in the list is the only copy of that fixture there is, and dropping
+    it would lose a fixture rather than a duplicate. The residue is left in the
+    database either way: this changes what is iterated over, not what is
+    stored, and the quarantine decision stays the user's.
+    """
+    registry = registry or load_registry()
+    present = {f["event_key"] for f in fixtures}
+    kept = []
+    for fixture in fixtures:
+        try:
+            rebuilt = rebuild_key(
+                league_key,
+                fixture["home_team"],
+                fixture["away_team"],
+                fixture["commence_time"],
+                registry,
+            )
+        except Exception:  # noqa: BLE001 - an unregistered league is not ours to judge
+            kept.append(fixture)
+            continue
+        if rebuilt != fixture["event_key"] and rebuilt in present:
+            continue
+        kept.append(fixture)
+    return kept
+
+
 def find_superseded(conn, league_key: str, registry=None) -> list[Superseded]:
     """Every stored event for a league whose key no longer rebuilds to itself.
 
