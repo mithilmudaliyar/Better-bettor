@@ -182,9 +182,13 @@ def test_the_calibration_panel_shows_the_gap_it_measures():
     rows = [_row(probability=0.9, price=1.1, result=Result.WON) for _ in range(5)]
     rows += [_row(probability=0.9, price=1.1, result=Result.LOST) for _ in range(5)]
     panel = dashboard.calibration_panel(rows)
-    assert "90.0%" in panel
+    assert "90.0%" in panel, "a rate is a percentage"
     assert "50.0%" in panel
-    assert "-40.0%" in panel
+    # ...and their DIFFERENCE is points. Rendered as "-40.0%" it invites a
+    # reader to take it for a relative error rather than forty points of
+    # probability, which is the same mistake the odds-bucket table made.
+    assert "-40.0pp" in panel
+    assert "-40.0%" not in panel
 
 
 def test_voids_do_not_enter_the_calibration_panel():

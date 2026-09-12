@@ -32,6 +32,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from better_bettor import buckets, confidence, gate, reconcile, risk, service, status
+from better_bettor.odds import probability_points
 from better_bettor.paper import Result
 from better_bettor.registry import Registry, load_registry
 
@@ -260,8 +261,13 @@ def calibration_panel(rows: list[dict], *, bins: int = 10) -> str:
         predicted = sum(p for p, _ in band) / len(band)
         observed = sum(1 for _, won in band if won) / len(band)
         lines.append(
+            # The two rates are percentages; their DIFFERENCE is points.
+            # Third render site of one quantity in this codebase to say "%"
+            # where it means "pp" - `confidence._pp` already carries the reason
+            # and the buckets table already carried the same mistake.
             f"  {f'{low:.0%}-{high:.0%}':<16}{len(band):>5}{predicted:>12.1%}"
-            f"{observed:>11.1%}{observed - predicted:>+9.1%}"
+            f"{observed:>11.1%}"
+            f"{probability_points(observed - predicted):>9}"
         )
     return "\n".join(lines)
 
