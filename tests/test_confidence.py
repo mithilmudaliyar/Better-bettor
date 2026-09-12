@@ -519,3 +519,16 @@ def test_the_edge_is_reported_in_probability_points_not_as_a_return():
     )
     assert no_bet.tier is Tier.NO_BET
     assert "+2.0pp floor" in no_bet.reason, no_bet.reason
+
+
+def test_the_tier_and_the_bucket_table_share_one_calibration_threshold():
+    """Two constants for one concept, agreeing by comment.
+
+    `confidence` carried its own 0.02 under "Matches the Section 14 table's own
+    threshold" - an agreement nothing enforced. Move either and a band reads
+    "calibrated" in the bucket table while being denied the HIGH tier on the
+    same screen, which is the disagreement `dashboard._standing` already was.
+    """
+    from better_bettor import buckets, confidence
+
+    assert confidence.CALIBRATED_TOLERANCE is buckets.CALIBRATION_TOLERANCE

@@ -33,7 +33,12 @@ from datetime import UTC, datetime
 from enum import StrEnum
 
 from better_bettor import explain
-from better_bettor.buckets import DEFAULT_BUCKETS, BucketStats, bucket_for
+from better_bettor.buckets import (
+    CALIBRATION_TOLERANCE,
+    DEFAULT_BUCKETS,
+    BucketStats,
+    bucket_for,
+)
 
 # Edge over the de-vigged market, in probability points. Configurable, and a
 # starting point rather than a tuned answer.
@@ -42,8 +47,14 @@ MODERATE_EDGE = 0.03
 THIN_EDGE = 0.02
 
 # How far a bucket's actual win rate may sit from its claimed one and still
-# count as having hit it. Matches the Section 14 table's own threshold.
-CALIBRATED_TOLERANCE = 0.02
+# count as having hit it.
+#
+# Imported rather than restated. This used to be its own `0.02` under a comment
+# reading "Matches the Section 14 table's own threshold" - an agreement asserted
+# and enforced by nothing, so moving one of the two would have left a band
+# reading "calibrated" in the bucket table while being denied the HIGH tier on
+# the same screen. `dashboard._standing` has already been that defect once.
+CALIBRATED_TOLERANCE = CALIBRATION_TOLERANCE
 
 
 def _pp(value: float) -> str:
