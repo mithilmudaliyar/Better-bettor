@@ -19,6 +19,30 @@ from fractions import Fraction
 _MIN_ABS_AMERICAN = 100
 
 
+def probability_points(value: float, *, places: int = 1) -> str:
+    """A DIFFERENCE between two probabilities, in points, never as a percentage.
+
+    Lives here because everything above this module needs it and this module
+    needs nothing: `confidence` owned the only copy, `buckets` renders the same
+    quantity and had its own percent formatter, and `confidence` itself dropped
+    the unit at the one site that reports a bucket's gap.
+
+    Why it matters, from the case that produced it. `confidence`'s edge is
+    `model - market`, a difference between two probabilities, and `predict`
+    prints a different quantity under the same word - `p x price - 1`, the
+    expected return per unit staked. On one Mainz fixture the two read **+18.8%
+    and +43.1%**: one in the panel a human reads before sizing a bet, one in
+    the command listing the picks. Both correct, neither the other, so the unit
+    has to say which.
+
+    A calibration gap is the same kind of quantity: observed rate minus claimed
+    rate. `-4.42%` invites a reader to take it for a relative error of four per
+    cent rather than four points of probability, on the table Section 14 uses
+    to decide whether a price band behaves as the model says.
+    """
+    return f"{value * 100:+.{places}f}pp"
+
+
 def american_to_decimal(american: float) -> float:
     """+150 -> 2.5,  -200 -> 1.5"""
     if abs(american) < _MIN_ABS_AMERICAN:

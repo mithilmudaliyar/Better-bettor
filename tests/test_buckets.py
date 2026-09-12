@@ -350,3 +350,68 @@ def test_a_small_gap_is_still_called_calibrated_without_a_significance_test():
     uninteresting."""
     tiny = stats_for(bets(10_000, 2.00, 0.50, 0.505))["pick'em"]
     assert tiny.label == "calibrated"
+
+
+def test_a_calibration_gap_is_rendered_in_points_and_an_roi_in_per_cent():
+    """Two quantities, two units, one table.
+
+    A calibration gap is observed rate MINUS claimed rate - a difference
+    between two probabilities. `-4.42%` invites a reader to take it for a
+    relative error of four per cent rather than four points, on the table
+    Section 14 uses to decide whether a price band behaves as the model says.
+    ROI beside it is profit over stake and a percentage is exactly what it is.
+
+    `confidence._pp` already existed and its own docstring says "every render
+    site dropped it" - this was a render site in another file, so the helper
+    moved to `odds`, which both can reach without closing a cycle.
+    """
+    stats, _ = summarize(bets(200, 2.00, 0.60, 0.40))
+    text = render(
+        stats, league_key="epl", market_key="h2h", source="archive", calibration=stats
+    )
+    assert "-20.00pp" in text, "the gap is points"
+    assert "%" in text, "the ROI beside it is still a percentage"
+
+
+def test_the_backed_table_makes_no_calibration_claim_in_its_note_column():
+    """The column that gave the defect away.
+
+    It carried the calibration verdict, so it read "model too optimistic" on
+    every band of every league - the note is about the sample now, and blank
+    when the sample is fine, because inventing a sentence to fill a column is
+    how the verdict got there.
+    """
+    stats, _ = summarize(bets(200, 2.00, 0.60, 0.40))
+    assert stats[0].sample_note == "no bets in this bucket"
+    healthy = next(s for s in stats if s.bets)
+    assert healthy.sample_note == ""
+    assert "too optimistic" in healthy.label, "the verdict still exists, elsewhere"
+
+
+def test_the_paper_sample_separates_the_stake_from_the_observation():
+    """A stake IS the selection, and Phase A logs every outcome at stake zero.
+
+    So the ledger already holds the unselected sample the calibration half
+    needs - it just was not being asked for. Verified live: epl/h2h reported
+    20 outcomes where `status` reported 6 settled, until the rows were
+    collapsed to observations as every other panel already does.
+    """
+    rows = [
+        {
+            "odds_at_prediction": 2.0,
+            "predicted_probability": 0.5,
+            "result": "won",
+            "stake": 1.0,
+        },
+        {
+            "odds_at_prediction": 2.0,
+            "predicted_probability": 0.5,
+            "result": "lost",
+            "stake": 0.0,
+        },
+    ]
+    assert len(bets_from_paper(rows)) == 1, "an unstaked row is not a bet"
+
+    every = bets_from_paper(rows, include_unbacked=True)
+    assert len(every) == 2
+    assert [b.selected for b in every] == [True, False]

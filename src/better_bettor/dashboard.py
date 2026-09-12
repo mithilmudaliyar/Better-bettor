@@ -341,6 +341,10 @@ def render(
     registry: Registry,
     safeguards: list[risk.SafeguardStatus],
     bucket_stats: list[buckets.BucketStats],
+    # The unselected, deduplicated companion. None means the calibration half
+    # is not graded rather than graded on the staked rows, which are selected
+    # on the model being above the market.
+    bucket_calibration: list[buckets.BucketStats] | None = None,
     # Carried through rather than dropped: a bucket table that silently omits
     # bets no band covered describes a strategy nobody ran.
     bucket_uncovered: int = 0,
@@ -407,6 +411,7 @@ def render(
                     market_key="all reported",
                     scope=bucket_scope,
                     source="paper ledger",
+                    calibration=bucket_calibration,
                     uncovered=bucket_uncovered,
                 )
             ),
@@ -532,13 +537,29 @@ def main(argv: list[str] | None = None) -> int:
                 )
 
     all_rows = [row for rows in rows_by_market.values() for row in rows]
+    # Money from rows, calibration from observations - and the calibration
+    # sample must also be UNSELECTED, because a stake is placed only where the
+    # model is above the market and a gap measured there is negative whatever
+    # the model does. Both splits are already made elsewhere in this file; this
+    # panel made neither.
     bucket_stats, uncovered = buckets.summarize(buckets.bets_from_paper(all_rows))
+    bucket_calibration, _ = buckets.summarize(
+        buckets.bets_from_paper(
+            status.first_observation_per_outcome(all_rows), include_unbacked=True
+        )
+    )
     # Section 15's ranking is graded against the SAME odds-bucket history the
     # confidence tiers are earned from, so it is built after the buckets rather
     # than inside the loop above.
     open_picks = confidence.picks_from_open(
         open_rows,
-        bucket_stats,
+        # The UNSELECTED bucket history, not the staked one. A stake is placed
+        # only where the model is above the market, so a calibration gap
+        # measured on staked rows is negative whatever the model does - and
+        # Section 15 reads that gap to decide whether a band has earned the
+        # high-confidence tier. In Phase A nothing is staked so the difference
+        # is invisible; from Phase B it would deny the top tier structurally.
+        bucket_calibration,
         # One fixture, one candidate. An alias applied after a prediction was
         # logged leaves that row open under the superseded key, so ranking on
         # the stored key offered the same match two and three times over, at
@@ -553,6 +574,7 @@ def main(argv: list[str] | None = None) -> int:
             registry=registry,
             safeguards=safeguards,
             bucket_stats=bucket_stats,
+            bucket_calibration=bucket_calibration,
             bucket_uncovered=uncovered,
             service_health=service_health,
             gate_assessments=assessments,

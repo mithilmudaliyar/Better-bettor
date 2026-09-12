@@ -39,6 +39,7 @@ from better_bettor.buckets import (
     BucketStats,
     bucket_for,
 )
+from better_bettor.odds import probability_points
 
 # Edge over the de-vigged market, in probability points. Configurable, and a
 # starting point rather than a tuned answer.
@@ -57,21 +58,9 @@ THIN_EDGE = 0.02
 CALIBRATED_TOLERANCE = CALIBRATION_TOLERANCE
 
 
-def _pp(value: float) -> str:
-    """Probability POINTS, never a percentage.
-
-    This edge is `model - market`, a difference between two probabilities, and
-    `predict` prints a different quantity under the same word: `p x price - 1`,
-    the expected return per unit staked. On the same Mainz fixture the two read
-    **+18.8% and +43.1%** - one number in the panel a human reads before
-    sizing a bet, and one in the command that lists the picks.
-
-    Both are correct and neither is the other, so the unit says which. The
-    constants above already said "in probability points" and every render site
-    dropped it - the fact was written down and the output was wrong, which is
-    this project's most common shape by some distance.
-    """
-    return f"{value * 100:+.1f}pp"
+# The unit lives in `odds` now, because `buckets` needs it too and importing
+# it from here would close a cycle. This name is kept as the local spelling.
+_pp = probability_points
 
 
 class Tier(StrEnum):
@@ -152,7 +141,8 @@ def assess(
             Tier.INSUFFICIENT_DATA,
             edge,
             f"edge {_pp(edge)} at {price:.2f}, but this price band has only "
-            f"{seen} settled bet(s) - no track record to earn a tier from",
+            f"{seen} settled outcome(s) - no track record to earn a tier "
+            "from",
         )
 
     calibrated = (
@@ -164,8 +154,8 @@ def assess(
             Tier.HIGH,
             edge,
             f"edge {_pp(edge)} in a band that has hit its stated win rate "
-            f"({bucket.name}, gap {bucket.calibration_gap:+.1%} over "
-            f"{bucket.bets} bets)",
+            f"({bucket.name}, gap {_pp(bucket.calibration_gap)} over "
+            f"{bucket.bets} outcome(s))",
         )
     if edge >= strong_edge:
         # The size is there and the track record is not. Section 15 refuses to

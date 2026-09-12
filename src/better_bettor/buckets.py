@@ -45,7 +45,9 @@ from better_bettor.backtest import (
     _value,
 )
 from better_bettor.features import MARKETS, MATCH_ODDS, FeatureRow, build_features
+from better_bettor.odds import probability_points
 from better_bettor.paper import Result
+from better_bettor.status import first_observation_per_outcome
 from better_bettor.storage import db
 
 # Section 14 wants the cutoffs configurable, and these are a starting point
@@ -139,6 +141,24 @@ class BucketStats:
         return self.bets >= MIN_BUCKET_SAMPLE
 
     @property
+    def sample_note(self) -> str:
+        """What can honestly be said about a bucket of BACKED outcomes.
+
+        Not calibration - that is `label`, and it belongs to an unselected
+        sample. This column used to carry the calibration verdict and so read
+        "model too optimistic" on every band of every league, because backing
+        an outcome means the model was above the market on it.
+
+        Blank when the sample is adequate: the row already carries the numbers,
+        and inventing a sentence to fill a column is how the verdict got there.
+        """
+        if not self.bets:
+            return "no bets in this bucket"
+        if not self.trustworthy:
+            return f"insufficient sample ({self.bets} < {MIN_BUCKET_SAMPLE})"
+        return ""
+
+    @property
     def label(self) -> str:
         if not self.bets:
             return "no bets in this bucket"
@@ -155,7 +175,10 @@ class BucketStats:
             # this sample size. Its own state rather than rounded into either
             # neighbour: "within noise" is not "calibrated", and it is
             # certainly not a finding for the overfit review.
-            return f"gap {gap:+.2%} is within noise ({self.bets} outcome(s))"
+            return (
+                f"gap {probability_points(gap, places=2)} is within "
+                f"noise ({self.bets} outcome(s))"
+            )
         return "model too optimistic" if gap < 0 else "model too pessimistic"
 
     @property
@@ -242,21 +265,32 @@ def summarize(
 # --------------------------------------------------------------------------
 
 
-def bets_from_paper(rows: list[dict]) -> list[Bet]:
-    """Settled, staked predictions from the live ledger.
+def bets_from_paper(rows: list[dict], *, include_unbacked: bool = False) -> list[Bet]:
+    """Settled predictions from the live ledger.
 
-    Zero-stake Phase A rows are excluded: they are observations, not wagers, and
-    a bucket ROI computed over them would divide by a stake nobody risked. Voids
-    too - a returned stake is not a resolved bet.
+    Zero-stake rows are excluded by default: they are observations, not wagers,
+    and a bucket ROI computed over them would divide by a stake nobody risked.
+    Voids too - a returned stake is not a resolved bet.
+
+    `include_unbacked` keeps the unstaked ones, marked `selected=False`, for
+    the CALIBRATION half. **A stake IS the selection**: Phase B stakes only
+    where the model thinks the price is wrong in its favour, so the staked rows
+    are the ones where the model is above the market and their calibration gap
+    is negative whatever the model does. The archive path had exactly this
+    defect and reported "model too optimistic" on all five bands of every
+    league; this is the same sample, one phase later, and Phase A's ledger
+    already holds the unstaked rows because `predict` logs every outcome.
     """
     return [
         Bet(
             price=float(row["odds_at_prediction"]),
             predicted_probability=float(row["predicted_probability"]),
             won=row["result"] == Result.WON.value,
+            selected=float(row["stake"]) > 0,
         )
         for row in rows
-        if float(row["stake"]) > 0 and row["result"] != Result.VOID.value
+        if row["result"] != Result.VOID.value
+        and (include_unbacked or float(row["stake"]) > 0)
     ]
 
 
@@ -321,7 +355,26 @@ def bets_from_archive(
 
 
 def _pct(value: float | None, width: int) -> str:
+    """A ratio: ROI is profit over stake, and a percentage is what it is."""
     return "n/a".rjust(width) if value is None else f"{value:+.2%}".rjust(width)
+
+
+def _gap(value: float | None, width: int) -> str:
+    """A calibration gap is observed rate MINUS claimed rate - a difference
+    between two probabilities, so points and not per cent.
+
+    It was rendering as `-4.42%`, which invites a reader to take it for a
+    relative error of four per cent rather than four points of probability, on
+    the table Section 14 uses to decide whether a price band behaves as the
+    model claims. Same defect as `confidence`'s edge, whose own helper says
+    "every render site dropped it" - and this was a render site in another
+    file, so the helper moved to `odds` where both can reach it.
+    """
+    return (
+        "n/a".rjust(width)
+        if value is None
+        else probability_points(value, places=2).rjust(width)
+    )
 
 
 def render(
@@ -361,8 +414,10 @@ def render(
             else f"{s.predicted_mean:.1%}".rjust(9)
         )
         lines.append(
-            f"  {s.name:<20}{band:>14}{s.bets:>7}{win}{implied}"
-            f"{_pct(s.calibration_gap, 9)}{_pct(s.roi, 9)}   {s.label}"
+            (
+                f"  {s.name:<20}{band:>14}{s.bets:>7}{win}{implied}"
+                f"{_gap(s.calibration_gap, 9)}{_pct(s.roi, 9)}   {s.sample_note}"
+            ).rstrip()
         )
 
     total = sum(s.bets for s in stats)
@@ -381,7 +436,7 @@ def render(
             "  result - the table cannot say anything about a strategy that has",
             "  not placed one.",
         ]
-        return "\n".join(lines)
+        return _with_calibration(lines, calibration)
 
     thin = [s for s in stats if s.bets and not s.trustworthy]
     if thin:
@@ -389,6 +444,21 @@ def render(
             f"  {len(thin)} bucket(s) below the {MIN_BUCKET_SAMPLE}-bet minimum: "
             + ", ".join(s.name for s in thin)
         )
+    return _with_calibration(lines, calibration)
+
+
+def _with_calibration(
+    lines: list[str], calibration: list[BucketStats] | None
+) -> str:
+    """Section 14's calibration half, appended to whatever came before it.
+
+    Its own function because `render` has two exits and both need it. The
+    early one - no bets to bucket - used to return before this section, so
+    a market with no stakes reported no calibration either. In Phase A that
+    is always the case and always wrong: nothing is staked by construction,
+    while `predict` logs every outcome, so the unselected sample is the only
+    one that exists and it is exactly the one this section wants.
+    """
     # Section 14's calibration half, and the sample it has to be measured on.
     #
     # The table above describes the STRATEGY, so it is bucketed over outcomes
@@ -432,7 +502,7 @@ def render(
             else f"{c.predicted_mean:.1%}".rjust(9)
         )
         lines.append(
-            f"  {c.name:<20}{c.bets:>10}{implied}{actual}{_pct(c.calibration_gap, 9)}"
+            f"  {c.name:<20}{c.bets:>10}{implied}{actual}{_gap(c.calibration_gap, 9)}"
         )
 
     bad = [c for c in calibration if c.trustworthy and "too" in c.label]
@@ -442,7 +512,11 @@ def render(
             "  Miscalibrated buckets - Section 14 says these belong in the",
             "  Section 10 overfit review as well:",
         ]
-        lines += [f"    {c.name}: {c.label}, gap {c.calibration_gap:+.2%}" for c in bad]
+        lines += [
+            f"    {c.name}: {c.label}, gap "
+            f"{probability_points(c.calibration_gap, places=2)}"
+            for c in bad
+        ]
     else:
         lines += ["", "  No bucket is miscalibrated on the unselected sample."]
     return "\n".join(lines)
@@ -464,14 +538,26 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     with db.connect() as conn:
-        # None means the calibration half cannot be graded, and the panel says
-        # so rather than grading it on the backed subset. The paper ledger has
-        # only staked rows, and a stake IS the selection.
         calibration = None
         if args.source == "paper":
-            bets = bets_from_paper(
-                db.settled_predictions(conn, args.league, args.market)
+            # A stake IS the selection, so the calibration half is graded on
+            # every settled outcome and the strategy table on the staked ones.
+            # Phase A logs both - `predict` records every outcome at stake
+            # zero - so the unselected sample exists from the first tick.
+            rows = db.settled_predictions(conn, args.league, args.market)
+            # Money from ROWS, calibration from OBSERVATIONS. Two stakes on one
+            # outcome at two prices are two real bets for the bankroll; they
+            # are one observation of whether the model was right, and a curve
+            # built from rows is weighted by how volatile each fixture was
+            # rather than by how often the model was right. The same split
+            # `status` and `dashboard._standing` already make - this is its
+            # fourth location, and the calibration one CLAUDE.md calls "the
+            # worse half".
+            bets = bets_from_paper(rows)
+            observations = bets_from_paper(
+                first_observation_per_outcome(rows), include_unbacked=True
             )
+            calibration = summarize(observations)[0] if observations else None
             source = "the live paper ledger"
         else:
             matches, odds = db.load_training_matches(
