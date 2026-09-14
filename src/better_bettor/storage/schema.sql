@@ -36,6 +36,11 @@ $$;
 
 -- Late-binding on purpose: plpgsql does not resolve `create_hypertable` until
 -- the body runs, so this parses on a server that has never heard of Timescale.
+-- search_path pinned to `public` (not '') because create_hypertable itself
+-- has to resolve unqualified - Supabase's linter flags a mutable search_path
+-- as a hijack risk (an attacker-created object earlier in the path could
+-- shadow what this calls); pg_catalog is always searched regardless, so
+-- pg_extension still resolves.
 CREATE OR REPLACE FUNCTION maybe_hypertable(tbl TEXT, time_column TEXT)
 RETURNS void AS $$
 BEGIN
@@ -43,7 +48,7 @@ BEGIN
         PERFORM create_hypertable(tbl, time_column, if_not_exists => TRUE);
     END IF;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SET search_path = public;
 
 -- --------------------------------------------------------------------------
 -- Append-only guard
@@ -54,7 +59,7 @@ BEGIN
         'table % is append-only: % is not permitted (Section 22 audit trail)',
         TG_TABLE_NAME, TG_OP;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SET search_path = '';
 
 -- --------------------------------------------------------------------------
 -- Events. Mutable by design: a fixture's kickoff time or status legitimately
@@ -137,7 +142,7 @@ BEGIN
         'odds_quotes is append-only for rows under 30 days old: % is not permitted (Section 22 audit trail)',
         TG_OP;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SET search_path = '';
 
 CREATE OR REPLACE TRIGGER odds_quotes_append_only
     BEFORE UPDATE OR DELETE ON odds_quotes
