@@ -120,9 +120,28 @@ CREATE INDEX IF NOT EXISTS odds_quotes_event_market_idx
 CREATE INDEX IF NOT EXISTS odds_quotes_provider_idx
     ON odds_quotes (provider, event_key, observed_at DESC);
 
+-- Retention (Section 22, by explicit user decision 2026-09-14, not casual):
+-- UPDATE is refused unconditionally, same as every other append-only table.
+-- DELETE is refused too UNLESS the row is older than the retention window -
+-- so the audit trail is tamper-proof for every row that could still matter
+-- (an open fixture, a recent CLV check) and only ages out once it cannot.
+-- `retention.py` is the only intended caller, and only after exporting the
+-- rows it is about to delete - "removed from Supabase" and "gone" are kept
+-- as two different facts, never one.
+CREATE OR REPLACE FUNCTION odds_quotes_retention_guard() RETURNS trigger AS $$
+BEGIN
+    IF TG_OP = 'DELETE' AND OLD.observed_at < now() - INTERVAL '30 days' THEN
+        RETURN OLD;
+    END IF;
+    RAISE EXCEPTION
+        'odds_quotes is append-only for rows under 30 days old: % is not permitted (Section 22 audit trail)',
+        TG_OP;
+END;
+$$ LANGUAGE plpgsql;
+
 CREATE OR REPLACE TRIGGER odds_quotes_append_only
     BEFORE UPDATE OR DELETE ON odds_quotes
-    FOR EACH ROW EXECUTE FUNCTION refuse_mutation();
+    FOR EACH ROW EXECUTE FUNCTION odds_quotes_retention_guard();
 
 -- --------------------------------------------------------------------------
 -- Raw payloads, kept so a parser bug is recoverable and point-in-time state is

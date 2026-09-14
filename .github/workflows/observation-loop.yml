@@ -62,6 +62,33 @@ jobs:
           API_FOOTBALL_KEY: ${{ secrets.API_FOOTBALL_KEY }}
         run: uv run python -m better_bettor.service run --once --if-due
 
+      # Retention (Section 22, by explicit user decision 2026-09-14).
+      # odds_quotes at ~105-155 MB/month would refill the 500 MB free tier
+      # inside weeks, and the append-only trigger refuses to delete anything
+      # under 30 days old regardless of what this script asks for - so this
+      # can only ever trim what has genuinely aged out. Runs every tick
+      # because the check itself is a cheap COUNT that is nearly always
+      # zero; it only does real work once rows actually cross 30 days.
+      - name: Retention - export and trim odds_quotes older than 30 days
+        if: always()
+        continue-on-error: true
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: uv run python -m better_bettor.retention --apply
+
+      # Uploaded BEFORE anything is considered "gone" - Section 2 forbids
+      # discarding an append-only audit trail casually, so the export is the
+      # thing that makes the delete above not casual. `if-no-files-found:
+      # ignore` because most runs delete nothing and export nothing.
+      - name: Upload retention export
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: odds-quotes-retention-${{ github.run_id }}
+          path: retention_export/
+          if-no-files-found: ignore
+          retention-days: 90
+
       # Readout, never a verdict. `service status` exits non-zero when the
       # watchdog is unhappy, which is right for a supervisor on a laptop and
       # wrong here: letting it fail the job would put "the tick failed" and
