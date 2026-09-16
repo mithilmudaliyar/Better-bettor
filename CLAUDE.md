@@ -5,74 +5,75 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Project status
 
 **Phases 0-10 complete. 945 tests, 86% coverage, lint clean (2026-09-01).**
-The Phase A observation loop is **RUNNING** since 2026-08-25 — nine leagues,
-h2h + totals, every **28 hours**, autopilot ON, supervised by a Startup-folder
-shim that launches `run-service.cmd`.
+**The Phase A observation loop moved OFF this laptop on 2026-09-14** and now
+runs as `.github/workflows/observation-loop.yml` — GitHub Actions checks the
+28-hour cadence every 4h and ticks (`service run --once --if-due`) against
+Supabase directly. Nine leagues, h2h + totals, unchanged. Confirmed live on
+2026-09-16: every scheduled run since the 14th shows green in `gh run list`,
+and Supabase's own `predictions` table carries a row from 2026-09-15 19:32
+UTC — on cadence.
 
-**Read this first if the loop looks fine: it was dead for 24 hours on
-2026-08-31 and nothing said so.** `.env`'s `DATABASE_URL` was overwritten with
-Supabase's *Prisma* block — transaction pooler, port 6543, `?pgbouncer=true` —
-which psycopg cannot parse, so every tick died before opening a connection and
-the watchdog crashed with the same error instead of reporting DEAD, because
-the heartbeat is a row in the database that was unreachable. `DATABASE_URL` is
-the LOCAL container; `SUPABASE_URL` is the migration target; they are two
-different variables on purpose. `db.reject_transaction_pooler` now refuses
-port 6543 on both. Full write-up in `docs/FINDINGS.md`.
+**The laptop's own loop is intentionally stopped, not broken.** No
+`python -m better_bettor.service run` process runs here anymore and the
+Startup-folder shim is renamed `BetterBettor.vbs.disabled`. If a future
+session finds Docker Desktop's daemon down or `service status` timing out
+on THIS machine, that is expected — check `gh run list
+--workflow=observation-loop.yml` and the `predictions`/`odds_quotes` row
+timestamps on Supabase before treating it as an incident.
 
-**Two standing operating instructions.**
+**Read this as history, not a live warning: the laptop loop was dead for 24
+hours on 2026-08-31 and nothing said so.** `.env`'s `DATABASE_URL` was
+overwritten with Supabase's *Prisma* block — transaction pooler, port 6543,
+`?pgbouncer=true` — which psycopg cannot parse, so every tick died before
+opening a connection and the watchdog crashed with the same error instead of
+reporting DEAD, because the heartbeat is a row in the database that was
+unreachable. `db.reject_transaction_pooler` now refuses port 6543 on both
+variables. Full write-up in `docs/FINDINGS.md`.
 
-1. **Leave Docker Desktop running.** The supervisor starts the daemon at
-   logon, but nothing restarts it if it is quit from the tray mid-session, and
-   the loop then stalls silently until the next logon. It cost 23 hours of
-   silence on 2026-08-26 and the heartbeat that would have reported it is a
-   row in the database that was down.
-2. **Restart the loop after committing a fix.** A Python process loads its
-   modules once, so the running loop keeps ticking through whatever bug was
-   fixed after it started. `service status` now prints a `code` line comparing
-   the revision the loop stamped on its heartbeat against this checkout's, and
-   says RESTART when they differ — but nothing restarts it for you. Killing
-   the `python -m better_bettor.service run` process is enough; the
-   Startup-folder shim brings it back at the next logon regardless, and a
-   restart inside the cadence costs no quota.
+**Two standing operating instructions below are RETIRED as of 2026-09-14** —
+both were properties of the laptop-supervised loop, which no longer exists in
+production. Kept here so a future session doesn't have to re-derive why they
+stopped mattering:
 
-**Both instructions above go away once the loop moves off this laptop, and
-that migration is BUILT and waiting on the user.** The tick is 8 minutes every
-28 hours, so it is a scheduled job rather than a daemon:
-`.github/workflows/observation-loop.yml` fires every 4h and
-`service run --once --if-due` ticks only when the cadence says so — because
-cron cannot express 28 hours and daily would be 540 the-odds-api credits a
-month against a cap of 500. TimescaleDB is no longer required (probed against
-a bare `postgres:17-alpine`: schema applies, 38/38 DB tests, zero extensions),
-so a managed Postgres is now possible. The migration itself is **one command** —
-`uv run python -m better_bettor.migrate [--apply]` — rehearsed end to end
-against a throwaway plain Postgres: 144,853 rows in 12.6 s, sums identical
-both sides, idempotent on re-run.
+1. ~~Leave Docker Desktop running.~~ Was needed because the laptop loop's
+   heartbeat lived in a container Docker Desktop hosted. The production loop
+   never touches this laptop now. Docker Desktop is only needed for ad-hoc
+   local `uv run` commands against the LOCAL dev container (see below) — its
+   being off says nothing about production health.
+2. ~~Restart the loop after committing a fix.~~ Was needed because a
+   long-running Python process loads its modules once. `observation-loop.yml`
+   checks out the repo fresh on every scheduled run, so a committed and
+   pushed fix is picked up on the next tick automatically — there is no
+   process to restart.
 
-**The migration is APPLIED as of 2026-09-01 and the database half is done.**
-`SUPABASE_URL` is in `.env` (session pooler, port 5432) and the target now
-holds every live table in sync with this laptop (predictions 1,756,
-settlements 1,126, odds_quotes 187,486) plus the 2019+ archive for **all nine
-leagues** — matching this laptop's 2019+ count exactly, league by league,
-h2h and totals only. **398 MB of the 500 MB free tier.**
+**Local dev note, so this isn't rediscovered as a bug:** `.env`'s
+`DATABASE_URL` still points at the LOCAL container (`127.0.0.1:5432`) —
+deliberately a different value from the GitHub Actions secret of the same
+name, which points at Supabase. Anything run locally (`uv run python -m
+better_bettor.service status`, `pytest`, etc.) still needs Docker Desktop up
+for that local container; that is the only remaining reason to keep it
+running on this machine.
 
-**What is outstanding is the five GitHub Actions secrets — only the user can
-add them**, and `gh secret list` returns empty: `DATABASE_URL` (the
-`SUPABASE_URL` value), `ODDS_API_KEY`, `CLOUDBET_AFFILIATE_KEY`,
-`ODDSAPI_ALT_KEY`, `API_FOOTBALL_KEY`. Then **run the workflow manually and
-prove it end to end BEFORE stopping the laptop loop** — 4 before 5, always,
-because a failed cutover cannot report itself. Plan and step ORDER are in
-`docs/HOSTING.md`.
+**The migration is complete, not just applied.** All five GitHub Actions
+secrets (`DATABASE_URL` = the Supabase session-pooler URL, `ODDS_API_KEY`,
+`CLOUDBET_AFFILIATE_KEY`, `ODDSAPI_ALT_KEY`, `API_FOOTBALL_KEY`) were added
+2026-09-14, the workflow was run and verified end to end, and the laptop loop
+was stopped in the order `docs/HOSTING.md` specifies (step 5 before step 6 —
+prove the new loop before killing the old one). Database state as of the
+2026-09-01 snapshot: predictions 1,756, settlements 1,126, odds_quotes
+187,486, plus the 2019+ archive for all nine leagues, h2h and totals only.
 
-**And the free tier's runway is about two weeks, measured not estimated.**
-~105 MB/month of `odds_quotes` (confirmed against the live loop: ~9,500
-consumed-market rows a tick x ~26 ticks) plus **~50 MB/month of
-`raw_payloads`**, which the sizing never counted — and it matters precisely
-because `BB_STORE_UNMODELLED=0` is safe *only* while the raw response is kept.
-`pg_total_relation_size('raw_payloads')` reports 24 kB and is not lying; the
-payloads are TOASTed out of line. ~155 MB/month against 102 MB of headroom.
-**A decision is needed before mid-September** — retention on `odds_quotes`,
-or Supabase Pro — and retention means deleting from an append-only audit
-trail, which Section 2 does not permit casually. In `docs/FINDINGS.md`.
+**The free-tier runway decision is made and shipped, not just flagged.**
+`feat(retention): odds_quotes ages out at 30 days, guarded server-side`
+(2026-09-14) picked retention over Supabase Pro. The workflow runs
+`better_bettor.retention --apply` every tick, exporting anything it trims
+BEFORE deleting it (`actions/upload-artifact`, 90-day retention) so Section
+2's append-only-audit-trail rule stays satisfied — the export is what makes
+the delete not casual. The append-only trigger itself still refuses to delete
+anything under 30 days old regardless of what the script asks for, so this
+can only ever trim what has genuinely aged out. Original sizing math (~105
+MB/month consumed-market `odds_quotes`, ~50 MB/month `raw_payloads`,
+TOASTed out of line) is in `docs/FINDINGS.md` for context.
 
 **2026-08-29 also fixed the loudest silence left in the system.** All three
 live connectors dropped a fixture whose kickoff would not parse — silently. A
@@ -1368,17 +1369,17 @@ Section 17 (betting splits) stays blocked with no connected source, and item 12
 candidates are now screened and all six are negative**, so there is no research
 item left that does not need one of the two remaining unblocks.
 
-- ~~Start the loop~~ **running since 2026-08-25.** Toggle ON, nine leagues,
-  28h, supervised by `run-service.cmd` launched from a Startup-folder VBS shim.
-  `service status` reads RUNNING with no arguments.
-  **`--interval` is no longer needed and should not be passed** — the cadence
+- ~~Start the loop~~ **running since 2026-08-25, and off the laptop since
+  2026-09-14.** Nine leagues, 28h cadence, unchanged — only the host moved,
+  from a Startup-folder-supervised `run-service.cmd` to
+  `.github/workflows/observation-loop.yml` polling `--if-due` every 4h. See
+  "Project status" above for the cutover details and how to verify it from a
+  cold session (`gh run list`, not `service status` on this machine).
+  **`--interval` is still not needed and should not be passed** — the cadence
   is `service.CONFIGURED_INTERVAL_SECONDS` and every reader defaults to it.
   Phase 10's instruction to remember the flag was a deferral, not a fix, and
-  `dashboard` shipped without it and reported this loop three hours stale; see
+  `dashboard` shipped without it and reported the loop three hours stale; see
   "Two defects the dashboard showed".
-  **And leave Docker Desktop running** — the supervisor starts the daemon at
-  logon now, but nothing restarts it if it is quit from the tray mid-session,
-  and the loop then stalls silently until the next logon.
 - ~~Asian handicap~~ **done, and the answer is "modelled, not registered".**
   The half-line slice is built, tested and backtested on nine leagues; the
   numbers and the decision are under "Asian handicap, built and measured"
