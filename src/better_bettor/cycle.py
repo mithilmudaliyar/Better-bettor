@@ -110,15 +110,22 @@ def run(
     # Cheap enough to do every tick: football-data is a static CSV per league
     # season, no key and no measured quota, and `store_season` is idempotent.
     season = backfill_module.current_season()
-    results = [
-        _step(
-            "backfill",
-            lambda: backfill_module.backfill(
-                league, [season], trigger_reason="scheduled"
-            ).describe(),
-        ),
-        _step("ingest", lambda: _describe_ingest(ingest_module.ingest(league, None))),
-    ]
+    # The results archive feeds models and settlement. A league with no
+    # modelled market (NBA: accumulating its own odds history, Route 2) has
+    # neither, and football-data does not carry it - so its turn is the board.
+    results = []
+    if markets:
+        results.append(
+            _step(
+                "backfill",
+                lambda: backfill_module.backfill(
+                    league, [season], trigger_reason="scheduled"
+                ).describe(),
+            )
+        )
+    results.append(
+        _step("ingest", lambda: _describe_ingest(ingest_module.ingest(league, None)))
+    )
 
     # Tag step names with the market only when there is more than one, so the
     # single-market CLI output is unchanged.

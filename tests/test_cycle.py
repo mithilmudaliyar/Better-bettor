@@ -273,3 +273,12 @@ def test_an_automatic_backfill_is_not_logged_as_a_manual_one(stubbed):
     run("epl")
     assert "backfill:scheduled" in stubbed
     assert "backfill:manual" not in stubbed
+
+
+def test_a_league_with_no_markets_only_ingests(stubbed):
+    """NBA has no model and no results archive on football-data. Its turn is
+    the live board and nothing else: a backfill would fail on a league
+    football-data does not carry, and nothing would read it if it did."""
+    results = run("nba", markets=())
+    assert stubbed == ["ingest"]
+    assert [r.name for r in results] == ["ingest"]

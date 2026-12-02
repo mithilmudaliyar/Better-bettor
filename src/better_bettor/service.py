@@ -622,21 +622,9 @@ def tick(
             )
             continue
         markets, _uncovered = modelled_markets(league)
-        if not markets:
-            # Skipped, not failed: a league whose whole catalog is unmodelled is
-            # a gap in the model factory, not a fault in this tick.
-            detail = "no modelled market in this league's catalog"
-            results.append(TickResult(league_key, (), "skipped", detail))
-            db.record_run(
-                conn,
-                provider=SERVICE_PROVIDER,
-                outcome="skipped",
-                league_key=league_key,
-                trigger_reason="scheduled",
-                detail=detail,
-                started_at=now,
-            )
-            continue
+        # A league with no modelled market still gets its board ingested, with
+        # no predict or settle: that is how a sport with no free historical
+        # odds (NBA) accumulates the archive a model will one day need.
         results.append(_run_league(conn, league_key, markets))
     return results
 

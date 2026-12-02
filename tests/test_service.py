@@ -354,15 +354,18 @@ def test_a_market_with_no_model_is_not_run_and_not_called_a_failure(loop):
     assert results[0].outcome == "success"
 
 
-def test_a_league_with_no_modelled_market_is_skipped_rather_than_failed(loop):
-    fake, calls = loop
-    league = fake_league("soccer.anytime_goalscorer/period=ft")
+def test_a_league_with_no_modelled_market_still_ingests_its_board(loop):
+    """Route 2 for a sport with no free historical odds (NBA, 2026-12-02):
+    the archive that cannot be bought is accumulated by ingesting the live
+    board. Skipping the league, as this used to, would accumulate nothing -
+    so it gets a cycle with no markets, which ingests and predicts nothing."""
+    _, calls = loop
+    league = fake_league("moneyline")
 
-    results = tick(None, FakeRegistry(epl=league), ["epl"], now=NOW)
+    results = tick(None, FakeRegistry(nba=league), ["nba"], now=NOW)
 
-    assert calls == []
-    assert results[0].outcome == "skipped"
-    assert fake.runs[0]["outcome"] == "skipped"
+    assert calls == [("nba", ())]
+    assert results[0].outcome == "success"
 
 
 def test_coverage_names_the_markets_it_will_not_cover(loop):

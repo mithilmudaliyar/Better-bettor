@@ -122,7 +122,9 @@ def test_the_backfillable_leagues_are_all_present():
         league.provider_key("football_data_couk")
         for league in registry.leagues_for_sport("soccer")
     }
-    assert codes == {"E0", "E1", "E2", "E3", "SC0", "SP1", "D1", "I1", "F1"}
+    # SC0 (scottish_prem) parked 2026-12-02 to fund NBA from its quota;
+    # it lives under `parked_leagues` in the registry, unread by the loader.
+    assert codes == {"E0", "E1", "E2", "E3", "SP1", "D1", "I1", "F1"}
 
 
 @pytest.mark.parametrize(

@@ -27,6 +27,34 @@
 # different names need listing.
 
 sports:
+  # Added 2026-12-02: Route 2 from delivery item 11's audit. No free
+  # historical NBA odds exist (balldontlie /v1/odds, the-odds-api
+  # /v4/historical and sportsbookreviewsonline all probed, all refused or
+  # gone), so the archive is accumulated by ingesting the live board. Its one
+  # market is deliberately NOT a features.MARKETS key, so the loop gives it a
+  # turn with no markets: ingest only, no predict, no settle, no phantom picks.
+  #
+  # Costs the same 2 the-odds-api credits per tick scottish_prem did
+  # (DEFAULT_MARKETS is "h2h,totals" for every league); the h2h quotes are
+  # normalized, the totals live in raw_payloads.
+  basketball:
+    display_name: Basketball
+    leagues:
+      nba:
+        display_name: NBA
+        # the_odds_api only. Probed 2026-12-02: `basketball_nba` active, and
+        # cloudbet's `basketball-usa-nba` returned 17 events but 0 quotes -
+        # its parser knows soccer markets only - under abbreviated names
+        # ("GS Warriors") that would split every fixture from the-odds-api's
+        # "Golden State Warriors". One book is not worth 30 aliases and a
+        # basketball market translator yet.
+        provider_keys:
+          the_odds_api: basketball_nba
+        markets:
+          - key: moneyline
+            display_name: Moneyline (2-way, incl. overtime)
+            clv_measurable: true
+            in_play: false
   soccer:
     display_name: Soccer
     leagues:
@@ -300,53 +328,6 @@ sports:
             clv_measurable: true
             in_play: false
 
-      scottish_prem:
-        display_name: Scottish Premiership
-        # Added 2026-08-26, generated from `reconcile <league>`. Only `epl`
-        # had this block, and every other league was paying for it twice: one
-        # club under two provider spellings SPLIT a fixture across two event
-        # keys (65 fixtures, 65 book prices that never reached a consensus),
-        # and a live spelling the archive never produces means the result can
-        # never join the prediction, so it never settles at all.
-        #
-        # Canonical is always the spelling the ARCHIVE uses. The archive is the
-        # large immutable side - making the live spelling canonical would
-        # strand every backfilled row.
-        team_aliases:
-          "Aberdeen": ["Aberdeen FC"]
-          "Celtic": ["Celtic Glasgow"]
-          "Dundee": ["Dundee FC"]
-          "Falkirk": ["Falkirk F.C.", "Falkirk FC"]
-          "Hearts": ["Heart of Midlothian FC"]
-          "Hibernian": ["Hibernian FC"]
-          "Kilmarnock": ["Kilmarnock FC"]
-          "Motherwell": ["Motherwell FC"]
-          "St Johnstone": ["St Johnstone FC"]
-          "St Mirren": ["St Mirren FC"]
-        provider_keys:
-          odds_api_io: scotland-premiership
-          the_odds_api: soccer_spl
-          cloudbet: soccer-scotland-premiership
-          api_football: "179"
-          football_data_couk: SC0
-        markets:
-          - key: h2h
-            display_name: Match Odds (1X2)
-            clv_measurable: true
-            in_play: false
-          # Modelled and backtested on all nine leagues since Phase 2, and
-          # registered nowhere until 2026-08-24 - so the live loop had never
-          # predicted a totals outcome anywhere. Found by the Phase 6 coverage
-          # report on its first run, not by a test.
-          #
-          # clv_measurable verified against the archive rather than assumed:
-          # historical_odds carries 198,162 opening and 198,339 closing totals
-          # prices, proportionally better covered than h2h's own closing side.
-          - key: totals
-            display_name: Over/Under 2.5 Goals
-            clv_measurable: true
-            in_play: false
-
       la_liga:
         display_name: Spanish La Liga
         # Added 2026-08-26, generated from `reconcile <league>`. Only `epl`
@@ -588,3 +569,59 @@ stats_providers:
 
 news_providers:
   - api_football
+
+# Leagues out of the loop but kept whole, so returning one is a cut-and-paste
+# rather than a re-derivation of its aliases and provider keys. Nothing reads
+# this key: `load_registry` only walks `sports`.
+#
+# scottish_prem, parked 2026-12-02 by the user's decision to fund NBA from its
+# quota: it had the worst CLV of the nine (-0.0057, the only negative), was
+# slowest to Phase A, and cannot be backtested on Asian handicap at all. Its
+# Phase A rows stay in the database; nothing deletes them.
+parked_leagues:
+  scottish_prem:
+    display_name: Scottish Premiership
+    # Added 2026-08-26, generated from `reconcile <league>`. Only `epl`
+    # had this block, and every other league was paying for it twice: one
+    # club under two provider spellings SPLIT a fixture across two event
+    # keys (65 fixtures, 65 book prices that never reached a consensus),
+    # and a live spelling the archive never produces means the result can
+    # never join the prediction, so it never settles at all.
+    #
+    # Canonical is always the spelling the ARCHIVE uses. The archive is the
+    # large immutable side - making the live spelling canonical would
+    # strand every backfilled row.
+    team_aliases:
+      "Aberdeen": ["Aberdeen FC"]
+      "Celtic": ["Celtic Glasgow"]
+      "Dundee": ["Dundee FC"]
+      "Falkirk": ["Falkirk F.C.", "Falkirk FC"]
+      "Hearts": ["Heart of Midlothian FC"]
+      "Hibernian": ["Hibernian FC"]
+      "Kilmarnock": ["Kilmarnock FC"]
+      "Motherwell": ["Motherwell FC"]
+      "St Johnstone": ["St Johnstone FC"]
+      "St Mirren": ["St Mirren FC"]
+    provider_keys:
+      odds_api_io: scotland-premiership
+      the_odds_api: soccer_spl
+      cloudbet: soccer-scotland-premiership
+      api_football: "179"
+      football_data_couk: SC0
+    markets:
+      - key: h2h
+        display_name: Match Odds (1X2)
+        clv_measurable: true
+        in_play: false
+      # Modelled and backtested on all nine leagues since Phase 2, and
+      # registered nowhere until 2026-08-24 - so the live loop had never
+      # predicted a totals outcome anywhere. Found by the Phase 6 coverage
+      # report on its first run, not by a test.
+      #
+      # clv_measurable verified against the archive rather than assumed:
+      # historical_odds carries 198,162 opening and 198,339 closing totals
+      # prices, proportionally better covered than h2h's own closing side.
+      - key: totals
+        display_name: Over/Under 2.5 Goals
+        clv_measurable: true
+        in_play: false
