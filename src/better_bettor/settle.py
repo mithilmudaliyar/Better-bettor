@@ -23,8 +23,10 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from better_bettor.features import MARKETS, MATCH_ODDS, MarketDefinition
+from better_bettor.models import team_slug
 from better_bettor.paper import DEFAULT_BANKROLL, needs_reset, profit_of
 from better_bettor.paper import settle as settle_one
+from better_bettor.registry import load_registry
 from better_bettor.storage import db
 
 # Section 12: a fixture in one of these states is not going to produce a score,
@@ -45,6 +47,67 @@ VOID_STATUSES = frozenset({"postponed", "abandoned", "cancelled"})
 # pattern suggests batch updates rather than a fixed delay). Far enough past
 # the observed lag that a row reaching it is not simply slow.
 OVERDUE_DAYS = 7
+
+# A prediction's own key can miss its result two ways, both measured on
+# production 2026-12-02 (62 League One rows overdue and growing): the live
+# spelling has an alias the key predates ("Oxford United" vs the archive's
+# "Oxford"), or the fixture moved and the key embeds the old day (PSG v Lyon
+# predicted for 10-25, published under 10-26). So an unjoined prediction is
+# re-matched on the pairing - both names through TODAY's aliases - by date:
+#
+# - within SAME_MATCH_TOLERANCE of the predicted kickoff it is the same match
+#   (a time-zone day boundary, or a slide overnight) and settles on its score;
+# - later than that, inside REPLAY_HORIZON, the pairing was played on another
+#   date, so the fixture the price was taken on did not happen. That result is
+#   positive evidence of a postponement, which is what a void requires - the
+#   stake comes back rather than riding a different match (the usual
+#   bookmaker rule for a match not played within ~48h of its scheduled start).
+#
+# Only LATER results count, so last season's meeting of the same pairing is
+# never read as this one. ponytail: a fixture postponed and never replayed
+# could pick up next season's meeting if that falls inside the horizon -
+# narrow REPLAY_HORIZON if that is ever observed.
+SAME_MATCH_TOLERANCE = timedelta(days=2)
+REPLAY_HORIZON = timedelta(days=120)
+
+
+def _pairing(league, home: str, away: str) -> tuple[str, str]:
+    return team_slug(league.canonical_team(home)), team_slug(league.canonical_team(away))
+
+
+def resolve_elsewhere(prediction: dict, played: dict, league) -> dict:
+    """The prediction with a result (or a postponement) found under a key it
+    does not carry, or unchanged when there is no such evidence."""
+    kickoff = prediction.get("commence_time")
+    home, away = prediction.get("home_team"), prediction.get("away_team")
+    if kickoff is None or home is None or away is None:
+        return prediction
+    candidates = played.get(_pairing(league, home, away), [])
+
+    same = [r for r in candidates if abs(r["kickoff"] - kickoff) <= SAME_MATCH_TOLERANCE]
+    if same:
+        match = min(same, key=lambda r: abs(r["kickoff"] - kickoff))
+        return {**prediction, "home_goals": match["home_goals"],
+                "away_goals": match["away_goals"]}
+    if any(SAME_MATCH_TOLERANCE < r["kickoff"] - kickoff <= REPLAY_HORIZON
+           for r in candidates):
+        return {**prediction, "status": "postponed"}
+    return prediction
+
+
+def _played_by_pairing(conn, league_key: str, predictions: list[dict], league) -> dict:
+    """Scores indexed by canonical pairing, fetched only when something needs one."""
+    kickoffs = [
+        p["commence_time"] for p in predictions
+        if p["home_goals"] is None and p.get("commence_time") is not None
+        and p.get("home_team") is not None and p.get("status") not in VOID_STATUSES
+    ]
+    if not kickoffs:
+        return {}
+    played: dict[tuple[str, str], list[dict]] = {}
+    for r in db.results_since(conn, league_key, min(kickoffs) - SAME_MATCH_TOLERANCE):
+        played.setdefault(_pairing(league, r["home_team"], r["away_team"]), []).append(r)
+    return played
 
 
 def outcome_won(
@@ -110,7 +173,12 @@ def settle_prediction(prediction: dict, *, definition: MarketDefinition):
 
 
 def run(
-    conn, league_key: str, *, market: str = MATCH_ODDS, now: datetime | None = None
+    conn,
+    league_key: str,
+    *,
+    market: str = MATCH_ODDS,
+    now: datetime | None = None,
+    registry=None,
 ) -> dict[str, int | float]:
     """Settle everything settleable for one market. Returns a tally.
 
@@ -126,8 +194,13 @@ def run(
     }
     cutoff = (now or datetime.now(UTC)) - timedelta(days=OVERDUE_DAYS)
 
+    league = (registry or load_registry()).league(league_key)
     balance = db.current_bankroll(conn, league_key, definition.key)
-    for prediction in db.open_predictions(conn, league_key, market_key=definition.key):
+    predictions = db.open_predictions(conn, league_key, market_key=definition.key)
+    played = _played_by_pairing(conn, league_key, predictions, league)
+    for prediction in predictions:
+        if prediction["home_goals"] is None and prediction.get("status") not in VOID_STATUSES:
+            prediction = resolve_elsewhere(prediction, played, league)
         settlement = settle_prediction(prediction, definition=definition)
         if settlement is None:
             tally["pending"] += 1

@@ -847,6 +847,26 @@ def open_predictions(
         return [dict(zip(columns, row, strict=True)) for row in cur.fetchall()]
 
 
+def results_since(
+    conn: psycopg.Connection, league_key: str, since: datetime
+) -> list[dict[str, Any]]:
+    """Every published score in a league from `since`, under whatever key it
+    was filed. `settle` uses these to find a result its prediction's own key
+    never joined to - a stale alias, or a fixture that moved date."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT home_team, away_team, kickoff, home_goals, away_goals
+            FROM match_results
+            WHERE league_key = %s AND kickoff >= %s
+              AND home_goals IS NOT NULL AND away_goals IS NOT NULL
+            """,
+            (league_key, since),
+        )
+        columns = [d.name for d in cur.description]
+        return [dict(zip(columns, row, strict=True)) for row in cur.fetchall()]
+
+
 def insert_settlement(
     conn: psycopg.Connection,
     *,

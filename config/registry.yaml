@@ -135,7 +135,7 @@ sports:
           "Norwich": ["Norwich City"]
           "Preston": ["Preston North End"]
           "QPR": ["Queens Park Rangers", "Qpr"]
-          "Sheffield United": ["Sheff Utd", "Sheffieldunited"]
+          "Sheffield United": ["Sheff Utd", "Sheffieldunited", "Sheffield Utd"]
           "Stoke": ["Stoke City"]
           "Swansea": ["Swansea City"]
           "Watford": ["Watford FC"]
@@ -210,6 +210,9 @@ sports:
           "Leyton Orient": ["Leyton Orient London"]
           "Luton": ["Luton Town"]
           "Mansfield": ["Mansfield Town"]
+          # Relegated into League One for 2026/27; football-data also
+          # published "Oxford Utd" once (11-04) before correcting it.
+          "Oxford": ["Oxford United", "Oxford Utd"]
           "Peterboro": ["Peterborough United"]
           "Plymouth": ["Plymouth Argyle"]
           "Sheffield Weds": ["Sheffield Wednesday", "Sheffieldweds"]

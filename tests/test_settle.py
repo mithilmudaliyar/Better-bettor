@@ -224,3 +224,97 @@ def test_a_quiet_tally_does_not_grow_an_overdue_line(monkeypatch):
         monkeypatch=monkeypatch,
     )
     assert "overdue" not in settle_module.render("epl", "h2h", tally)
+
+
+# --------------------------------------------------------------------------
+# A result filed under a key the prediction does not carry (2026-12-02).
+# Production had 62 League One predictions overdue and growing: every Oxford
+# United fixture (the live board says "Oxford United", football-data says
+# "Oxford"), plus fixtures that moved date - the key embeds the day, so
+# PSG v Lyon predicted for 10-25 never met its 10-26 result.
+# --------------------------------------------------------------------------
+
+
+def _stale(league_home, league_away, commence, **over):
+    return _unplayed(
+        id=over.pop("id", 1), commence_time=commence,
+        home_team=league_home, away_team=league_away, **over,
+    )
+
+
+def _played(home, away, kickoff, home_goals, away_goals):
+    return dict(home_team=home, away_team=away, kickoff=kickoff,
+                home_goals=home_goals, away_goals=away_goals)
+
+
+def _run(rows, results, *, league, monkeypatch):
+    from better_bettor import settle as settle_module
+
+    written = []
+    monkeypatch.setattr(settle_module.db, "current_bankroll", lambda *a, **k: 1000.0)
+    monkeypatch.setattr(settle_module.db, "open_predictions", lambda *a, **k: rows)
+    monkeypatch.setattr(settle_module.db, "results_since", lambda *a, **k: results)
+    monkeypatch.setattr(
+        settle_module.db, "insert_settlement", lambda *a, **k: written.append(k)
+    )
+    monkeypatch.setattr(settle_module.db, "record_bankroll_event", lambda *a, **k: None)
+
+    class _Conn:
+        def commit(self):
+            pass
+
+    now = datetime(2026, 12, 2, tzinfo=UTC)
+    return settle_module.run(_Conn(), league, now=now), written
+
+
+KICKOFF = datetime(2026, 10, 25, 19, 45, tzinfo=UTC)
+
+
+def test_a_live_spelling_the_archive_never_uses_still_settles(monkeypatch):
+    """Oxford United v Wigan, stored under `oxfordunited`, result under `oxford`."""
+    rows = [_stale("Oxford United", "Wigan", KICKOFF, outcome_name="Home")]
+    results = [_played("Oxford", "Wigan", KICKOFF, 2, 0)]
+    tally, written = _run(rows, results, league="efl_league_one", monkeypatch=monkeypatch)
+    assert tally["won"] == 1 and tally["pending"] == 0
+    assert written[0]["result"] == "won"
+
+
+def test_a_fixture_that_slid_a_day_settles_on_its_score(monkeypatch):
+    """PSG v Lyon: predicted for 10-25, published under 10-26. Same match."""
+    rows = [_stale("Paris SG", "Lyon", KICKOFF, outcome_name="Away")]
+    results = [_played("Paris SG", "Lyon", KICKOFF + timedelta(days=1), 2, 0)]
+    tally, written = _run(rows, results, league="ligue_1", monkeypatch=monkeypatch)
+    assert tally["lost"] == 1
+    assert written[0]["result"] == "lost"
+
+
+def test_a_fixture_replayed_weeks_later_voids_rather_than_settling(monkeypatch):
+    """Levante v Ath Bilbao: predicted for 09-16, played 10-21. The match the
+    price was taken on did not happen; the result is positive evidence of
+    that, so the stake comes back rather than riding a different match."""
+    commence = datetime(2026, 9, 16, 19, 30, tzinfo=UTC)
+    rows = [_stale("Levante", "Ath Bilbao", commence, stake=10.0)]
+    results = [_played("Levante", "Ath Bilbao", commence + timedelta(days=35), 3, 1)]
+    tally, written = _run(rows, results, league="la_liga", monkeypatch=monkeypatch)
+    assert tally["void"] == 1
+    assert written[0]["result"] == "void"
+    assert written[0]["returned"] == 10.0
+
+
+def test_last_seasons_meeting_is_not_evidence_about_this_one(monkeypatch):
+    """Doncaster v Leyton Orient was played 2026-01-27. That says nothing about
+    the 11-14 fixture, which has no result yet - so it stays open."""
+    commence = datetime(2026, 11, 14, 15, 0, tzinfo=UTC)
+    rows = [_stale("Doncaster", "Leyton Orient", commence)]
+    results = [_played("Doncaster", "Leyton Orient", datetime(2026, 1, 27, tzinfo=UTC), 3, 0)]
+    tally, written = _run(rows, results, league="efl_league_one", monkeypatch=monkeypatch)
+    assert tally["pending"] == 1 and tally["overdue"] == 1
+    assert written == []
+
+
+def test_the_reverse_fixture_is_a_different_match(monkeypatch):
+    rows = [_stale("Paris SG", "Lyon", KICKOFF)]
+    results = [_played("Lyon", "Paris SG", KICKOFF + timedelta(days=1), 1, 1)]
+    tally, written = _run(rows, results, league="ligue_1", monkeypatch=monkeypatch)
+    assert tally["pending"] == 1
+    assert written == []
