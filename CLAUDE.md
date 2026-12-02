@@ -30,6 +30,16 @@ commits that **only reach production when pushed** (the workflow checks out
    observations log at stake 0. The 117 extra historical stakes stay in the
    append-only ledger — deleting them is the user's call.
 
+3. `6fd587a` — **NBA is in the loop and `scottish_prem` is out** (user
+   decision 2026-12-02, superseding "wait until October" below). Ingest only:
+   the-odds-api `basketball_nba`, 21 books, market key `moneyline` kept out
+   of `features.MARKETS` so nothing predicts or settles it. A league with no
+   modelled market now gets an ingest-only turn instead of being skipped.
+   Quota-neutral (2 credits either way). `scottish_prem` is parked whole
+   under `parked_leagues` in the registry. **Not yet built, on purpose:** NBA
+   results (balldontlie, free back to 1990, fetchable any time) and a model;
+   both wait until the board has a season of history worth grading against.
+
 Querying production read-only from this laptop works: `.env`'s
 `SUPABASE_URL` is the session pooler; open with `SET
 default_transaction_read_only = on`. Full write-up in `docs/FINDINGS.md`.
