@@ -5,6 +5,34 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Project status
 
 **Phases 0-10 complete. 945 tests, 86% coverage, lint clean (2026-09-01).**
+
+**State as of 2026-12-02 (read this first; the October projection below has
+happened).** The loop has run green on GitHub Actions every ~28h since
+09-14. **One market has left Phase A: `efl_champ` h2h entered Phase B on
+2026-10-11** (46 days, 243 resolved, calibration error 0.050), and is losing:
+first stake per selection, 159 paper bets, ROI −32.9%, per-bet 95% CI
+[−43.7%, −0.1%] *uncorrected* — inside the noise once the 18-market family is
+charged, and consistent with every backtest saying no edge. The other 17
+markets are still in A. Two defects found reading production, both fixed in
+commits that **only reach production when pushed** (the workflow checks out
+`master`):
+
+1. `b055f74` — **settlement could not see results filed under another key.**
+   Oxford United (relegated into League One) had no alias, and `event_key`
+   embeds the day, so a moved fixture never met its result. 62 League One
+   rows overdue and growing. `settle` now re-matches on the pairing under
+   today's aliases: ≤2 days = same match, a later result ≤120 days = positive
+   evidence of postponement → void. Dry run on production: 83 rows clear (2
+   voids). The 14 Nov stragglers stay open, correctly — absent from
+   football-data's own E2.csv, i.e. postponed and not yet replayed.
+2. `13c6b37` — **Phase B staked a selection again every time its price
+   moved**: 276 stakes on 159 selections. Now one stake per selection; later
+   observations log at stake 0. The 117 extra historical stakes stay in the
+   append-only ledger — deleting them is the user's call.
+
+Querying production read-only from this laptop works: `.env`'s
+`SUPABASE_URL` is the session pooler; open with `SET
+default_transaction_read_only = on`. Full write-up in `docs/FINDINGS.md`.
 **The Phase A observation loop moved OFF this laptop on 2026-09-14** and now
 runs as `.github/workflows/observation-loop.yml` — GitHub Actions checks the
 28-hour cadence every 4h and ticks (`service run --once --if-due`) against

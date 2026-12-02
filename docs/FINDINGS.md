@@ -3666,3 +3666,54 @@ configuration buys weeks rather than months. This is a decision for the user —
 retention on `odds_quotes` would be deleting from an append-only audit trail,
 which Section 2 does not permit casually — and it is recorded here as measured
 rather than fixed.
+
+## 2026-12-02 — two defects found by reading production, eleven weeks in
+
+First session since 10-11. Both found by querying Supabase read-only and
+comparing the tick log's own numbers to what the ledger held.
+
+### Settlement could only find a result under the prediction's own key
+
+The tick log showed `efl_league_one` h2h at **62 OVERDUE (>7d, no result)**,
+up from 56 a week earlier. Listing them by fixture made the cause obvious:
+every Oxford United fixture since 09-19, plus a scatter of moved matches.
+
+- **Alias.** Oxford came down into League One for 2026/27. The live board
+  says "Oxford United" (`oxfordunited`), football-data says "Oxford"
+  (`oxford`), and only League One's alias block lacked it. Every Oxford
+  prediction keyed one way, every result the other. football-data also
+  published "Oxford Utd" (11-04) and "Sheffield Utd" (E1) once each before
+  correcting them; both rows persist and both are now aliased.
+- **Date.** `build_event_key` embeds the UTC day, so a fixture that moves
+  gets a new key. PSG v Lyon predicted for 10-25 was published under 10-26;
+  Levante v Ath Bilbao predicted for 09-16 was played 10-21.
+
+An alias fixes only rows written after it — predictions are append-only and
+keep their key, which is rule 10 again ("changing what an event is called
+changes it for every reader"), with settlement as the reader nobody updated.
+`settle.resolve_elsewhere` now re-matches an unjoined prediction on its
+canonical pairing: a result within 2 days is the same match; a LATER result
+within 120 days is positive evidence the original fixture was not played, so
+it voids (the docstring's rule — void needs positive evidence — holds; this
+is evidence, not absence). Earlier results never count, so last season's
+meeting is not read as this one.
+
+Dry run on production with writes stubbed: League One 41 h2h + 29 totals
+settle; La Liga 5 + 2 void; Bundesliga 2; Ligue 1 8. What stays overdue is
+14 Nov — and football-data's own E2.csv has only 5 of that day's fixtures,
+so those were postponed and are not yet replayed. Staying open is right.
+
+### Phase B staked the same bet once per price move
+
+`efl_champ` h2h entered Phase B on 2026-10-11. By 12-02: **276 stakes on
+159 selections, 109 fixtures.** The idempotency key includes the price on
+purpose — a moved line is a second observation — and `_log` staked every
+observation. Blackburn v Wrexham Away was bet at 2.75, 2.78 and 2.63. The
+original Phase 3 note warned "in Phase B the same defect debits the bankroll
+for the same bet every tick"; the fix then covered an unchanged price only.
+
+Now one stake per (event, outcome); later observations log at stake 0. It
+doubled exposure without changing the verdict: first stake only, ROI
+**−32.9%** (159 bets, per-bet CI [−43.7%, −0.1%] uncorrected). 50 of 109
+fixtures also carry stakes on two outcomes — legitimate in paper mode, and
+exactly what Section 13's correlated-exposure cap handles once armed.
