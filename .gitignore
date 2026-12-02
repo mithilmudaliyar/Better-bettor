@@ -25,3 +25,7 @@ bench.log
 claude-auto-resume.ps1
 quarantine/
 logs/
+
+# Test/coverage output
+.coverage
+htmlcov/
