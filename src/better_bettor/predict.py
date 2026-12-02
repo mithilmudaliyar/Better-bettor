@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -584,6 +584,19 @@ def _log(conn, picks: list[Pick], *, version: str, phase: Phase, market_key: str
             balance_after=balance,
             detail=f"opened for {version}",
         )
+
+    # One bet per selection. A moved price is a new observation and is still
+    # logged (the idempotency key includes the price on purpose), but it is the
+    # SAME bet: staking it every tick bought efl_champ 276 stakes on 159
+    # selections in its first seven weeks of Phase B.
+    staked = db.staked_selections(
+        conn, picks[0].row.league_key, market_key,
+        sorted({p.row.event_key for p in picks if p.stake > 0}),
+    ) if any(p.stake > 0 for p in picks) else set()
+    picks = [
+        replace(p, stake=0.0) if (p.row.event_key, p.outcome_name) in staked else p
+        for p in picks
+    ]
 
     written = 0
     for pick in picks:

@@ -445,3 +445,44 @@ def test_the_book_floor_does_not_refuse_what_it_is_guarding(monkeypatch):
 
     assert picks, notes
     assert not any("below the 3 needed" in n for n in notes), notes
+
+
+def test_a_selection_already_staked_is_logged_again_but_not_bet_again(monkeypatch):
+    """Production, 2026-12-02: efl_champ h2h carried 276 stakes on 159
+    selections - Blackburn v Wrexham Away was bet three times as its price
+    drifted 2.75 -> 2.78 -> 2.63. A moved price is a new OBSERVATION worth
+    keeping (the idempotency key includes it on purpose), but it is the same
+    bet, and staking it every tick multiplies exposure by the tick count."""
+    from types import SimpleNamespace
+
+    from better_bettor import predict as predict_module
+    from better_bettor.paper import Phase
+    from better_bettor.predict import Pick, _log
+
+    inserted, staked_events = [], []
+    monkeypatch.setattr(predict_module.db, "current_bankroll", lambda *a, **k: 1000.0)
+    monkeypatch.setattr(
+        predict_module.db, "staked_selections",
+        lambda *a, **k: {("champ:blackburn:wrexham", "Away")},
+    )
+    monkeypatch.setattr(
+        predict_module.db, "insert_prediction",
+        lambda conn, **k: inserted.append(k) or len(inserted),
+    )
+    monkeypatch.setattr(
+        predict_module.db, "record_bankroll_event",
+        lambda conn, **k: staked_events.append(k),
+    )
+    row = SimpleNamespace(event_key="champ:blackburn:wrexham", league_key="efl_champ",
+                          insufficient_history=False, features={})
+    picks = [Pick(row, "Away", 0.42, 2.63, "bk", stake=3.21),
+             Pick(row, "Home", 0.40, 2.90, "bk", stake=2.00)]
+
+    class _Conn:
+        def commit(self):
+            pass
+
+    assert _log(_Conn(), picks, version="v1", phase=Phase.PAPER, market_key="h2h") == 2
+    by_outcome = {k["outcome_name"]: k["stake"] for k in inserted}
+    assert by_outcome == {"Away": 0.0, "Home": 2.00}, "logged, but staked once"
+    assert [e["delta"] for e in staked_events] == [-2.00]

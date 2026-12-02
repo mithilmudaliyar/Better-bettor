@@ -847,6 +847,22 @@ def open_predictions(
         return [dict(zip(columns, row, strict=True)) for row in cur.fetchall()]
 
 
+def staked_selections(
+    conn: psycopg.Connection, league_key: str, market_key: str, event_keys: list[str]
+) -> set[tuple[str, str]]:
+    """(event_key, outcome_name) pairs that already carry a stake."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT DISTINCT event_key, outcome_name FROM predictions
+            WHERE league_key = %s AND market_key = %s AND stake > 0
+              AND event_key = ANY(%s)
+            """,
+            (league_key, market_key, list(event_keys)),
+        )
+        return {(e, o) for e, o in cur.fetchall()}
+
+
 def results_since(
     conn: psycopg.Connection, league_key: str, since: datetime
 ) -> list[dict[str, Any]]:
